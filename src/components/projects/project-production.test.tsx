@@ -1,0 +1,394 @@
+import { afterEach, expect, test } from "bun:test";
+import { cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import type { AppError, DeploymentSite, ServerTunnel, Team, SiteDeployment } from "@/bindings";
+// The translator `main.tsx` initializes, which the error messages read
+// outside the React tree.
+import i18n from "@/i18n";
+
+import { projectKeys, teamKeys, profileKeys } from "@/lib/query-keys";
+import { renderWithProviders, testQueryClient } from "@/test/render";
+import { project } from "@/test/project";
+import { server } from "@/test/server";
+import { withRouter } from "@/test/router";
+import { team } from "@/test/team";
+import { linked, deployed } from "@/test/production";
+import { ProjectProduction } from "@/components/projects/project-production";
+
+/** What `link_http_site` answers when the server holds no token for the zone. */
+const TOKEN_MISSING: AppError = {
+  kind: "dns01TokenMissing",
+  message:
+    "This server holds no {{provider}} DNS-01 token for the zone {{zone}}; deposit one first",
+  args: { provider: "Cloudflare", zone: "example.com" },
+};
+
+/** What it answers when the linking device has no ACME email. */
+const EMAIL_MISSING: AppError = {
+  kind: "dns01AcmeEmailMissing",
+  message: "DNS-01 needs the ACME email, set it in the settings first",
+  args: {},
+};
+
+afterEach(async () => {
+  cleanup();
+  document.getElementById("test-production-actions")?.remove();
+  clearMocks();
+  // The translator outlives a test.
+  await i18n.changeLanguage("en");
+});
+
+/**
+ * The section under a mocked IPC whose `link_http_site` answers `link`, and
+ * whose team, read again once a link settles, holds the sites it linked.
+ */
+async function renderSection(
+  link: () => unknown,
+  language = "en",
+  options: {
+    observed?: SiteDeployment[];
+    reject?: (command: string) => boolean;
+    target?: typeof server;
+    sites?: DeploymentSite[];
+
+    member?: boolean;
+    noServer?: boolean;
+  } = {},
+) {
+  const target = options.target ?? server;
+  const calls: Record<string, unknown>[] = [];
+  const actions: Array<[string, unknown]> = [];
+  const linkedSites: DeploymentSite[] = [...(options.sites ?? [])];
+  const current: Team = {
+    ...team,
+    servers: options.noServer ? [] : [target],
+    deploymentSites: linkedSites,
+    role: options.member ? "member" : "admin",
+  };
+  mockIPC((cmd, args) => {
+    switch (cmd) {
+      case "link_http_site": {
+        calls.push(args as Record<string, unknown>);
+        const site = link() as DeploymentSite | null;
+        if (site) linkedSites.push(site);
+        return site;
+      }
+      case "list_http_sites":
+        return options.observed ?? [];
+      case "resolve_current_team":
+        return current;
+      case "list_projects":
+        return [project];
+      default:
+        actions.push([cmd, args]);
+        if (options.reject?.(cmd)) throw new Error("offline");
+        return cmd === "generate_site_workflow" ? "name: demo" : null;
+    }
+  });
+  const client = testQueryClient();
+  client.setQueryData(teamKeys.currentTeam(), current);
+  client.setQueryData(profileKeys.githubConnected(), false);
+  client.setQueryData(projectKeys.list(), [project]);
+  client.setQueryData(["http-sites", team.id, target.id], options.observed ?? []);
+  const toolbar = document.createElement("div");
+  toolbar.id = "test-production-actions";
+  document.body.append(toolbar);
+  const { container } = await renderWithProviders(
+    withRouter(<ProjectProduction project={project} actions={toolbar} />),
+    {
+      client,
+      language,
+    },
+  );
+  if (!options.sites && !options.noServer && !options.member) {
+    fireEvent.click(toolbar.querySelector("button")!);
+    const advanced = container.querySelector("details");
+    if (advanced) advanced.open = true;
+  }
+  return { calls, actions, container, client };
+}
+
+/** Fills the link form by its fields, whatever the language of the app. */
+function fillSite(container: HTMLElement, dns01: boolean) {
+  const fill = (id: string, value: string) =>
+    fireEvent.change(container.querySelector(`#${id}`)!, { target: { value } });
+
+  fill("deploy-site", "my-app");
+  fill("deploy-domain", "app.example.com");
+  fill("deploy-repository", "ghcr.io/acme/app");
+  if (dns01) fireEvent.click(container.querySelector("#deploy-dns01")!);
+  fireEvent.submit(container.querySelector("form")!);
+}
+
+const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
+
+const tunnel: ServerTunnel = {
+  integrationId: "cloudflare",
+  zoneId: "zone",
+  zoneName: "example.com",
+  sshSubdomain: "ssh",
+  tunnelId: "tunnel",
+  tunnelToken: null,
+  dnsRecordId: "record",
+};
+
+test("a tunneled server links its sites through its tunnel, without DNS-01", async () => {
+  const { calls, container } = await renderSection(() => null, "en", {
+    target: { ...server, tunnel },
+  });
+  expect(screen.queryByText(/requires a provisioned server/) === null).toBe(true);
+  screen.getByText(/Linking creates the DNS record/);
+  expect(container.querySelector("#deploy-dns01") === null).toBe(true);
+  fillSite(container, false);
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0]!.dns01).toBe(false);
+});
+
+test("links a site without DNS-01 unless it is chosen", async () => {
+  const { calls, container } = await renderSection(() => null);
+  expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
+  fillSite(container, false);
+
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0].dns01).toBe(false);
+  expect(calls[0].site).toEqual({
+    id: "my-app",
+    projectId: project.id,
+    domain: "app.example.com",
+    repository: "ghcr.io/acme/app",
+    containerPort: 8080,
+    bluePort: 18080,
+    greenPort: 18081,
+    healthPath: "/ready",
+  });
+});
+
+test("starts a fresh form after linking a site with custom ports and DNS-01", async () => {
+  const { container, calls } = await renderSection(() => linked);
+  for (const [id, value] of [
+    ["port", "9000"],
+    ["blue", "19001"],
+    ["green", "19002"],
+  ]) {
+    fireEvent.change(container.querySelector(`#deploy-${id}`)!, { target: { value } });
+  }
+  fillSite(container, true);
+  const another = await screen.findByRole("button", { name: "Link another site" });
+  expect(calls[0].site).toMatchObject({ containerPort: 9000, bluePort: 19001, greenPort: 19002 });
+  await waitFor(() => expect(another.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(another);
+  expect((screen.getByLabelText("Domain") as HTMLInputElement).value).toBe("");
+  expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("Blue host port") as HTMLInputElement).value).toBe("18082");
+});
+
+test("sends the DNS-01 opt-in apart from the site request", async () => {
+  const { calls, container } = await renderSection(() => null);
+  fillSite(container, true);
+
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0].dns01).toBe(true);
+  expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+});
+
+// In English an untranslated kind would still show the backend's own
+// sentence: French tells the translated refusal apart.
+test("states in the form, in the language of the app, why DNS-01 was refused", async () => {
+  await i18n.changeLanguage("fr");
+  const { container } = await renderSection(() => {
+    throw TOKEN_MISSING;
+  }, "fr");
+  fillSite(container, true);
+
+  await waitFor(() =>
+    expect(
+      screen.queryByText(/aucun jeton DNS-01 Cloudflare pour la zone example\.com/) !== null,
+    ).toBe(true),
+  );
+});
+
+test("states a refusal without arguments in the language of the app", async () => {
+  await i18n.changeLanguage("fr");
+  const { container } = await renderSection(() => {
+    throw EMAIL_MISSING;
+  }, "fr");
+  fillSite(container, true);
+
+  await waitFor(() => expect(screen.queryByText(/e-mail ACME/) !== null).toBe(true));
+  expect(container.querySelector<HTMLInputElement>("#deploy-domain")?.value).toBe(
+    "app.example.com",
+  );
+  expect(container.querySelector<HTMLInputElement>("#deploy-dns01")?.checked).toBe(true);
+});
+
+test("shows the DNS-01 binding of a linked site", async () => {
+  const { container } = await renderSection(() => linked);
+  fillSite(container, true);
+
+  await waitFor(() =>
+    expect(screen.queryByText("DNS-01 · cloudflare · example.com") !== null).toBe(true),
+  );
+});
+
+test("the project form keeps advanced host ports and readiness path", async () => {
+  const { calls } = await renderSection(() => linked);
+  const fields = {
+    "Site name": "sample",
+    Domain: "work.example.com",
+    "GHCR repository": "ghcr.io/acme/demo",
+    "Application port": "3000",
+    "Blue host port": "19000",
+    "Green host port": "19001",
+    "Application readiness path": "/health",
+  };
+  for (const [name, value] of Object.entries(fields))
+    fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Link production site" }));
+  await screen.findByText("Not deployed yet.");
+  expect(calls[0]).toMatchObject({
+    site: {
+      id: "sample",
+      projectId: project.id,
+      domain: "work.example.com",
+      repository: "ghcr.io/acme/demo",
+      containerPort: 3000,
+      bluePort: 19000,
+      greenPort: 19001,
+      healthPath: "/health",
+    },
+  });
+});
+
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+const target = { serverId: server.id, siteId: linked.id };
+
+test("a project without a server offers navigation instead of an unusable form", async () => {
+  await renderSection(() => null, "en", { noServer: true });
+  screen.getByRole("link", { name: "View servers" });
+  screen.getByRole("link", { name: "Connect GitHub in Settings" });
+  expect(screen.queryByRole("button", { name: "Link to a server" }) === null).toBe(true);
+});
+
+test("members can read links without server actions", async () => {
+  await renderSection(() => null, "en", { member: true, sites: [linked] });
+  screen.getByText(linked.configuration.repository);
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
+});
+
+test("workflow tools target a single site and clear its inputs when changing target", async () => {
+  const second = {
+    ...linked,
+    id: "second",
+    configuration: { ...linked.configuration, domain: "two.example.com" },
+  };
+  const { actions } = await renderSection(() => null, "en", {
+    sites: [linked, second],
+    observed: [deployed],
+  });
+  expect(screen.queryByRole("button", { name: "Deploy image" }) === null).toBe(true);
+  click("Generate workflow");
+  const yaml = await screen.findByLabelText<HTMLTextAreaElement>("Generated workflow");
+  expect(yaml.readOnly).toBe(true);
+  expect(yaml.value).toBe("name: demo");
+  await waitFor(() => expect(button("Download workflow").hasAttribute("disabled")).toBe(false));
+  click("Download workflow");
+  await waitFor(() => expect(actions[1]).toEqual(["export_site_workflow", target]));
+  const details = screen.getByLabelText("Dedicated deployment public key").closest("details")!;
+  details.open = true;
+  const key = screen.getByLabelText("Dedicated deployment public key");
+  await waitFor(() => expect(key.hasAttribute("disabled")).toBe(false));
+  fireEvent.change(key, { target: { value: "  " } });
+  expect(button("Install restricted deployment key").hasAttribute("disabled")).toBe(true);
+  const publicKey = "ssh-ed25519 demo";
+  fireEvent.change(key, { target: { value: publicKey } });
+  click("Install restricted deployment key");
+  await waitFor(() =>
+    expect(actions).toEqual([
+      ["generate_site_workflow", target],
+      ["export_site_workflow", target],
+      ["configure_site_deployment_key", { ...target, publicKey }],
+    ]),
+  );
+  await screen.findByText("Deployment key installed.");
+  const picker = screen.getByLabelText("Select site");
+  picker.focus();
+  fireEvent.change(picker, { target: { value: "second" } });
+  expect(document.activeElement === picker).toBe(true);
+  expect(screen.queryByLabelText("Generated workflow") === null).toBe(true);
+  expect(screen.queryByLabelText("Dedicated deployment public key") === null).toBe(true);
+  click("Generate workflow");
+  await waitFor(() =>
+    expect(actions[3]).toEqual(["generate_site_workflow", { ...target, siteId: "second" }]),
+  );
+});
+
+test("a pending removal blocks workflow generation and keeps retry available", async () => {
+  const { client } = await renderSection(() => null, "en", {
+    sites: [linked],
+    observed: [deployed],
+  });
+  button("Generate workflow");
+  client.setQueryData(["http-sites", team.id, server.id], [{ ...deployed, active: "removing" }]);
+  await screen.findByText("Retry removal");
+  expect(screen.queryByText("Generate workflow") === null).toBe(true);
+});
+
+test("canceling a named unlink sends no command and confirming sends one", async () => {
+  const { actions } = await renderSection(() => null, "en", { sites: [linked] });
+  fireEvent.click(screen.getByText("Site details"));
+  click("Unlink site");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain(linked.configuration.domain);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  expect(actions).toHaveLength(0);
+  click("Unlink site");
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", { name: "Unlink site" }),
+  );
+  await waitFor(() => expect(actions).toEqual([["remove_http_site", target]]));
+});
+
+test("failed unlink stays in the dialog and retry targets the same site", async () => {
+  let attempts = 0;
+  await renderSection(() => null, "en", {
+    sites: [{ ...linked, removalRequested: true }],
+    reject: (cmd) => cmd === "remove_http_site" && ++attempts === 1,
+  });
+  click("Retry removal");
+  const dialog = within(await screen.findByRole("dialog"));
+  const confirm = () => fireEvent.click(dialog.getByRole("button", { name: "Unlink site" }));
+  confirm();
+  await dialog.findByRole("alert");
+  confirm();
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  expect(attempts).toBe(2);
+});
+
+test("linking focuses the first editable field and cancel restores the toolbar", async () => {
+  await renderSection(() => null);
+  expect(document.activeElement?.id).toBe("deploy-domain");
+  click("Cancel");
+  expect(document.activeElement === button("Link to a server")).toBe(true);
+});
+
+test("a removal intent published during a failed unlink keeps the confirmation open", async () => {
+  const { client } = await renderSection(() => null, "en", {
+    sites: [linked],
+    reject: (cmd) => cmd === "remove_http_site",
+  });
+  fireEvent.click(screen.getByText("Site details"));
+  click("Unlink site");
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Unlink site" }));
+  await dialog.findByRole("alert");
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [{ ...linked, removalRequested: true }],
+  });
+  await screen.findByText("Retry removal");
+  screen.getByRole("dialog");
+  dialog.getByRole("alert");
+});
