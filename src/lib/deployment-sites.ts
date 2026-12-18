@@ -1,4 +1,4 @@
-import type { DeploymentSite, SiteDeployment } from "@/bindings";
+import type { DeploymentSite, Server, SiteDeployment } from "@/bindings";
 
 export function deploymentSitesForServer(
   serverId: string,
@@ -12,4 +12,49 @@ export function deploymentSitesForServer(
       const observed = observations.get(site.id);
       return { site, observed, removing: site.removalRequested || observed?.active === "removing" };
     });
+}
+
+export function projectSites(projectId: string, sites: readonly DeploymentSite[] = []) {
+  return sites.filter((site) => !site.removed && site.configuration.projectId === projectId);
+}
+
+/** Propose unused labels and port pairs even while another site is being removed. */
+export function siteDefaults(name: string, serverId: string, sites: readonly DeploymentSite[]) {
+  const targets = deploymentSitesForServer(serverId, sites).map(({ site }) => site.configuration);
+  const names = new Set(targets.map(({ id }) => id));
+  const ports = new Set(targets.flatMap(({ bluePort, greenPort }) => [bluePort, greenPort]));
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 48)
+      .replace(/^-|-$/g, "") || "site";
+  let id = base;
+  for (let i = 2; names.has(id); i++) {
+    const suffix = "-" + i;
+    id = base.slice(0, 48 - suffix.length) + suffix;
+  }
+  let port = 18080;
+  while (ports.has(port) || ports.has(port + 1)) port += 2;
+  return { id, bluePort: port, greenPort: port + 1 };
+}
+
+export function productionState(
+  removing: boolean,
+  status: "pending" | "error" | "success",
+  observed?: SiteDeployment,
+) {
+  if (removing) return "removing";
+  if (status !== "success") return status;
+  return observed?.image ? "deployed" : "linked";
+}
+
+/** A tunnel is not usable until Cloudflare returns an id. */
+export function availableSiteServers(servers: readonly Server[]) {
+  return servers.filter(
+    (server) =>
+      server.managedUsername === "deploy" &&
+      server.status === "ready" &&
+      (!server.tunnel || server.tunnel.tunnelId),
+  );
 }
