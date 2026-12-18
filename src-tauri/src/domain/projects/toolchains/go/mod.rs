@@ -68,7 +68,7 @@ async fn install(storage: &Path) -> Result<()> {
 }
 
 pub(super) fn managed_go(storage: &Path) -> PathBuf {
-    storage.join("go/bin").join(executable())
+    storage.join("go").join("bin").join(executable())
 }
 
 async fn resolve(storage: &Path, shims: &Path, path: &OsStr) -> Result<PathBuf> {

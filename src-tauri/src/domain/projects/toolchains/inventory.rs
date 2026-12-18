@@ -167,7 +167,8 @@ fn default_rustc(home: &Path) -> Option<PathBuf> {
     let compiler = home
         .join("toolchains")
         .join(name)
-        .join(format!("bin/rustc{EXE_SUFFIX}"));
+        .join("bin")
+        .join(format!("rustc{EXE_SUFFIX}"));
     compiler.is_file().then_some(compiler)
 }
 
@@ -246,7 +247,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let storage = temp.path().join("storage");
         let shims = temp.path().join("shims");
-        let managed = fake_tool(&storage.join("go/bin"), "go");
+        let managed = fake_tool(&storage.join("go").join("bin"), "go");
         fs::write(storage.join("go/VERSION"), "go1.27.5\ntime 2026-12-04").unwrap();
         let local = detect_go(OsStr::new(""), &storage, &shims).unwrap();
         assert_eq!(local.source, CompilerSource::Fadogen);
@@ -293,7 +294,7 @@ mod tests {
                 .eq_ignore_ascii_case(&manager.to_string_lossy())
         );
         assert_eq!(detect().version, None);
-        let sdk = home.join("toolchains/stable-host");
+        let sdk = home.join("toolchains").join("stable-host");
         let compiler = fake_tool(&sdk.join("bin"), "rustc");
         let manifest = sdk.join("lib/rustlib/multirust-channel-manifest.toml");
         fs::create_dir_all(manifest.parent().unwrap()).unwrap();
