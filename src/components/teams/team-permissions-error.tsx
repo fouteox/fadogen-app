@@ -10,7 +10,7 @@ export function TeamPermissionsError({ team }: { team: UseQueryResult<Team | nul
   return (
     <div className="mb-3 flex items-center justify-between gap-4 rounded-lg border border-warning/50 bg-warning/5 p-3 text-sm">
       <div role="alert" className="min-w-0 [overflow-wrap:anywhere]">
-        <p className="font-medium">{t("Could not verify your team permissions.")}</p>
+        <p className="font-medium">{t("Team permissions unavailable. Changes are paused.")}</p>
         <p className="text-muted-foreground">
           {getErrorMessage(team.error, t("Operation failed"))}
         </p>

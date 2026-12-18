@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 const button = (name: string) => screen.getByRole("button", { name });
-const errorMessage = "Could not verify your team permissions.";
+const errorMessage = "Team permissions unavailable. Changes are paused.";
 const current: Team = { ...team, servers: [server] };
 
 async function mount(view: "project" | "server") {
