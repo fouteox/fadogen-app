@@ -4,6 +4,7 @@ set -eu
 dir=/private/tmp/fg-ci
 mkdir -p "$dir"/FadogenAudit.app/Contents/MacOS
 cp vo/Info.plist "$dir"/FadogenAudit.app/Contents/
+swiftc vo/ocr.swift -o "$dir/ocr"
 swiftc vo/check.swift -o "$dir/check"
 swiftc vo/desktop.swift -o "$dir"/FadogenAudit.app/Contents/MacOS/FadogenAudit
 cd "$dir"
@@ -41,16 +42,16 @@ for i in {1..150};do
     prev=$current
     echo "$current"
     if [ "$current" = esc ];then ./check esc;continue;fi
-    sleep 3
+    for shot in {01..16};do
+       screencapture -x "$dir/$current-$shot.png" || true
+       sleep 0.21
+    done
     ./check phrase
-    screencapture -x "$dir/$current.png" || true
-    if [ "$current" = invalid ];then
-       screencapture -x "$dir/dialog.png" || true
-       ls -l "$dir/dialog.png" || true
-    fi
     touch "$current"
   fi
   sleep 0.3
 done
 ./check inspect
 if ./check inspect | grep 'VO true';then ./check toggle;fi
+
+./ocr *.png

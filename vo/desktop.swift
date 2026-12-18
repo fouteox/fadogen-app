@@ -91,7 +91,7 @@ func attach()->Bool{
         pump(0.15)
         if !view.isLoading && js("!!document.querySelector('button[aria-label=\"Manage processes\"]:not(:disabled)')")=="1"{break}
     }
-    pump(0.45)
+    pump(0.17)
     win.makeKeyAndOrderFront(nil)
     win.makeFirstResponder(view)
     app.activate(ignoringOtherApps:true)
@@ -129,11 +129,11 @@ func steps(_ check:(String)->Void){
         if n=="save"{break}
         guard front() else{return}
         key(48)
-        pump(0.45)
+        pump(0.17)
     }
     guard front() else{return}
     _=js("fg.control('save').click();true")
-    pump(0.35)
+    pump(0.11)
     note("invalid="+js("fg.is('port') && fg.visible('port') && fg.control('port').ariaInvalid==='true' && document.getElementById(fg.control('port').getAttribute('aria-describedby'))?.textContent.includes('whole number')"))
     check("invalid")
     guard front() else{return}
@@ -141,12 +141,12 @@ func steps(_ check:(String)->Void){
     try! "esc".write(toFile:"/private/tmp/fg-ci/stage",atomically:true,encoding:.utf8)
     pump(2)
     if js("!!document.querySelector('[role=dialog]')")=="1"{note("retry escape");key(53)}
-    pump(2.5)
+    pump(1)
     note("escape state="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     if js("!!document.querySelector('[role=dialog]')")=="1" {
         note("assisted escape")
         _=js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))")
-        pump(2.5)
+        pump(1)
     }
     note("after escape="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     note("restored="+js("!document.querySelector('[role=dialog]') && fg.is('manager')"))
@@ -168,7 +168,7 @@ if attach() {
   steps { n in
       note("stage "+n+" vo=\(statusVO())")
       try! n.write(toFile:dir+"stage",atomically:true,encoding:.utf8)
-      for _ in 0..<100 {
+      for _ in 0..<185 {
           pump(0.1)
           if FileManager.default.fileExists(atPath:dir+n) {break}
       }
