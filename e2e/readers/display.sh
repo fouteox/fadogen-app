@@ -13,4 +13,6 @@ pulseaudio --start --exit-idle-time=-1 || true
 speech-dispatcher -d || true
 openbox --sm-disable >/dev/null 2>&1 &
 sleep 2
+dpkg-query -W libwebkit2gtk-4.1-0 orca
+
 vp run e2e
