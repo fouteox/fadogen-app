@@ -301,8 +301,8 @@ export async function probeReaders() {
       browser.execute<boolean, []>(`return document.activeElement.matches(${JSON.stringify(sel)})`);
     await record("Manage processes", trigger, /Manage processes/i, report.focus, offset);
     offset = position();
-    let via = await nativeKey("Return", trigger);
-    if (!(await $(field("name")).isExisting())) {
+    let via = !linux && (await nativeKey("Return", trigger));
+    if (!(await browser.execute(`return !!document.querySelector('${field("name")}')`))) {
       via = false;
       await $(trigger).click();
     }
@@ -335,7 +335,11 @@ export async function probeReaders() {
     await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
     offset = position();
     via = await nativeKey("Return", save);
-    if (!(await $('[aria-invalid="true"][name="port"]').isExisting())) {
+    if (
+      !(await browser.execute(
+        `return !!document.querySelector('input[aria-invalid="true"][name="port"]')`,
+      ))
+    ) {
       via = false;
       await $(save).click();
     }
@@ -348,7 +352,7 @@ export async function probeReaders() {
     );
     offset = position();
     via = await nativeKey("Escape", field("port"));
-    if (await $("[role=dialog]").isExisting()) {
+    if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;
       await browser.execute(
         "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))",
@@ -388,6 +392,31 @@ export async function probeReaders() {
     for (let i = 0; i < 50 && running(); i++) await delay(200);
 
     if (running()) report.status = "shutdown-failed";
+
+    if (linux && existsSync(file)) {
+      await delay(1500);
+      const lines = readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .filter((l) => /SPEECH OUTPUT:/i.test(l));
+      report.utterances = String(lines.length);
+      const sequence = [
+        /manage processes/i,
+        /process name/i,
+        /command/i,
+        /port/i,
+        /serve on the project domain/i,
+        /save/i,
+        /65535|between 1|port between/i,
+        /manage processes/i,
+      ];
+      let next = 0;
+      for (const line of lines) if (sequence[next]?.test(line)) next++;
+      report.inOrder = String(next);
+      report.names = sequence
+        .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
+        .join(",");
+      report.errorMessage = lines.some((l) => sequence[6].test(l)) ? "present" : "not-confirmed";
+    }
     writeFileSync(path.join(OUTPUT, "reader-probe.json"), JSON.stringify(report, null, 2));
     console.info("Manage processes", report);
   }
