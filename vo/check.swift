@@ -52,6 +52,7 @@ func shortcut(_ code: CGKeyCode,_ mods: [(CGKeyCode, CGEventFlags)]) {
 }
 if op=="accept" {shortcut(36,[]);exit(0)}
 if op=="caption" {shortcut(109,[(59,.maskControl),(58,.maskAlternate),(55,.maskCommand),(63,.maskSecondaryFn)]);exit(0)}
+if op=="esc" {shortcut(53,[]);exit(0)}
 if op=="toggle" {toggle();exit(0)}
 if op=="inspect" || op=="enable" {
     print("trusted",AXIsProcessTrusted(),"VO",status(),"reader count",tools().count,"front",front(),"active",ws.frontmostApplication?.bundleIdentifier ?? "none")
@@ -96,7 +97,7 @@ if op=="inspect" || op=="enable" {
     for a in NSRunningApplication.runningApplications(withBundleIdentifier:test) {
         if let focus=attr(AXUIElementCreateApplication(a.processIdentifier),"AXFocusedUIElement"){
             let ax=focus as! AXUIElement
-            for key in ["AXRole","AXTitle","AXDescription","AXHelp","AXInvalid"] {if let v=attr(ax,key) as? String {print(key,String(v.prefix(105)))}}
+            for key in ["AXRole","AXTitle","AXDescription","AXHelp","AXInvalid","AXDOMIdentifier","AXValue","AXDescription"] {if let v=attr(ax,key) as? String {print(key,String(v.prefix(105)))}}
         }
     }
 }

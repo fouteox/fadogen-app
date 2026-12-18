@@ -30,7 +30,7 @@ sleep 2
 ./check inspect
 open FadogenAudit.app
 sleep 1
-./check caption
+./check inspect
 sleep 1
 touch start
 prev=wait
@@ -40,8 +40,10 @@ for i in {1..150};do
   if [ "$current" != "$prev" ];then
     prev=$current
     echo "$current"
+    if [ "$current" = esc ];then ./check esc;continue;fi
     sleep 3
     ./check phrase
+    screencapture -x "$dir/$current.png" || true
     if [ "$current" = invalid ];then
        screencapture -x "$dir/dialog.png" || true
        ls -l "$dir/dialog.png" || true

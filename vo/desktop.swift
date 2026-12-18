@@ -1,12 +1,17 @@
 import AppKit
 import WebKit
+import QuartzCore
 import ApplicationServices
 import Foundation
 
 func note(_ text:String){print(text);fflush(stdout)}
 func pump(_ secs:Double) {
     let end=Date().addingTimeInterval(secs)
-    while end.timeIntervalSinceNow > 0 {RunLoop.main.run(until: Date().addingTimeInterval(min(0.06,end.timeIntervalSinceNow)))}
+    while end.timeIntervalSinceNow > 0 {
+        if let event=NSApp.nextEvent(matching:.any,until:Date().addingTimeInterval(min(0.02,end.timeIntervalSinceNow)),inMode:.default,dequeue:true){NSApp.sendEvent(event)}
+        NSApp.updateWindows()
+        CATransaction.flush()
+    }
 }
 func attr(_ item:AXUIElement,_ name:String)->CFTypeRef?{
     var value:CFTypeRef?
@@ -133,7 +138,9 @@ func steps(_ check:(String)->Void){
     check("invalid")
     guard front() else{return}
     note("before escape="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
-    key(53)
+    try! "esc".write(toFile:"/private/tmp/fg-ci/stage",atomically:true,encoding:.utf8)
+    pump(2)
+    if js("!!document.querySelector('[role=dialog]')")=="1"{note("retry escape");key(53)}
     pump(2.5)
     note("escape state="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     if js("!!document.querySelector('[role=dialog]')")=="1" {
@@ -141,6 +148,7 @@ func steps(_ check:(String)->Void){
         _=js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))")
         pump(2.5)
     }
+    note("after escape="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     note("restored="+js("!document.querySelector('[role=dialog]') && fg.is('manager')"))
     check("return")
 }
