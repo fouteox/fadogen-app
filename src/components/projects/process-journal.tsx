@@ -7,13 +7,14 @@ import { Plus, Terminal } from "lucide-react";
 
 import type { NativeOctaneState } from "@/bindings";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ManualProcesses } from "@/components/manual-processes";
 import { useJournalReader } from "./use-journal-reader";
 import { LogsViewer } from "@/components/logs-viewer";
 import {
   CopyButton,
   StateIcon,
+  WorkspaceDialogTrigger,
   type IndicatorState,
 } from "@/components/projects/workspace-controls";
 import { projectKeys } from "@/lib/query-keys";
@@ -103,7 +104,7 @@ function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
         else setOpen(next);
       }}
     >
-      <DialogTrigger
+      <WorkspaceDialogTrigger
         render={
           <Button
             size="icon-sm"

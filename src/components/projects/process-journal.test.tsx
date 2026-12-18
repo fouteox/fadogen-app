@@ -1,14 +1,22 @@
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
+import { mockPlatform } from "@/test/platform";
 import { withRouter } from "@/test/router";
 import { projectProcesses } from "@/lib/project-workspace";
 import type { ComponentProps } from "react";
 import { ProjectProcesses, useProcessJournal } from "./process-journal";
 
-afterEach(() => clearMocks());
+let restorePlatform: () => void;
+beforeEach(() => {
+  restorePlatform = mockPlatform("linux");
+});
+afterEach(() => {
+  restorePlatform();
+  clearMocks();
+});
 
 function Panel(props: Omit<ComponentProps<typeof ProjectProcesses>, "journal">) {
   const journal = useProcessJournal(props);

@@ -29,11 +29,16 @@ import { projectProcesses, type ProjectSpace } from "@/lib/project-workspace";
 import { useProjectBack } from "./use-project-return";
 import { Toolbar } from "@/components/toolbar";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogTitle, DialogTrigger, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogTitle, DialogContent } from "@/components/ui/dialog";
 import { LogsViewer } from "@/components/logs-viewer";
 import { JournalTabs, ProjectProcesses, useProcessJournal } from "./process-journal";
 import { ProjectContainerSection } from "@/components/project-container-section";
-import { CopyButton, StateIcon, type IndicatorState } from "./workspace-controls";
+import {
+  CopyButton,
+  StateIcon,
+  WorkspaceDialogTrigger,
+  type IndicatorState,
+} from "./workspace-controls";
 import { ProjectProduction } from "./project-production";
 import { ProjectOptions } from "./project-options";
 import { ProjectAddress } from "./project-address";
@@ -162,7 +167,7 @@ function ContainerWorkspace(props: WorkspaceProps) {
   const owed = membersOwedTheirData(project.mode, recorded?.copyDue ?? null);
   const controls = (
     <Dialog open={showDetails} onOpenChange={setDetails}>
-      <DialogTrigger
+      <WorkspaceDialogTrigger
         render={
           <Button size="sm" variant="ghost" className="ml-auto">
             <Settings2 />
