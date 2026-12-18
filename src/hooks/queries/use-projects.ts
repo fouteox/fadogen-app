@@ -32,6 +32,13 @@ function useUpdateProjectCache() {
   };
 }
 
+export function useCompiler(language: Language) {
+  return useQuery({
+    queryKey: setupKey(language),
+    queryFn: () => api.getCompiler(language),
+  });
+}
+
 // A download can outlive its page. Restore the last setup result when the user returns.
 function useSetup<T, Action = void>(
   language: Language,
@@ -39,7 +46,14 @@ function useSetup<T, Action = void>(
   mutationFn: (action: Action) => Promise<T>,
 ) {
   const mutationKey = [...setupKey(language), id];
-  const { mutate } = useMutation({ mutationKey, mutationFn });
+  const client = useQueryClient();
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: setupKey(language) });
+    },
+  });
   const latest = useMutationState<MutationState<T>>({ filters: { mutationKey } }).at(-1);
   return { mutate, status: latest?.status ?? "idle", data: latest?.data, error: latest?.error };
 }

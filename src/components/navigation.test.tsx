@@ -106,6 +106,7 @@ async function mount(
       if (cmd === "get_caddy_status") return caddy;
       if (cmd === "update_composer") return null;
       if (cmd === "get_composer_info") return composer;
+      if (cmd === "get_compiler") return null;
       if (cmd === "get_vp_status") return "Missing";
       if (cmd === "check_vp_update") return { latest_version: null, update_available: false };
       if (cmd === "vp_env_list_remote" || cmd === "vp_env_list") return env;

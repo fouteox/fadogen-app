@@ -315,6 +315,11 @@ export const commands = {
 	/**  Updates a project's PHP version. */
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
+	getCompiler: (language: CompilerLanguage) => typedError<{
+	source: CompilerSource,
+	path: string,
+	version: string | null,
+} | null, AppError>(__TAURI_INVOKE("get_compiler", { language })),
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
 	projectActivity: () => __TAURI_INVOKE<{ [key in string]: ProjectActivity }>("project_activity"),
@@ -722,6 +727,16 @@ export type CompanionToolInfo = {
 	latest_version: string | null,
 	update_available: boolean,
 };
+
+export type CompilerInfo = {
+	source: CompilerSource,
+	path: string,
+	version: string | null,
+};
+
+export type CompilerLanguage = "rust" | "go";
+
+export type CompilerSource = "system" | "rustup" | "mise" | "fadogen";
 
 /**
  *  Why the Container mode cannot be entered, most fundamental blocker first:

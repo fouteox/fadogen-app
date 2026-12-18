@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ErrorBanner } from "@/components/error-banner";
 import { GoIcon, RustIcon } from "@/components/icons";
@@ -9,9 +9,65 @@ import { Toolbar } from "@/components/toolbar";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
-import { useProjects } from "@/hooks/queries/use-projects";
+import { useCompiler, useProjects } from "@/hooks/queries/use-projects";
 import { toolchainProjects, type Language } from "@/lib/toolchains";
 import { getErrorMessage } from "@/lib/utils";
+
+function Compiler({ language }: { language: Language }) {
+  const { t } = useTranslation();
+  const compiler = useCompiler(language);
+  const info = compiler.data;
+  const origins = { system: t("System"), rustup: "rustup", mise: "mise", fadogen: "Fadogen" };
+  return (
+    <div className="flex items-center gap-4 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        {compiler.isError ? (
+          <ErrorBanner
+            error={getErrorMessage(compiler.error, t("Could not detect the compiler."))}
+          />
+        ) : (
+          <div role="status" aria-busy={compiler.isFetching} className="space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <span className="text-muted-foreground">{t("On this computer")}</span>
+              {compiler.isPending ? (
+                <span>{t("Loading...")}</span>
+              ) : info ? (
+                <>
+                  <span className="font-medium">{info.version ?? t("Unknown version")}</span>
+                  <span className="text-muted-foreground">
+                    <span aria-hidden="true" className="mr-3">
+                      ·
+                    </span>
+                    {origins[info.source]}
+                  </span>
+                </>
+              ) : (
+                <span>{t("No compiler detected")}</span>
+              )}
+            </div>
+            {info && (
+              <code
+                dir="ltr"
+                className="block select-text text-[13px] text-muted-foreground [overflow-wrap:anywhere]"
+              >
+                {info.path}
+              </code>
+            )}
+          </div>
+        )}
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={compiler.isFetching}
+        focusableWhenDisabled
+        onClick={() => compiler.refetch()}
+      >
+        {compiler.isFetching ? <Spinner /> : <RefreshCw aria-hidden="true" />} {t("Refresh")}
+      </Button>
+    </div>
+  );
+}
 
 export function ToolchainPage({ language }: { language: Language }) {
   const { t } = useTranslation();
@@ -36,16 +92,13 @@ export function ToolchainPage({ language }: { language: Language }) {
               </h2>
               <p className="text-muted-foreground">
                 {rust
-                  ? t(
-                      "Fadogen uses rustup or an existing Rust installation. It installs rustup at startup if needed.",
-                    )
-                  : t(
-                      "Fadogen uses your Go installation or downloads Go when you start a project.",
-                    )}
+                  ? t("When you prepare or start a project, Fadogen installs rustup if needed.")
+                  : t("When you prepare or start a project, Fadogen downloads Go if needed.")}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-4 px-4 py-3">
+          <Compiler language={language} />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
             <span className="text-muted-foreground">{t("Version files")}</span>
             <code className="text-[13px]">
               {rust ? "Cargo.toml · rust-toolchain.toml" : "go.mod"}

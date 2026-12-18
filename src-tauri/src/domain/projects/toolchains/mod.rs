@@ -1,4 +1,5 @@
 pub mod go;
+pub mod inventory;
 pub mod laravel;
 use super::error::{ProjectError, Result};
 use super::generation::process::{CommandRunner, SpawningCommands};

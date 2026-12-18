@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import type { CompilerInfo } from "@/bindings";
 import { projectKeys } from "@/lib/query-keys";
 import type { Language } from "@/lib/toolchains";
 import { project } from "@/test/project";
@@ -17,11 +18,24 @@ const page = (language: Language) => withRouter(<ToolchainPage language={languag
 
 test("language screens follow the project cache, link to development and never install on entry", async () => {
   const calls: string[] = [];
-  mockIPC((cmd) => calls.push(cmd));
+  mockIPC((cmd, args) => {
+    calls.push(cmd);
+    if (cmd === "get_compiler" && args && "language" in args && args.language === "rust") {
+      return {
+        source: "rustup",
+        version: "1.100.1",
+        path: "/tools/bin/rustc",
+      } satisfies CompilerInfo;
+    }
+    return null;
+  });
   const client = testQueryClient();
   client.setQueryData(projectKeys.list(), [project, go]);
   const { rerender } = await renderWithProviders(page("rust"), { client });
   expect(screen.getByText("No Rust projects")).toBeTruthy();
+  await screen.findByText("1.100.1");
+  expect(screen.getByText("rustup")).toBeTruthy();
+  expect(screen.getByText("/tools/bin/rustc")).toBeTruthy();
   expect(screen.getByRole("link", { name: "View projects" }).getAttribute("href")).toBe(
     "/projects",
   );
@@ -35,13 +49,24 @@ test("language screens follow the project cache, link to development and never i
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   client.setQueryData(projectKeys.list(), []);
   await screen.findByText("No Go projects");
-  expect(calls).toEqual([]);
+  await screen.findByText("No compiler detected");
+  expect(screen.queryByText("1.100.1")).toBeNull();
+  expect(calls).toEqual(["get_compiler", "get_compiler"]);
 });
 
 test("setup stays pending across navigation, recovers from failure and stays local to the row", async () => {
   const calls: string[] = [];
   let fail = () => {};
   mockIPC((cmd) => {
+    if (cmd === "get_compiler") {
+      return calls.length === 2
+        ? ({
+            source: "fadogen",
+            version: "1.27.5",
+            path: "/tools/go/bin/go",
+          } satisfies CompilerInfo)
+        : null;
+    }
     calls.push(cmd);
     if (calls.length === 1)
       return new Promise((_resolve, reject) => {
@@ -64,6 +89,8 @@ test("setup stays pending across navigation, recovers from failure and stays loc
   await screen.findByRole("alert");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("Ready");
+  await screen.findByText("1.27.5");
+  expect(screen.getByText("Fadogen")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Prepare Go" })).toHaveLength(1);
   expect(calls).toEqual(["prepare_project_go", "prepare_project_go"]);
 });
@@ -71,6 +98,7 @@ test("setup stays pending across navigation, recovers from failure and stays loc
 test("failure to read projects offers a retry instead of an empty page", async () => {
   let failed = false;
   mockIPC((cmd) => {
+    if (cmd === "get_compiler") return null;
     expect(cmd).toBe("list_projects");
     if (!failed) {
       failed = true;
@@ -83,4 +111,33 @@ test("failure to read projects offers a retry instead of an empty page", async (
   expect(screen.queryByText("No Go projects")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByRole("link", { name: /^news/ });
+});
+
+test("refresh retries an inventory error without running setup or disrupting the project list", async () => {
+  let reads = 0;
+  mockIPC((cmd) => {
+    expect(cmd).toBe("get_compiler");
+    reads++;
+    if (reads === 1) throw new Error("compiler lookup failed");
+    if (reads === 2) {
+      return { source: "mise", version: null, path: "/mise/shims/go" } satisfies CompilerInfo;
+    }
+    return { source: "system", version: "1.26.3", path: "/usr/bin/go" } satisfies CompilerInfo;
+  });
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.list(), [go]);
+  await renderWithProviders(page("go"), { client });
+  await screen.findByRole("alert");
+  expect(screen.getByRole("link", { name: /^news/ })).toBeTruthy();
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  fireEvent.click(refresh);
+  await screen.findByText("Unknown version");
+  expect(screen.getByText("mise")).toBeTruthy();
+  expect(screen.getByText("/mise/shims/go")).toBeTruthy();
+  expect(screen.queryByText("No compiler detected")).toBeNull();
+  fireEvent.click(refresh);
+  await screen.findByText("1.26.3");
+  expect(screen.getByText("System")).toBeTruthy();
+  expect(screen.getByText("/usr/bin/go")).toBeTruthy();
+  expect(reads).toBe(3);
 });
