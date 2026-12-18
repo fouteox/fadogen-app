@@ -64,6 +64,7 @@ export function ManualProcesses({
   // inspects a nested text field in the process dialog.
   const fieldId = useId();
   const errorId = useId();
+  const portErrorId = useId();
   const editFailure = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     // The disabled submit button can lose focus before a write fails.
@@ -84,7 +85,7 @@ export function ManualProcesses({
   const issue = form && manualProcessIssue(form);
   const validation = (field: string) =>
     submitted && issue?.field === field
-      ? { "aria-invalid": true, "aria-describedby": errorId }
+      ? { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
       : {};
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
@@ -219,6 +220,7 @@ export function ManualProcesses({
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
                 {t("Port")}
+                <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
                 id={`${fieldId}-port`}
@@ -229,6 +231,11 @@ export function ManualProcesses({
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
+              {submitted && issue?.field === "port" && (
+                <p id={portErrorId} className="text-sm text-destructive">
+                  {t("Enter a whole number in the indicated range.")}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -252,11 +259,10 @@ export function ManualProcesses({
           >
             {submitted &&
               issue &&
+              issue.field !== "port" &&
               (issue.reason === "required"
                 ? t("This field is required.")
-                : issue.reason === "reserved"
-                  ? t("Use a process name without control characters or the dev: prefix.")
-                  : t("Enter a port between 1 and 65535."))}
+                : t("Use a process name without control characters or the dev: prefix."))}
           </p>
           {form.stopsProcess && (
             <p role="status" className="text-sm text-warning">
