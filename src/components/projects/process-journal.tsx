@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
@@ -6,6 +6,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { Plus, Terminal } from "lucide-react";
 
 import type { NativeOctaneState } from "@/bindings";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ManualProcesses } from "@/components/manual-processes";
@@ -28,6 +29,42 @@ import {
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Pane = { name: string; label: string; state: IndicatorState };
+function JournalTab({ name, label, state }: Pane) {
+  const text = useRef<HTMLSpanElement>(null);
+  return (
+    <Tooltip
+      onOpenChange={(open, details) => {
+        // The native title already covers hover. Reveal only clipped names on focus.
+        const node = text.current;
+        if (
+          open &&
+          (details.reason !== "trigger-focus" || !node || node.scrollWidth <= node.clientWidth)
+        )
+          details.cancel();
+      }}
+    >
+      <TooltipTrigger
+        render={
+          <Tabs.Tab
+            value={name}
+            onFocus={(event) =>
+              event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
+            }
+            title={label}
+            className="flex h-7 max-w-full shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 data-active:bg-muted data-active:font-medium data-active:text-foreground forced-colors:data-active:underline forced-colors:data-active:decoration-2 forced-colors:data-active:underline-offset-4"
+          >
+            <StateIcon state={state} />
+            <span ref={text} className="max-w-48 truncate">
+              {label}
+            </span>
+          </Tabs.Tab>
+        }
+      />
+      <TooltipContent className="wrap-anywhere">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function JournalTabs({
   panes,
   selected,
@@ -36,41 +73,43 @@ export function JournalTabs({
   children,
 }: {
   panes: Pane[];
-  selected: string;
+  selected?: string;
   onSelect: (name: string) => void;
   tools?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
-    <Tabs.Root className="flex min-h-52 flex-1 flex-col" value={selected} onValueChange={onSelect}>
+    <Tabs.Root
+      className="flex min-h-52 flex-1 flex-col"
+      value={selected ?? null}
+      onValueChange={onSelect}
+    >
       <div className="flex shrink-0 items-center gap-1 border-y bg-sidebar px-3 py-1">
-        <Tabs.List
-          activateOnFocus
-          aria-label={t("Processes")}
-          className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5"
-        >
-          {panes.map(({ name, label, state }) => (
-            <Tabs.Tab
-              key={name}
-              value={name}
-              title={label}
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 data-active:bg-muted data-active:font-medium data-active:text-foreground forced-colors:data-active:underline forced-colors:data-active:decoration-2 forced-colors:data-active:underline-offset-4"
-            >
-              <StateIcon state={state} />
-              <span className="max-w-48 truncate">{label}</span>
-            </Tabs.Tab>
-          ))}
-        </Tabs.List>
+        {selected === undefined ? (
+          <span className="px-2.5 text-sm">{t("Processes")}</span>
+        ) : (
+          <Tabs.List
+            activateOnFocus
+            aria-label={t("Processes")}
+            className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5"
+          >
+            {panes.map(({ name, label, state }) => (
+              <JournalTab key={name} name={name} label={label} state={state} />
+            ))}
+          </Tabs.List>
+        )}
         {tools}
       </div>
-      <Tabs.Panel
-        key={selected}
-        value={selected}
-        className="flex min-h-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2"
-      >
-        {children}
-      </Tabs.Panel>
+      {selected !== undefined && (
+        <Tabs.Panel
+          key={selected}
+          value={selected}
+          className="flex min-h-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2"
+        >
+          {children}
+        </Tabs.Panel>
+      )}
     </Tabs.Root>
   );
 }
@@ -442,10 +481,8 @@ export function ProjectProcesses({
           )}
         </JournalTabs>
       ) : (
-        <div className="flex items-center gap-1 px-6">
-          {t("Processes")}
-          {manage}
-        </div>
+        // Keep the dialog and its trigger mounted while the domain and process list refresh separately.
+        <JournalTabs panes={tabs} onSelect={select} tools={manage} />
       )}
     </>
   );

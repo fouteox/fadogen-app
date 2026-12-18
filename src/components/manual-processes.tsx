@@ -60,6 +60,11 @@ export function ManualProcesses({
     }
   }, [editor]);
   const errorId = useId();
+  const editFailure = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // The disabled submit button can lose focus before a write fails.
+    if (edit.error && document.activeElement === document.body) editFailure.current?.focus();
+  }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
   const close = () => {
     setSubmitted(false);
@@ -246,7 +251,7 @@ export function ManualProcesses({
         </form>
       )}
       {failure && (
-        <p role="alert" className="text-sm text-destructive">
+        <p ref={editFailure} tabIndex={-1} role="alert" className="text-sm text-destructive">
           {getErrorMessage(failure, t("An error occurred. Please try again."))}
         </p>
       )}

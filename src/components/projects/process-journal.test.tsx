@@ -7,7 +7,7 @@ import { mockPlatform } from "@/test/platform";
 import { withRouter } from "@/test/router";
 import { projectProcesses } from "@/lib/project-workspace";
 import type { ComponentProps } from "react";
-import { ProjectProcesses, useProcessJournal } from "./process-journal";
+import { JournalTabs, ProjectProcesses, useProcessJournal } from "./process-journal";
 
 let restorePlatform: () => void;
 beforeEach(() => {
@@ -22,6 +22,38 @@ function Panel(props: Omit<ComponentProps<typeof ProjectProcesses>, "journal">) 
   const journal = useProcessJournal(props);
   return <ProjectProcesses {...props} journal={journal} />;
 }
+
+test("keyboard focus reveals the entire name of a clipped process tab", async () => {
+  mockIPC(() => null);
+  const label = "International customer queue processing jobs in Japanese";
+  await renderWithProviders(
+    <JournalTabs
+      panes={[{ name: "jobs", label, state: "running" }]}
+      selected="jobs"
+      onSelect={() => {}}
+    >
+      Output
+    </JournalTabs>,
+  );
+  const tab = screen.getByRole("tab");
+  const calls: unknown[] = [];
+  tab.scrollIntoView = (options) => {
+    calls.push(options);
+  };
+  await act(async () => {
+    tab.focus();
+  });
+  expect(screen.getAllByText(label)).toHaveLength(1);
+  tab.blur();
+  const text = screen.getByText(label);
+  Object.defineProperties(text, { clientWidth: { value: 192 }, scrollWidth: { value: 353 } });
+  await act(async () => {
+    tab.focus();
+  });
+  expect(calls).toContainEqual({ block: "nearest", inline: "nearest" });
+  await screen.findByText(label, { selector: '[data-slot="tooltip-content"]' });
+  expect(document.activeElement === tab).toBe(true);
+});
 
 test("a queue stays available while a server is compiling and the tabs keep separate logs", async () => {
   const project = { ...projectFixture(), server: "laravel-rust" as const };
