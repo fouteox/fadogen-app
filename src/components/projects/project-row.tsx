@@ -148,8 +148,12 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
     linked: links.domains.join(", "),
   }[links.state];
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] items-center gap-x-3 px-4 py-2">
+    <li
+      data-project={project.id}
+      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] items-center gap-x-3 px-4 py-2"
+    >
       <Link
+        data-target="project"
         to="/projects/$id"
         params={params}
         title={project.name}
@@ -168,6 +172,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
       </Link>
       <div className="min-w-0">
         <Link
+          data-target="development"
           to="/projects/$id"
           params={params}
           ref={development}
@@ -197,6 +202,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           )}
         </Link>
         <Link
+          data-target="production"
           to="/projects/$id"
           params={params}
           search={{ space: "production" }}
@@ -255,6 +261,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           </Button>
         ) : (
           <Link
+            data-target="details"
             to="/projects/$id"
             params={params}
             search={{ space: "development" }}

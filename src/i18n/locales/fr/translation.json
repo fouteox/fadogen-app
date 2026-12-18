@@ -747,6 +747,7 @@
   "Show latest logs": "Afficher les dernières lignes",
   "Show logs": "Afficher les logs",
   "Show password": "Afficher le mot de passe",
+  "Showing the last known projects. Refresh to use them.": "Cette liste peut être obsolète. Actualisez-la pour accéder aux projets.",
   "Signature invalid: {{detail}}": "Signature invalide : {{detail}}",
   "Single-file Livewire components": "Composants Livewire en fichier unique",
   "Site details": "Détails du site",
