@@ -78,7 +78,7 @@ jobs:
           packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
             xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           if [[ "$FADOGEN_E2E_READERS" == 1 ]]; then
-            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool)
+            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool pulseaudio speech-dispatcher-espeak-ng)
           fi
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then

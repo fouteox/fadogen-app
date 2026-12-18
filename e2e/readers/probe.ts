@@ -30,6 +30,7 @@ function nativeButton() {
   const result = spawnSync(command, args, { windowsHide: true, timeout: 45_000, encoding: "utf8" });
   if (linux) console.info("AX role counts", result.stderr?.slice(-500));
   const status = result.stdout?.trim();
+  if (linux && result.status === 0 && /^(found|focused)(-[a-z ]+)?$/.test(status)) return status;
   return result.status === 0 &&
     ["focused", "found", "no-match", "no-window", "not-authorized", "no-focused-element"].includes(
       status,
@@ -175,7 +176,10 @@ export async function probeReaders() {
       report.status = linux ? "ready" : await portableNvda(dir).catch(() => "setup-failed");
       if (report.status === "ready" && (await browser.execute(target + "return true;"))) {
         child = linux
-          ? spawn("orca", ["--debug-file", file], quiet)
+          ? spawn("orca", ["--replace", "--debug-file", file], {
+              ...quiet,
+              env: { ...process.env, PYTHONUNBUFFERED: "1" },
+            })
           : spawn(
               nvda,
               [
@@ -208,6 +212,8 @@ export async function probeReaders() {
       });
       const win = match.stdout?.trim().split("\n")[0];
       if (win && /^\d+$/.test(win)) {
+        spawnSync("xdotool", ["windowminimize", win], { ...quiet, timeout: 5000 });
+        await delay(700);
         spawnSync("xdotool", ["windowactivate", "--sync", win], { ...quiet, timeout: 5000 });
         spawnSync("xdotool", ["windowfocus", win], { ...quiet, timeout: 5000 });
         await delay(800);
@@ -224,6 +230,11 @@ export async function probeReaders() {
     await delay(2_000);
     if (mac && restore) report.speechSequence = voice("copy");
     report.nativeButton = nativeButton();
+    if (linux && child?.pid && child.exitCode === null) {
+      await delay(2000);
+      child.kill("SIGTERM");
+      await delay(1500);
+    }
     if (report.status === "logging" && report.focus !== "no-focus") {
       // Only reader-generated speech after the focus change counts. Never export its contents.
       const speech = readFileSync(file).subarray(offset).toString("utf8");
@@ -231,6 +242,11 @@ export async function probeReaders() {
         const all = readFileSync(file).toString("utf8");
         console.info("Orca events", {
           any: all.length,
+          producedSpeech: /SPEECH OUTPUT:/i.test(all),
+          errorsTotal: all.split(/error/i).length - 1,
+          readerExited: child?.exitCode,
+          focusEvents: /state-changed:focused/i.test(all),
+          anyName: /Manage processes/i.test(all),
           after: speech.length,
           includesName: /Manage processes/i.test(speech),
           speaking: /speak|speech/i.test(speech),

@@ -27,7 +27,7 @@ def check():
             if node.get_name() == 'Manage processes':
                 match = 'focused' if node.get_state_set().contains(Atspi.StateType.FOCUSED) else 'found'
                 if role not in ('push button','button'):
-                    match += '-other'
+                    match += '-' + role
             apps.extend(children(node))
         except GLib.Error:
             roles['exception'] += 1
@@ -37,7 +37,7 @@ def check():
 Atspi.init()
 for _ in range(3):
     match = check()
-    if match == "focused":
+    if match.startswith("focused"):
         break
     time.sleep(0.7)
 print(match)
