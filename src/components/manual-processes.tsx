@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ManualProcess } from "@/bindings";
@@ -177,6 +178,10 @@ export function ManualProcesses({
               event.currentTarget
                 .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
                 ?.focus();
+              const probe = document.body.dataset.probe;
+              if (issue.field === "port" && probe) {
+                void emit("probe:port", probe.replace(/^save-/, ""));
+              }
               return;
             }
             edit.mutate(

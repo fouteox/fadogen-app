@@ -464,17 +464,15 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        await probeReaders("direct-doc");
-        if (await browser.execute('return typeof document.ariaNotify === "function";'))
-          await probeReaders("save-doc");
-        if (
-          await browser.execute(
-            'return typeof HTMLInputElement.prototype.ariaNotify === "function";',
-          )
-        ) {
-          await probeReaders("direct-port");
-          await probeReaders("save-port");
-        }
+        for (const variant of [
+          "assertive",
+          "save-assertive",
+          "polite",
+          "save-polite",
+          "announcement",
+        ])
+          await probeReaders(variant);
+        await browser.execute("document.body.dataset.probe=''");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();

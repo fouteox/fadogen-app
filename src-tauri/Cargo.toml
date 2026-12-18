@@ -194,6 +194,7 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 # Linux Secret Service (GNOME Keyring/KWallet)
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 # Windows Certificate Store
