@@ -138,7 +138,6 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
-  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -402,7 +401,10 @@ Send-FadogenKey 13 28 2
       }
     }
 
-    if (!variant.startsWith("save")) {
+    if (variant === "baseline") {
+      offset = position();
+      via = true;
+    } else if (!variant.startsWith("save")) {
       offset = position();
       via = windows ? await windowsEnter(false) : await nativeKey("Return", field("port"));
       report.firstEnter = String(await browser.execute(`return document.body.dataset.direct;`));
@@ -435,19 +437,13 @@ Send-FadogenKey 13 28 2
         await $(save).click();
       }
     }
-    const action = 'input[name="port"][aria-invalid="true"] + button';
     await record(
       "Invalid port",
-      variant.endsWith("button") ? action : 'input[name="port"][aria-invalid="true"]',
+      variant === "baseline" ? 'input[name="port"]' : 'input[name="port"][aria-invalid="true"]',
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
     );
-    if (variant.endsWith("button")) {
-      report.returnToInput = String(
-        (await nativeKey("Return", action)) && (await matches(field("port"))),
-      );
-    }
     report.caret = String(
       await browser.execute(
         `return document.activeElement.value === '65536' && document.activeElement.selectionStart === 5 && document.activeElement.selectionEnd === 5;`,
@@ -463,13 +459,26 @@ Send-FadogenKey 13 28 2
         `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches('input[name="port"]') && document.activeElement.value === '65536';`,
       ))
     ) {
-      spawnSync("xdotool", ["key", "ctrl+z"], { ...quiet, timeout: 5000 });
-      await delay(700);
-      report.undo = String(
+      const snapshot = () =>
+        browser.execute(`
+          const p=document.querySelector('[role=dialog] input[name=port]');
+          const c=document.querySelector('[role=dialog] input[name=command]');
+          return JSON.stringify({port:p?.value==='65536'?'original':p?.value===''?'empty':'other',cmd:c?.value==='npm run dev'?'original':'other',focus:document.activeElement===p,enabled:document.queryCommandEnabled('undo'),observed:document.body.dataset.undo});
+        `);
+      await browser.execute(
+        `document.body.dataset.undo='none'; document.addEventListener('keydown',e=>{ if(e.key==='z'&&e.ctrlKey)document.body.dataset.undo='received'; },true);`,
+      );
+      report.beforeUndo = String(await snapshot());
+      spawnSync("xdotool", ["key", "--clearmodifiers", "ctrl+z"], { ...quiet, timeout: 5000 });
+      await delay(800);
+      report.afterUndo = String(await snapshot());
+      report.undoByCommand = String(
         await browser.execute(
-          `return document.activeElement.matches('input[name=port]') && document.activeElement.value !== '65536' && document.querySelector('input[name=command]').value==='npm run dev'`,
+          `return document.activeElement.matches('input[name=port]') && document.activeElement.value === '65536' && document.execCommand('undo')`,
         ),
       );
+      await delay(600);
+      report.afterCommand = String(await snapshot());
     }
     via = await nativeKey("Escape", field("port"));
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {

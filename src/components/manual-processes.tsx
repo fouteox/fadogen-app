@@ -11,6 +11,7 @@ import {
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
 import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
+import { isLinux } from "@/lib/platform";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -72,8 +73,6 @@ export function ManualProcesses({
   }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
   const [portAttempt, setPortAttempt] = useState(0);
-  const variant = document.body.dataset.probe ?? "";
-  const actionable = variant.endsWith("button");
   const close = () => {
     setSubmitted(false);
     setEditor(undefined);
@@ -175,27 +174,27 @@ export function ManualProcesses({
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
             if (issue) {
-              // Screen readers need the description in the DOM before focus moves.
-              const port =
-                issue.field === "port"
+              // Orca can skip a description on a field it just read. Refresh only
+              // that input on WebKitGTK and keep the current text selection.
+              const previousPort =
+                issue.field === "port" && isLinux()
                   ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]')
                   : null;
-              if (port && variant.endsWith("hide")) {
-                port.blur();
-                port.style.display = "none";
-                port.getBoundingClientRect();
-                port.style.display = "";
-              }
               flushSync(() => {
-                if (port && variant.endsWith("key")) setPortAttempt((x) => x + 1);
+                if (previousPort) setPortAttempt((attempt) => attempt + 1);
                 setSubmitted(true);
               });
-              if (port && actionable) {
-                document.getElementById(portErrorId)?.focus();
-              } else
-                event.currentTarget
-                  .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                  ?.focus();
+              const target = event.currentTarget.querySelector<HTMLInputElement>(
+                `[name="${issue.field}"]`,
+              );
+              if (previousPort) {
+                target?.setSelectionRange(
+                  previousPort.selectionStart,
+                  previousPort.selectionEnd,
+                  previousPort.selectionDirection ?? undefined,
+                );
+              }
+              target?.focus();
               return;
             }
             edit.mutate(
@@ -251,23 +250,11 @@ export function ManualProcesses({
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
-              {submitted &&
-                issue?.field === "port" &&
-                (actionable ? (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    id={portErrorId}
-                    className="text-left text-sm text-destructive underline underline-offset-2"
-                    onClick={() => document.getElementById(`${fieldId}-port`)?.focus()}
-                  >
-                    {t("Enter a whole number in the indicated range.")}
-                  </button>
-                ) : (
-                  <p id={portErrorId} className="text-sm text-destructive">
-                    {t("Enter a whole number in the indicated range.")}
-                  </p>
-                ))}
+              {submitted && issue?.field === "port" && (
+                <p id={portErrorId} className="text-sm text-destructive">
+                  {t("Enter a whole number in the indicated range.")}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <input
