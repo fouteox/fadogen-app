@@ -84,9 +84,18 @@ export function ManualProcesses({
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
   const issue = form && manualProcessIssue(form);
+  const method = document.body.dataset.probe?.replace(/^save-/, "");
   const validation = (field: string) =>
     submitted && issue?.field === field
-      ? { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
+      ? field === "port" && method
+        ? {
+            "aria-invalid": true,
+            "aria-label": method === "name" || method === "both" ? t("Port") : undefined,
+            "aria-labelledby": method === "linked" ? `${fieldId}-label` : undefined,
+            "aria-errormessage": method === "both" ? undefined : portErrorId,
+            "aria-describedby": method === "both" ? portErrorId : undefined,
+          }
+        : { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
       : {};
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
@@ -224,8 +233,14 @@ export function ManualProcesses({
             </div>
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
-                {t("Port")}
-                <span className="text-muted-foreground"> · 1-65535</span>
+                <span id={`${fieldId}-label`}>{t("Port")}</span>
+                <span
+                  className="text-muted-foreground"
+                  aria-hidden={method === "hidden" && submitted && issue?.field === "port"}
+                >
+                  {" "}
+                  · 1-65535
+                </span>
               </label>
               <Input
                 id={`${fieldId}-port`}

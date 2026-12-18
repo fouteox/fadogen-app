@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: parcours-orca-atk-${{ github.ref }}
+  group: parcours-orca-instruction-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

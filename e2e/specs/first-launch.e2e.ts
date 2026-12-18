@@ -465,11 +465,12 @@ describe("first launch", () => {
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
         for (const variant of [
-          "assertive",
-          "save-assertive",
-          "polite",
-          "save-polite",
-          "announcement",
+          "name",
+          "save-name",
+          "save-linked",
+          "save-hidden",
+          "save-error",
+          "save-both",
         ])
           await probeReaders(variant);
         await browser.execute("document.body.dataset.probe=''");

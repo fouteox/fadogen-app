@@ -269,7 +269,7 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
                 let Some(accessible) = native.accessible() else {
                     return;
                 };
-                let message = "Enter a whole number in the indicated range.";
+                let message = "Enter a whole number from 1 to 65535.";
                 let signal = if mode == "announcement" {
                     "announcement"
                 } else {
