@@ -1,0 +1,53 @@
+import { afterEach, expect, test } from "bun:test";
+import { fireEvent, screen } from "@testing-library/react";
+import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { projectFixture } from "@/test/project";
+import { renderWithProviders } from "@/test/render";
+import { withRouter } from "@/test/router";
+import { projectProcesses } from "@/lib/project-workspace";
+import { ProjectProcesses } from "./process-journal";
+
+afterEach(() => clearMocks());
+
+test("a queue stays available while a server is compiling and the tabs keep separate logs", async () => {
+  const project = { ...projectFixture(), server: "laravel-rust" as const };
+  const { rows, details } = projectProcesses(
+    project,
+    [
+      {
+        name: "dev:server",
+        status: { state: "starting" },
+        output: ["Compiling shop", "Building [==>  ] 2/5: shop"],
+      },
+      { name: "dev:queue", status: { state: "running" }, output: ["Ready for jobs"] },
+      { name: "dev:vite", status: { state: "paused" }, output: [] },
+    ],
+    [],
+  );
+  const calls: unknown[] = [];
+  mockIPC(() => null);
+  await renderWithProviders(
+    withRouter(
+      <ProjectProcesses
+        project={project}
+        rows={rows}
+        details={details}
+        busy={false}
+        phpState="unknown"
+        add
+        error={null}
+        change={(start, name) => calls.push([start, name])}
+      />,
+    ),
+  );
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("2");
+  expect(screen.getByText("Compiling shop")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
+  expect(screen.queryByText("Compiling shop")).toBeNull();
+  expect(screen.getByText("Ready for jobs")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop Queue worker" }));
+  expect(calls).toEqual([[false, "dev:queue"]]);
+  fireEvent.click(screen.getByRole("tab", { name: /Vite/ }));
+  expect(screen.getByText("Vite resumes when sharing stops.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start Vite" })).toBeNull();
+});

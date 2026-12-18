@@ -7,9 +7,11 @@ interface LogsViewerProps {
   logs: string[];
   onClear?: () => void;
   title?: string;
+  embedded?: boolean;
+  empty?: string;
 }
 
-export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
+export function LogsViewer({ logs, onClear, title, embedded, empty }: LogsViewerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -32,19 +34,21 @@ export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
 
   return (
     <div className="flex min-h-28 flex-1 flex-col">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-medium">{title ?? t("Logs")}</h3>
-        {onClear && (
-          <GlassIconButton
-            onClick={onClear}
-            disabled={logs.length === 0}
-            title={t("Clear logs")}
-            className="size-7"
-          >
-            <Trash2 className="size-3.5" />
-          </GlassIconButton>
-        )}
-      </div>
+      {!embedded && (
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm font-medium">{title ?? t("Logs")}</h3>
+          {onClear && (
+            <GlassIconButton
+              onClick={onClear}
+              disabled={logs.length === 0}
+              title={t("Clear logs")}
+              className="size-7"
+            >
+              <Trash2 className="size-3.5" />
+            </GlassIconButton>
+          )}
+        </div>
+      )}
       <div
         ref={containerRef}
         role="region"
@@ -54,11 +58,15 @@ export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
           const el = event.currentTarget;
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}
-        className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2"
+        className={
+          embedded
+            ? "min-h-0 flex-1 overflow-auto bg-zinc-50 px-6 py-3 font-mono text-[13px] leading-5 [font-variant-ligatures:none] focus-visible:outline-2 focus-visible:-outline-offset-2 dark:bg-[#17181c]"
+            : "min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2"
+        }
       >
         {logs.length === 0 ? (
           <p className="flex h-full items-center justify-center font-sans text-sm text-muted-foreground">
-            {t("No logs available")}
+            {empty ?? t("No logs available")}
           </p>
         ) : (
           logs.map((log, index) => (
