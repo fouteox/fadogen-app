@@ -908,9 +908,14 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   await chooseOption("PHP", /Default/);
   expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "8.4" }]);
   expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "default" }]);
-  fireEvent.keyDown(button("Open in Editor"), { key: "ArrowDown" });
+  const editorMenu = button("Open in Editor");
+  editorMenu.focus();
+  fireEvent.keyDown(editorMenu, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Code" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open in Code" }));
+  const shortcut = await screen.findByRole("button", { name: "Open in Code" });
+  expect(button("Open in Editor") === editorMenu).toBe(true);
+  await waitFor(() => expect(document.activeElement === editorMenu).toBe(true));
+  fireEvent.click(shortcut);
   await waitFor(() => expect(requests.filter(([cmd]) => cmd === "open_in_ide").length).toBe(2));
   fireEvent.keyDown(button("Open in Editor"), { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Cursor" }));

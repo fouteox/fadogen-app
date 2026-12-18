@@ -62,10 +62,14 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
     return <span className="text-sm text-muted-foreground">{t("No editor found")}</span>;
   }
 
-  if (preferredInstalled) {
-    const label = t("Open in {{editor}}", { editor: preferredInstalled.displayName });
-    return (
-      <div className="flex min-w-0 items-center">
+  const label = preferredInstalled
+    ? t("Open in {{editor}}", { editor: preferredInstalled.displayName })
+    : undefined;
+
+  // Keep the menu trigger mounted when the first successful choice adds a shortcut.
+  return (
+    <div className="flex min-w-0 items-center">
+      {preferredInstalled && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -83,49 +87,30 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
           />
           <TooltipContent className="wrap-anywhere">{label}</TooltipContent>
         </Tooltip>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                aria-label={t("Open in Editor")}
-                variant="outline"
-                size="sm"
-                className="rounded-l-none border-l-0 px-1.5"
-              >
-                <ChevronDown className="size-3.5" />
-              </Button>
-            }
-          />
-          <DropdownMenuContent align="end">
-            {installedIdes.map((ide) => (
-              <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
-                {ide.id === preferredIde && <Check className="size-3.5" />}
-                <span className="wrap-anywhere">{ide.displayName}</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    );
-  }
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button variant="outline" size="sm">
-            {t("Open in Editor")}
-            <ChevronDown className="size-3.5 ml-1" />
-          </Button>
-        }
-      />
-      <DropdownMenuContent align="end">
-        {installedIdes.map((ide) => (
-          <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
-            <span className="wrap-anywhere">{ide.displayName}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              aria-label={t("Open in Editor")}
+              variant="outline"
+              size="sm"
+              className={preferredInstalled ? "rounded-l-none border-l-0 px-1.5" : undefined}
+            >
+              {!preferredInstalled && t("Open in Editor")}
+              <ChevronDown className={preferredInstalled ? "size-3.5" : "ml-1 size-3.5"} />
+            </Button>
+          }
+        />
+        <DropdownMenuContent align="end">
+          {installedIdes.map((ide) => (
+            <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
+              {ide.id === preferredIde && <Check className="size-3.5" />}
+              <span className="wrap-anywhere">{ide.displayName}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
