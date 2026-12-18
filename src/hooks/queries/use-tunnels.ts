@@ -21,6 +21,7 @@ export function useTunnelState(projectId: string): TunnelState {
 
 export function useLocalViteAssets(id: string) {
   return useQuery({
+    networkMode: "always",
     queryKey: tunnelKeys.assets(id),
     queryFn: () => api.localViteAssets(id),
     refetchInterval: 5000,
@@ -36,7 +37,10 @@ export function useStartTunnel(projectId: string) {
       return state ? { ...old, [projectId]: state } : old;
     });
   };
+  // Opening a public link requires Internet. Surface a connection failure
+  // immediately so reconnecting can never publish the project later.
   const mutation = useMutation({
+    networkMode: "always",
     mutationKey,
     mutationFn: (build: boolean) => api.startQuickTunnel(projectId, build),
     onMutate: () => setStatus(() => ({ status: "starting" })),
@@ -67,6 +71,7 @@ export function useStopTunnel() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: (projectId: string) => api.stopQuickTunnel(projectId),
     onMutate: (projectId) => {
       queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => ({

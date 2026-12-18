@@ -34,11 +34,14 @@ function useUpdateProjectCache() {
 
 export function useCompiler(language: Language) {
   return useQuery({
+    networkMode: "always",
     queryKey: setupKey(language),
     queryFn: () => api.getCompiler(language),
   });
 }
 
+// A missing toolchain can require a download. Let Tauri report any failure
+// now instead of queuing an install for the next network connection.
 // A download can outlive its page. Restore the last setup result when the user returns.
 function useSetup<T, Action = void>(
   language: Language,
@@ -48,6 +51,7 @@ function useSetup<T, Action = void>(
   const mutationKey = [...setupKey(language), id];
   const client = useQueryClient();
   const { mutate } = useMutation({
+    networkMode: "always",
     mutationKey,
     mutationFn,
     onSettled: () => {
@@ -68,7 +72,11 @@ export function usePrepareProjectRust(id: string) {
 
 export function useDetectProjectServer() {
   const updateCache = useUpdateProjectCache();
-  return useMutation({ mutationFn: api.detectProjectServer, onSuccess: updateCache });
+  return useMutation({
+    networkMode: "always",
+    mutationFn: api.detectProjectServer,
+    onSuccess: updateCache,
+  });
 }
 
 export function useUpdateProject() {
@@ -76,6 +84,7 @@ export function useUpdateProject() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: ({ id, phpVersion }: { id: string; phpVersion?: string }) =>
       api.updateProject(id, phpVersion),
     onSuccess: updateCache,
@@ -98,6 +107,7 @@ export function useSetProjectOctane() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: ({ id, octane }: { id: string; octane: boolean }) =>
       api.setProjectOctane(id, octane),
     onSuccess: updateCache,
@@ -133,6 +143,7 @@ export function useRestartNativeOctane() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api.restartNativeOctaneServer(id),
     onSuccess: (state, id) => {
       queryClient.setQueryData(projectKeys.nativeOctane(id), state);
@@ -171,6 +182,7 @@ export function useSetSharingPassword(projectId: string, onError: (error: unknow
   const mutationKey = tunnelKeys.password(projectId);
   const isPending = useIsMutating({ mutationKey }) > 0;
   const { mutate } = useMutation({
+    networkMode: "always",
     mutationKey,
     mutationFn: (enabled: boolean) => api.setSharingPassword(projectId, enabled),
     onSettled: () =>
@@ -192,6 +204,7 @@ export function useSetSharingPassword(projectId: string, onError: (error: unknow
 
 export function useProjectActivity(enabled: boolean) {
   return useQuery({
+    networkMode: "always",
     queryKey: projectKeys.activity(),
     queryFn: api.projectActivity,
     enabled,
@@ -201,6 +214,7 @@ export function useProjectActivity(enabled: boolean) {
 
 export function useProjectProxyNotice(id: string) {
   return useQuery({
+    networkMode: "always",
     queryKey: projectKeys.proxyNotice(id),
     queryFn: () => api.projectProxyNotice(id),
     staleTime: 0,
@@ -209,6 +223,7 @@ export function useProjectProxyNotice(id: string) {
 
 export function useProjectProcesses(id: string) {
   return useQuery({
+    networkMode: "always",
     queryKey: projectKeys.processes(id),
     queryFn: () => api.projectProcesses(id),
     refetchInterval: 2000,
@@ -218,6 +233,7 @@ export function useProjectProcesses(id: string) {
 export function useProcessAction(id: string) {
   const client = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationKey: projectKeys.processes(id),
     mutationFn: ({ start, name }: { start: boolean; name: string | null }) =>
       api.changeProcess(id, start, name),
@@ -230,7 +246,11 @@ export function useProcessAction(id: string) {
 }
 
 export function useManualProcesses(id: string) {
-  return useQuery({ queryKey: projectKeys.manual(id), queryFn: () => api.manualProcesses(id) });
+  return useQuery({
+    networkMode: "always",
+    queryKey: projectKeys.manual(id),
+    queryFn: () => api.manualProcesses(id),
+  });
 }
 
 type ProcessEdit = { previous: string | null; process: ManualProcess } | { remove: string };
@@ -238,6 +258,7 @@ type ProcessEdit = { previous: string | null; process: ManualProcess } | { remov
 export function useEditProcess(id: string) {
   const client = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationKey: projectKeys.manual(id),
     mutationFn: (edit: ProcessEdit) =>
       "remove" in edit

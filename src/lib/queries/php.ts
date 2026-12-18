@@ -5,6 +5,7 @@ import { phpKeys, composerKeys } from "@/lib/query-keys";
 export const phpQueries = {
   versions: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: phpKeys.versions(),
       queryFn: () => api.listPhpVersions(),
     }),

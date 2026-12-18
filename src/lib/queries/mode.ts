@@ -6,6 +6,7 @@ import { UNIT_LOGS_REFETCH_INTERVAL } from "@/lib/constants";
 export const modeQueries = {
   status: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: modeKeys.status(),
       queryFn: () => api.getModeStatus(),
     }),
@@ -23,12 +24,14 @@ export const modeQueries = {
     }),
   unitLogs: (service: string) =>
     queryOptions({
+      networkMode: "always",
       queryKey: modeKeys.unitLogs(service),
       queryFn: () => api.getUnitLogs(service),
       refetchInterval: UNIT_LOGS_REFETCH_INTERVAL,
     }),
   projectContainerState: (projectId: string) =>
     queryOptions({
+      networkMode: "always",
       queryKey: modeKeys.projectContainerState(projectId),
       queryFn: () => api.getProjectContainerState(projectId),
     }),

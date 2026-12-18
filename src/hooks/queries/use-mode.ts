@@ -90,7 +90,10 @@ export function useImagePullProgress(): ImagePullProgress | null {
 export function useProjectContainerState(projectId: string) {
   const queryClient = useQueryClient();
   const stateQuery = useQuery(modeQueries.projectContainerState(projectId));
+  // Stopping a local pod needs no network. A start may have to pull images,
+  // in which case Tauri reports the failure and the user can retry.
   const mutation = useMutation({
+    networkMode: "always",
     mutationFn: (enabled: boolean) => api.setProjectContainerState(projectId, enabled),
     // Even a failed gesture can have moved state (a deposit that landed
     // before its start failed): refetch the desired state and the observed
@@ -111,6 +114,7 @@ export function useProjectContainerState(projectId: string) {
 export function useProjectMode(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
+    networkMode: "always",
     // `planAccepted` carries the developer's validation of the plan the
     // Native direction needs: the backend refuses that direction without it
     // whenever the plan has something to say (ADR 0025).

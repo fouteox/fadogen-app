@@ -24,7 +24,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   const editors = useInstalledIdes();
   const { data: installedIdes = [] } = editors;
   const { data: settings } = useSettings();
-  const updateSettings = useUpdateSettings();
+  const updateSettings = useUpdateSettings({ networkMode: "always" });
 
   const preferredIde = settings?.preferredIde ?? null;
   const preferredInstalled = preferredIde
