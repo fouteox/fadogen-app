@@ -34,7 +34,7 @@ function ProjectsPage() {
   const { data: projects = [], error, refetch, isFetching } = useProjects();
 
   const hasNoProjects = projects.length === 0;
-  const restore = useProjectReturn(!error && !hasNoProjects);
+  const restore = useProjectReturn(!error && !isFetching && !hasNoProjects);
   const team = useCurrentTeam();
   const activity = useProjectActivity(!hasNoProjects);
 

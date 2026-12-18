@@ -296,7 +296,10 @@ test("a failed refresh keeps a translated read-only project list and can retry",
 test.each([true, false])(
   "Back restores the selected project after a list change, still present %p",
   async (present) => {
-    const { client, router } = await mount();
+    const refresh = Promise.withResolvers<Project[]>();
+    const { client, router } = await mount({
+      response: (cmd) => (cmd === "list_projects" ? refresh.promise : undefined),
+    });
     const others = Array.from({ length: 6 }, (_, i) => ({
       ...project,
       id: "p" + i,
@@ -326,13 +329,17 @@ test.each([true, false])(
     try {
       viewport().scrollTop = 160;
       await go(/app · Development/, project.name);
-      client.setQueryData(
-        projectKeys.list(),
-        present ? [...others.slice(0, 4), project, ...others.slice(4)] : others,
-      );
-      async function returnToList() {
+      const updated = present ? [...others.slice(0, 4), project, ...others.slice(4)] : others;
+      client.setQueryDefaults(projectKeys.list(), { staleTime: 0 });
+      async function returnToList(delay = false) {
         fireEvent.click(button("Back"));
         await screen.findByText(others[0].local_url);
+        if (delay) {
+          await waitFor(() => expect(client.isFetching({ queryKey: projectKeys.list() })).toBe(1));
+          refresh.resolve(updated);
+          await waitFor(() => expect(client.isFetching({ queryKey: projectKeys.list() })).toBe(0));
+          client.setQueryDefaults(projectKeys.list(), { staleTime: Infinity });
+        }
         const target = screen.getByRole("link", {
           name: present ? /app · Development/ : /Studio 3 · Development/,
         });
@@ -343,7 +350,7 @@ test.each([true, false])(
             viewport().getBoundingClientRect().top,
         ).toBe(32);
       }
-      await returnToList();
+      await returnToList(true);
       await act(async () => {
         router.history.forward();
       });

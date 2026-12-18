@@ -14,6 +14,7 @@ const positions = new WeakMap<object, Position>();
 
 export function useProjectReturn(available: boolean) {
   const { history } = useRouter();
+  const restored = useRef(false);
   const list = useRef<HTMLUListElement>(null);
   function remember(event: MouseEvent<HTMLUListElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -34,11 +35,16 @@ export function useProjectReturn(available: boolean) {
     });
   }
   useLayoutEffect(() => {
+    // A cached list can mount before its background refresh has settled.
+    // Later unrelated invalidations must not take focus back from the reader.
+    if (!available || restored.current) return;
+    restored.current = true;
     const saved = positions.get(history);
     const viewport = list.current?.parentElement;
-    if (!saved || !available || !viewport || !list.current) return;
+    if (!saved || !viewport || !list.current) return;
     // Forward can revisit the detail without another click on the list.
     if (saved.entry !== history.location.state.__TSR_key) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
     const rows = Array.from(list.current.querySelectorAll<HTMLLIElement>("li[data-project]"));
     const row =
       rows.find((item) => item.dataset.project === saved.id) ??
