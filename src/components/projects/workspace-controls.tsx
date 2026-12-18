@@ -1,8 +1,9 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Circle,
   CircleCheck,
+  CircleAlert,
   CircleX,
   PauseCircle,
   LoaderCircle,
@@ -18,7 +19,13 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import type { ProcessState } from "@/lib/project-workspace";
 import { cn } from "@/lib/utils";
 
-export type IndicatorState = ProcessState | "linked" | "shared" | "unknown" | "unlinked";
+export type IndicatorState =
+  | ProcessState
+  | "linked"
+  | "shared"
+  | "unknown"
+  | "unlinked"
+  | "removing";
 export function StateIcon({ state }: { state: IndicatorState }) {
   const { t } = useTranslation();
   const icons = {
@@ -29,8 +36,9 @@ export function StateIcon({ state }: { state: IndicatorState }) {
     preparing: [LoaderCircle, t("Getting ready"), "text-info motion-safe:animate-spin"],
     compiling: [LoaderCircle, t("Compiling"), "text-info motion-safe:animate-spin"],
     starting: [LoaderCircle, t("Starting"), "text-info motion-safe:animate-spin"],
+    removing: [CircleAlert, t("Removal pending"), "text-warning"],
     linked: [Link2, t("Linked"), "text-info"],
-    shared: [Globe, t("Shared publicly"), "text-violet-700 dark:text-violet-300"],
+    shared: [Globe, t("Link active"), "text-violet-700 dark:text-violet-300"],
     unlinked: [Circle, t("Server not linked"), "text-muted-foreground"],
     unknown: [CircleHelp, t("Unknown"), "text-muted-foreground"],
   } as const;
@@ -43,10 +51,12 @@ export function StateIcon({ state }: { state: IndicatorState }) {
   );
 }
 export function CopyButton({
+  ref,
   text,
   label,
   showLabel = false,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   text: string;
   label: string;
   showLabel?: boolean;
@@ -55,21 +65,26 @@ export function CopyButton({
   const { copy, hasCopied, reset } = useCopyToClipboard();
   useLayoutEffect(reset, [reset, text]);
   const Icon = hasCopied ? Check : Copy;
-  const title = hasCopied ? t("Copied!") : label;
   return (
-    <Button
-      variant="ghost"
-      size={showLabel ? "sm" : "icon-sm"}
-      title={title}
-      aria-label={title}
-      disabled={!text}
-      className="text-[13px]"
-      onClick={async () => {
-        if (!(await copy(text))) toast.error(t("Could not copy to the clipboard."));
-      }}
-    >
-      <Icon className="size-3.5" />
-      {showLabel && title}
-    </Button>
+    <>
+      <Button
+        ref={ref}
+        variant="ghost"
+        size={showLabel ? "sm" : "icon-sm"}
+        title={label}
+        aria-label={label}
+        disabled={!text}
+        className="text-[13px]"
+        onClick={async () => {
+          if (!(await copy(text))) toast.error(t("Could not copy to the clipboard."));
+        }}
+      >
+        <Icon className="size-3.5" />
+        {showLabel && label}
+      </Button>
+      <span role="status" className="sr-only">
+        {hasCopied && t("Copied!")}
+      </span>
+    </>
   );
 }

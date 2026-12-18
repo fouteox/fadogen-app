@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { AppError, DeploymentSite, ServerTunnel, Team, SiteDeployment } from "@/bindings";
 // The translator `main.tsx` initializes, which the error messages read
@@ -47,9 +47,13 @@ async function renderSection(
   language = "en",
   options: {
     observed?: SiteDeployment[];
+    save?: () => string | null;
     reject?: (command: string) => boolean;
     target?: typeof server;
     sites?: DeploymentSite[];
+    siteId?: string;
+    onSiteChange?: (id: string) => void;
+    servers?: (typeof server)[];
 
     install?: Promise<void>;
     member?: boolean;
@@ -62,7 +66,7 @@ async function renderSection(
   const linkedSites: DeploymentSite[] = [...(options.sites ?? [])];
   const current: Team = {
     ...team,
-    servers: options.noServer ? [] : [target],
+    servers: options.noServer ? [] : (options.servers ?? [target]),
     deploymentSites: linkedSites,
     role: options.member ? "member" : "admin",
   };
@@ -84,6 +88,7 @@ async function renderSection(
         actions.push([cmd, args]);
         if (cmd === "configure_site_deployment_key" && options.install) return options.install;
         if (options.reject?.(cmd)) throw new Error("offline");
+        if (cmd === "export_site_workflow") return options.save?.() ?? null;
         return cmd === "generate_site_workflow" ? "name: demo" : null;
     }
   });
@@ -96,7 +101,14 @@ async function renderSection(
   toolbar.id = "test-production-actions";
   document.body.append(toolbar);
   const { container } = await renderWithProviders(
-    withRouter(<ProjectProduction project={project} actions={toolbar} />),
+    withRouter(
+      <ProjectProduction
+        project={project}
+        actions={toolbar}
+        siteId={options.siteId}
+        onSiteChange={options.onSiteChange}
+      />,
+    ),
     {
       client,
       language,
@@ -323,6 +335,52 @@ test("members can read links without server actions", async () => {
   expect(screen.queryAllByRole("button")).toHaveLength(0);
 });
 
+test("rapid workflow clicks open only one save dialog", async () => {
+  const { actions } = await renderSection(() => null, "en", { sites: [linked] });
+  click("Generate workflow");
+  const download = await screen.findByRole("button", { name: "Download workflow" });
+  await waitFor(() => expect(download.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(download);
+  fireEvent.click(download);
+  await waitFor(() => expect(actions.length).toBe(2));
+  expect(actions.map(([cmd]) => cmd)).toEqual(["generate_site_workflow", "export_site_workflow"]);
+});
+
+test("only a saved file announces its path, even after retrying or switching sites", async () => {
+  const path = "/work/.github/workflows/app.yml";
+  let result: string | null = path;
+  let fail = false;
+  await renderSection(() => null, "en", {
+    sites: [linked, { ...linked, id: "second" }],
+    save: () => result,
+    reject: (cmd) => fail && cmd === "export_site_workflow",
+  });
+  click("Generate workflow");
+  const hint = await screen.findByText(/save the file in .github\/workflows/);
+  expect(hint.textContent).toContain(linked.configuration.domain);
+  expect(hint.textContent).toContain(server.ip);
+  const download = async () => {
+    await waitFor(() => expect(button("Download workflow").hasAttribute("disabled")).toBe(false));
+    click("Download workflow");
+  };
+  await download();
+  const saved = "Workflow saved to " + path + ".";
+  await screen.findByText(saved);
+  result = null;
+  await download();
+  await waitFor(() => expect(screen.queryByText(saved) === null).toBe(true));
+  fail = true;
+  await download();
+  await screen.findByRole("alert");
+  expect(screen.queryByText(saved) === null).toBe(true);
+  fail = false;
+  result = path;
+  await download();
+  await screen.findByText(saved);
+  fireEvent.change(screen.getByLabelText("Select site"), { target: { value: "second" } });
+  expect(screen.queryByText(saved) === null).toBe(true);
+});
+
 test("workflow tools target a single site and clear its inputs when changing target", async () => {
   const second = {
     ...linked,
@@ -405,7 +463,7 @@ test("failed unlink stays in the dialog and retry targets the same site", async 
   });
   click("Retry removal");
   const dialog = within(await screen.findByRole("dialog"));
-  const confirm = () => fireEvent.click(dialog.getByRole("button", { name: "Unlink site" }));
+  const confirm = () => fireEvent.click(dialog.getByRole("button", { name: "Retry removal" }));
   confirm();
   await dialog.findByRole("alert");
   confirm();
@@ -435,7 +493,7 @@ test("a removal intent published during a failed unlink keeps the confirmation o
     servers: [server],
     deploymentSites: [{ ...linked, removalRequested: true }],
   });
-  await screen.findByText("Retry removal");
+  await dialog.findByRole("button", { name: "Retry removal" });
   screen.getByRole("dialog");
   dialog.getByRole("alert");
 });
@@ -608,4 +666,124 @@ test("a peer claiming a manually entered port reveals the conflict before any IP
   expect(port.getAttribute("aria-invalid")).toBe("true");
   expect(screen.getByRole("alert").textContent).toContain("18082 and 18083");
   expect(calls.length).toBe(0);
+});
+
+const secondary = {
+  ...linked,
+  id: "second",
+  configuration: {
+    ...linked.configuration,
+    id: "store",
+    domain: "store.example.org",
+    bluePort: 18082,
+    greenPort: 18083,
+  },
+};
+
+test("a missing or unrelated route target offers only an explicit selection", async () => {
+  const selected: string[] = [];
+  const unrelated = {
+    ...secondary,
+    configuration: { ...secondary.configuration, projectId: "unrelated" },
+  };
+  const { actions } = await renderSection(() => null, "en", {
+    sites: [linked, unrelated],
+    siteId: unrelated.id,
+    onSiteChange: (id) => selected.push(id),
+  });
+  screen.getByText("Site unavailable");
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
+  const picker = screen.getByLabelText<HTMLSelectElement>("Select site");
+  expect(picker.value).toBe("");
+  fireEvent.change(picker, { target: { value: linked.id } });
+  expect(selected).toEqual([linked.id]);
+  expect(actions).toHaveLength(0);
+});
+
+test("disappearing implicit targets never switch the commands to another site", async () => {
+  const { client } = await renderSection(() => null, "en", { sites: [linked, secondary] });
+  button("Generate workflow");
+  client.setQueryData<Team>(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [secondary],
+  });
+  await screen.findByText("Site unavailable");
+  const picker = screen.getByLabelText("Select site");
+  expect(document.activeElement === picker).toBe(true);
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
+  fireEvent.change(picker, { target: { value: secondary.id } });
+  expect(document.activeElement === screen.getByTitle(secondary.configuration.domain)).toBe(true);
+  button("Generate workflow");
+});
+
+test("linking selects and focuses the new site and cancel restores the second link trigger", async () => {
+  const targets: string[] = [];
+  const { container } = await renderSection(() => linked, "en", {
+    onSiteChange: (id) => targets.push(id),
+  });
+  fillSite(container, false);
+  const identity = await screen.findByTitle(linked.configuration.domain);
+  expect(targets).toEqual([linked.id]);
+  expect(document.activeElement === identity).toBe(true);
+  click("Link another site");
+  click("Cancel");
+  expect(document.activeElement === button("Link another site")).toBe(true);
+});
+
+test("a serverless pending removal explains the block and offers the server list", async () => {
+  await renderSection(() => null, "en", {
+    noServer: true,
+    sites: [{ ...linked, removalRequested: true }],
+  });
+  screen.getByText("Removal pending");
+  screen.getByText(/Removal cannot resume/);
+  screen.getByRole("link", { name: "View servers" });
+  expect(screen.queryByRole("button", { name: "Retry removal" }) === null).toBe(true);
+  button("Copy URL");
+});
+
+test("cancel while removing restores the link trigger even without a toolbar action", async () => {
+  await renderSection(() => null, "en", { sites: [{ ...linked, removalRequested: true }] });
+  click("Link another site");
+  click("Cancel");
+  expect(document.activeElement === button("Link another site")).toBe(true);
+});
+
+test("identical domains and server names are distinguished through removal", async () => {
+  const copy = { ...server, id: "other", ip: "203.0.113.2" };
+  const site = {
+    ...secondary,
+    serverId: copy.id,
+    configuration: {
+      ...secondary.configuration,
+      domain: linked.configuration.domain,
+      tunneled: true,
+      dns01: null,
+    },
+  };
+  const { actions } = await renderSection(() => null, "en", {
+    sites: [linked, site],
+    servers: [server, copy],
+    siteId: site.id,
+  });
+  const picker = screen.getByLabelText("Select site");
+  expect(picker.textContent).toContain(copy.ip);
+  fireEvent.click(screen.getByText("Site details"));
+  await act(async () => {
+    click("Unlink site");
+    await new Promise(requestAnimationFrame);
+  });
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain(copy.ip);
+  expect(dialog.textContent).toContain("Cloudflare tunnel route");
+  const confirm = within(dialog).getByRole("button", { name: "Unlink site" });
+  await act(async () => {
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await new Promise(requestAnimationFrame);
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  expect(actions[0]).toEqual(["remove_http_site", { serverId: copy.id, siteId: site.id }]);
+  expect(actions.length).toBe(1);
 });

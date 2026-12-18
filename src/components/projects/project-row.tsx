@@ -144,7 +144,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const production = {
     unknown: t("Status unavailable"),
     none: t("No server linked"),
-    removing: t("Unlinking site"),
+    removing: [t("Removal pending"), links.pendingDomains?.join(", ")].filter(Boolean).join(" · "),
     linked: links.domains.join(", "),
   }[links.state];
   return (
@@ -191,13 +191,13 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
               aria-hidden
               className="ml-1 h-1 max-w-24 flex-1 overflow-hidden rounded-full bg-muted"
             >
-              <span className="block h-full w-1/3 rounded-full bg-info motion-reduce:w-full motion-reduce:opacity-50 motion-safe:animate-[project-progress_1.6s_ease-in-out_infinite_alternate]" />
+              <span className="block h-full project-progress-indeterminate rounded-full bg-info" />
             </span>
           )}
           {sharing && (
             <span className="flex shrink-0 items-center gap-1 text-xs text-violet-700 dark:text-violet-300">
               <Globe className="size-3.5" />
-              {t("Public")}
+              {t("Link active")}
             </span>
           )}
         </Link>

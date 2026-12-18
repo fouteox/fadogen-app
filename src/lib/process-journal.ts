@@ -38,7 +38,53 @@ export function processJournal(
     state,
     progress: server && state === "compiling" ? details.progress : undefined,
     problem: server && state === "exited" ? details.problem : undefined,
-    working: state === "starting" || state === "preparing" || state === "compiling",
+    working: isStarting(state),
     canControl: !!active && state !== "paused" && (!server || rows.length > 1),
   };
+}
+
+export function isStarting(state: JournalState) {
+  return state === "starting" || state === "preparing" || state === "compiling";
+}
+
+export interface JournalMemory {
+  starts: Map<string, number>;
+  offsets: Map<string, number>;
+  snapshots: Map<string, string[]>;
+}
+
+// Keep an observed attempt across preparation, compilation and port binding.
+// The supervisor has no timestamp for work already running on page entry.
+export function observeJournal(
+  previous: JournalMemory,
+  panes: ReturnType<typeof processJournal>["panes"],
+  now: number,
+  submittedAt?: number,
+): JournalMemory {
+  const starts = new Map<string, number>();
+  for (const { name, state } of panes) {
+    if (isStarting(state)) {
+      starts.set(
+        name,
+        previous.starts.get(name) ?? (state === "preparing" ? submittedAt : undefined) ?? now,
+      );
+    }
+  }
+  const offsets = new Map(previous.offsets);
+  for (const name of offsets.keys()) {
+    if (
+      !panes.some((pane) => pane.name === name) ||
+      (starts.has(name) && !previous.starts.has(name))
+    ) {
+      offsets.delete(name);
+    }
+  }
+  if (
+    offsets.size === previous.offsets.size &&
+    starts.size === previous.starts.size &&
+    [...starts].every(([name, time]) => previous.starts.get(name) === time)
+  )
+    return previous;
+  const snapshots = new Map([...previous.snapshots].filter(([name]) => offsets.has(name)));
+  return { starts, offsets, snapshots };
 }

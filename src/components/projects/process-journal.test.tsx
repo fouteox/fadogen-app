@@ -5,9 +5,15 @@ import { projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
 import { withRouter } from "@/test/router";
 import { projectProcesses } from "@/lib/project-workspace";
-import { ProjectProcesses } from "./process-journal";
+import type { ComponentProps } from "react";
+import { ProjectProcesses, useProcessJournal } from "./process-journal";
 
 afterEach(() => clearMocks());
+
+function Panel(props: Omit<ComponentProps<typeof ProjectProcesses>, "journal">) {
+  const journal = useProcessJournal(props);
+  return <ProjectProcesses {...props} journal={journal} />;
+}
 
 test("a queue stays available while a server is compiling and the tabs keep separate logs", async () => {
   const project = { ...projectFixture(), server: "laravel-rust" as const };
@@ -28,7 +34,7 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
   mockIPC(() => null);
   await renderWithProviders(
     withRouter(
-      <ProjectProcesses
+      <Panel
         project={project}
         rows={rows}
         details={details}
@@ -65,7 +71,7 @@ test("selection freezes a rolling buffer until the reader returns to the latest 
       [],
     );
     return withRouter(
-      <ProjectProcesses
+      <Panel
         project={project}
         rows={rows}
         details={details}

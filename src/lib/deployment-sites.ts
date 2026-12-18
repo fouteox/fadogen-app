@@ -50,6 +50,15 @@ export function projectSites(projectId: string, sites: readonly DeploymentSite[]
   return sites.filter((site) => !site.removed && site.configuration.projectId === projectId);
 }
 
+/** An explicit target must never silently resolve to its neighbour. */
+export function selectedSite(sites: readonly DeploymentSite[], id?: string) {
+  return id === undefined ? sites[0] : sites.find((site) => site.id === id);
+}
+
+export function siteServerLabel(server: Server) {
+  return [server.name, server.ip].filter(Boolean).join(" · ");
+}
+
 /** The ports a preview environment reserves for its previews. */
 export const PREVIEW_RANGE = 20;
 

@@ -36,3 +36,11 @@ test("a new share requires a ready native project and a settled password", () =>
     sharingControls("native", { status: "running", url: "https://preview.example" }, false, false),
   ).toMatchObject({ canStart: false, running: true });
 });
+
+test("an invitation requires a live tunnel, a ready server and verified credentials", () => {
+  const running = { status: "running", url: "https://preview.example" } as const;
+  expect(sharingControls("native", running, true, false).canInvite).toBe(true);
+  expect(sharingControls("native", running, true, true).canInvite).toBe(false);
+  expect(sharingControls("native", running, false, false).canInvite).toBe(false);
+  expect(sharingControls("native", { status: "stopping" }, true, false).canInvite).toBe(false);
+});

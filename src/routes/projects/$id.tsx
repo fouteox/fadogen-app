@@ -55,6 +55,9 @@ function ProjectDetailPage() {
       project={project}
       space={space}
       siteId={site}
+      onSiteChange={(id) =>
+        void navigate({ replace: true, search: { space: "production", site: id } })
+      }
       onChange={(next) => void navigate({ replace: true, search: { space: next, site } })}
     />
   );

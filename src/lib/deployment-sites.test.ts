@@ -6,6 +6,8 @@ import {
   previewsOf,
   productionState,
   projectSites,
+  selectedSite,
+  siteServerLabel,
   siteDefaults,
   siteErrors,
 } from "./deployment-sites";
@@ -253,4 +255,14 @@ test("a preview range conflicts on any port another site holds, and a range hold
   expect(
     siteErrors({ ...production, bluePort: 18075, greenPort: 18200 }, server.id, [environment]),
   ).toEqual({ bluePort: "taken" });
+});
+
+test("only an implicit target can open the first site", () => {
+  const second = { ...linked, id: "another" };
+  expect(selectedSite([linked, second])).toBe(linked);
+  expect(selectedSite([linked, second], second.id)).toBe(second);
+  expect(selectedSite([linked], second.id)).toBeUndefined();
+  expect(selectedSite([], linked.id)).toBeUndefined();
+  expect(selectedSite([linked], "")).toBeUndefined();
+  expect(siteServerLabel(server)).toBe("srv · 203.0.113.1");
 });

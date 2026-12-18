@@ -33,3 +33,11 @@ export function manualProcessEdit(
     !!original && !unchanged && (!views || (!!view && !canStartProcess(view.status.state)));
   return { process, invalidPort, unchanged, stopsProcess };
 }
+
+export function manualProcessIssue({ process, invalidPort }: ReturnType<typeof manualProcessEdit>) {
+  if (!process.name) return { field: "name", reason: "required" } as const;
+  if (process.name.startsWith("dev:") || /\p{Cc}/u.test(process.name))
+    return { field: "name", reason: "reserved" } as const;
+  if (!process.command) return { field: "command", reason: "required" } as const;
+  if (invalidPort) return { field: "port", reason: "port" } as const;
+}

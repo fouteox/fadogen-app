@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { type Ref, useId, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Circle, CircleCheck, CircleAlert, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -9,10 +10,10 @@ import type { DeploymentSite, Server } from "@/bindings";
 import { CopyButton } from "./workspace-controls";
 import { useDeploymentKey, useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import * as api from "@/lib/api";
-import { previewsOf, productionState } from "@/lib/deployment-sites";
+import { previewsOf, productionState, siteServerLabel } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
 import { teamKeys } from "@/lib/query-keys";
-import type { ProductionWorkflow } from "@/lib/production-workflow";
+import { workflowControls, type ProductionWorkflow } from "@/lib/production-workflow";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,12 +29,16 @@ import {
 import { FormError } from "@/components/ui/form-error";
 import { WorkflowPanel } from "./production-workflow";
 
+const siteOperationKey = (teamId: string, siteId: string) => ["site-operation", teamId, siteId];
+
 interface Props {
   site: DeploymentSite;
   teamId: string;
   server?: Server;
   actions?: HTMLElement | null;
   onLink?: () => void;
+  linkRef?: Ref<HTMLButtonElement>;
+  identityRef?: Ref<HTMLSpanElement>;
   workflow?: ProductionWorkflow;
 }
 
@@ -45,10 +50,20 @@ export function ProductionSite(props: Props) {
   );
 }
 
-function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props) {
+function DeployedSite({
+  site,
+  teamId,
+  server,
+  actions,
+  onLink,
+  workflow,
+  linkRef,
+  identityRef,
+}: Props) {
   const { t } = useTranslation();
   const { domain, repository, containerPort, bluePort, greenPort, healthPath, dns01, tunneled } =
     site.configuration;
+  const serverDescription = useId();
   const url = "https://" + domain;
   const runtime = useQuery({ ...siteQuery(teamId, site.serverId), enabled: !!server });
   const observed = runtime.data?.find((entry) => entry.id === site.id);
@@ -62,17 +77,23 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
   const key = useDeploymentKey(teamId, site.serverId, site.id);
   const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
+  const client = useQueryClient();
+  const mutationKey = siteOperationKey(teamId, site.id);
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const running = !!workflow && workflowControls(workflow).running;
+  const destination = server ? [server.name, server.ip].filter(Boolean).join(" · ") : site.serverId;
   const operation = useMutation({
+    mutationKey,
     mutationFn: async (action: "workflow" | "export") => {
       if (action === "workflow") {
         setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
-      } else {
-        await api.exportSiteWorkflow(site.serverId, site.id);
+        return null;
       }
+      return api.exportSiteWorkflow(site.serverId, site.id);
     },
   });
   const title = {
-    removing: t("Removal is pending. Retry to finish removing this site."),
+    removing: t("Removal pending"),
     deployed: workflow?.runs[0]?.status === "failed" ? t("Still serving") : t("Deployed"),
     linked: t("Not deployed yet."),
     error: t("Server status unavailable"),
@@ -94,7 +115,13 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
         ) : (
           <Circle className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span className="min-w-0 truncate text-base font-semibold" title={domain}>
+        <span
+          ref={identityRef}
+          aria-describedby={serverDescription}
+          tabIndex={-1}
+          className="min-w-0 truncate rounded-sm text-base font-semibold focus-visible:outline-2"
+          title={domain}
+        >
           {domain}
         </span>
         <CopyButton text={url} label={t("Copy URL")} />
@@ -124,8 +151,8 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
         <span role="status" className={cn("font-medium", deployed && "text-success")}>
           {title}
         </span>
-        <span className="text-muted-foreground">
-          {server?.name ?? t("This server no longer exists.")}
+        <span id={serverDescription} className="text-muted-foreground">
+          {server ? siteServerLabel(server) : t("This server no longer exists.")}
         </span>
         {deployed && (
           <code title={observed?.image} className="text-xs">
@@ -133,6 +160,14 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
           </code>
         )}
       </div>
+      {removing && !server && (
+        <p>
+          {t("Removal cannot resume without the server.")}{" "}
+          <Link className="underline underline-offset-4" to="/servers">
+            {t("View servers")}
+          </Link>
+        </p>
+      )}
       {runtime.error && (
         <FormError message={getErrorMessage(runtime.error, t("Operation failed"))} />
       )}
@@ -179,8 +214,9 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
             <UnlinkSite
               teamId={teamId}
               site={site}
+              server={server}
               retry={removing}
-              disabled={operation.isPending || installing}
+              disabled={busy || installing || running}
             />
           </div>
         )}
@@ -189,9 +225,11 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
   );
   const workflowButton = (
     <Button
-      disabled={operation.isPending}
+      disabled={busy}
       className="min-w-36 rounded-full text-[13px] font-semibold"
-      onClick={() => operation.mutate(yaml ? "export" : "workflow")}
+      onClick={() => {
+        if (!client.isMutating({ mutationKey })) operation.mutate(yaml ? "export" : "workflow");
+      }}
     >
       {operation.isPending ? t("Working…") : yaml ? t("Download workflow") : t("Generate workflow")}
     </Button>
@@ -199,7 +237,14 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
   return (
     <>
       {workflow && !removing && server ? (
-        <WorkflowPanel domain={domain} actions={actions ?? null} workflow={workflow}>
+        <WorkflowPanel
+          server={destination}
+          mutationKey={mutationKey}
+          pending={busy || installing}
+          domain={domain}
+          actions={actions ?? null}
+          workflow={workflow}
+        >
           {status}
         </WorkflowPanel>
       ) : (
@@ -226,12 +271,23 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
                 </p>
               )}
               {yaml && (
-                <textarea
-                  readOnly
-                  aria-label={t("Generated workflow")}
-                  className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
-                  value={yaml}
-                />
+                <>
+                  <p className="wrap-anywhere">
+                    {t(
+                      "For {{domain}} on {{server}}, save the file in .github/workflows in your repository, then commit and push it.",
+                      { domain, server: destination },
+                    )}
+                  </p>
+                  <p className="select-text wrap-anywhere text-success" role="status">
+                    {operation.data && t("Workflow saved to {{path}}.", { path: operation.data })}
+                  </p>
+                  <textarea
+                    readOnly
+                    aria-label={t("Generated workflow")}
+                    className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
+                    value={yaml}
+                  />
+                </>
               )}
               {deployed && (
                 <details className="rounded-md border p-3">
@@ -247,14 +303,14 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
                       id="deploy-key"
                       value={key.publicKey}
                       spellCheck={false}
-                      disabled={operation.isPending || installing}
+                      disabled={busy || installing}
                       onChange={(event) => key.edit(event.target.value)}
                       placeholder="ssh-ed25519 …"
                     />
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={operation.isPending || installing || !key.publicKey.trim()}
+                      disabled={busy || installing || !key.publicKey.trim()}
                       onClick={key.install}
                     >
                       {t("Install restricted deployment key")}
@@ -279,7 +335,13 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
         </>
       )}
       {onLink && (
-        <Button variant="outline" size="sm" disabled={operation.isPending} onClick={onLink}>
+        <Button
+          ref={linkRef}
+          variant="outline"
+          size="sm"
+          disabled={operation.isPending}
+          onClick={onLink}
+        >
           {t("Link another site")}
         </Button>
       )}
@@ -291,8 +353,17 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
  * A preview environment: the workflow deploys each labeled pull request at
  * `pr-<number>.<domain>`, so the app installs its key and lists its previews.
  */
-function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
+function PreviewEnvironment({
+  site,
+  teamId,
+  server,
+  actions,
+  onLink,
+  linkRef,
+  identityRef,
+}: Props) {
   const { t } = useTranslation();
+  const serverDescription = useId();
   const { domain, repository, containerPort, bluePort, greenPort, healthPath } = site.configuration;
   const runtime = useQuery({ ...siteQuery(teamId, site.serverId), enabled: !!server });
   const previews = previewsOf(site.id, runtime.data ?? []);
@@ -303,20 +374,27 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
   const key = useDeploymentKey(teamId, site.serverId, site.id);
   const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
+  const client = useQueryClient();
+  const mutationKey = siteOperationKey(teamId, site.id);
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const destination = server ? siteServerLabel(server) : site.serverId;
   const operation = useMutation({
+    mutationKey,
     mutationFn: async (action: "workflow" | "export") => {
       if (action === "workflow") {
         setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
-      } else {
-        await api.exportSiteWorkflow(site.serverId, site.id);
+        return null;
       }
+      return api.exportSiteWorkflow(site.serverId, site.id);
     },
   });
   const workflowButton = (
     <Button
-      disabled={operation.isPending}
+      disabled={busy}
       className="min-w-36 rounded-full text-[13px] font-semibold"
-      onClick={() => operation.mutate(yaml ? "export" : "workflow")}
+      onClick={() => {
+        if (!client.isMutating({ mutationKey })) operation.mutate(yaml ? "export" : "workflow");
+      }}
     >
       {operation.isPending ? t("Working…") : yaml ? t("Download workflow") : t("Generate workflow")}
     </Button>
@@ -340,7 +418,13 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
           ) : (
             <Circle className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <span className="min-w-0 truncate text-base font-semibold" title={domain}>
+          <span
+            ref={identityRef}
+            aria-describedby={serverDescription}
+            tabIndex={-1}
+            className="min-w-0 truncate rounded-sm text-base font-semibold focus-visible:outline-2"
+            title={domain}
+          >
             pr-&lt;n&gt;.{domain}
           </span>
           <span className="flex-1" />
@@ -359,7 +443,7 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span role="status" className="font-medium">
             {removing
-              ? t("Removal is pending. Retry to finish removing this site.")
+              ? t("Removal pending")
               : !server || runtime.isError
                 ? t("Server status unavailable")
                 : runtime.isPending
@@ -368,10 +452,18 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
                     ? t("No pull request is previewed.")
                     : t("{{count}} previews running", { count: previews.length })}
           </span>
-          <span className="text-muted-foreground">
-            {server?.name ?? t("This server no longer exists.")}
+          <span id={serverDescription} className="text-muted-foreground">
+            {server ? siteServerLabel(server) : t("This server no longer exists.")}
           </span>
         </div>
+        {removing && !server && (
+          <p>
+            {t("Removal cannot resume without the server.")}{" "}
+            <Link className="underline underline-offset-4" to="/servers">
+              {t("View servers")}
+            </Link>
+          </p>
+        )}
         {runtime.error && (
           <FormError message={getErrorMessage(runtime.error, t("Operation failed"))} />
         )}
@@ -435,8 +527,9 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
               <UnlinkSite
                 teamId={teamId}
                 site={site}
+                server={server}
                 retry={!!removing}
-                disabled={operation.isPending || installing}
+                disabled={busy || installing}
               />
             </div>
           )}
@@ -451,12 +544,23 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
             )}
           </p>
           {yaml && (
-            <textarea
-              readOnly
-              aria-label={t("Generated workflow")}
-              className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
-              value={yaml}
-            />
+            <>
+              <p className="wrap-anywhere">
+                {t(
+                  "For {{domain}} on {{server}}, save the file in .github/workflows in your repository, then commit and push it.",
+                  { domain: "pr-<n>." + domain, server: destination },
+                )}
+              </p>
+              <p className="select-text wrap-anywhere text-success" role="status">
+                {operation.data && t("Workflow saved to {{path}}.", { path: operation.data })}
+              </p>
+              <textarea
+                readOnly
+                aria-label={t("Generated workflow")}
+                className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
+                value={yaml}
+              />
+            </>
           )}
           {server && (
             <details className="rounded-md border p-3">
@@ -474,14 +578,14 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
                   id="preview-key"
                   value={key.publicKey}
                   spellCheck={false}
-                  disabled={operation.isPending || installing}
+                  disabled={busy || installing}
                   onChange={(event) => key.edit(event.target.value)}
                   placeholder="ssh-ed25519 …"
                 />
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={operation.isPending || installing || !key.publicKey.trim()}
+                  disabled={busy || installing || !key.publicKey.trim()}
                   onClick={key.install}
                 >
                   {t("Install the preview key")}
@@ -504,7 +608,13 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
         </div>
       )}
       {onLink && (
-        <Button variant="outline" size="sm" disabled={operation.isPending} onClick={onLink}>
+        <Button
+          ref={linkRef}
+          variant="outline"
+          size="sm"
+          disabled={operation.isPending}
+          onClick={onLink}
+        >
           {t("Link another site")}
         </Button>
       )}
@@ -514,25 +624,31 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
 
 function UnlinkSite({
   site,
+  server,
   teamId,
   retry,
   disabled,
 }: {
   site: DeploymentSite;
   teamId: string;
+  server: Server;
   retry?: boolean;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const submitting = useRef(false);
+  const target = { domain: site.configuration.domain, server: siteServerLabel(server) };
   const remove = useMutation({
+    mutationKey: siteOperationKey(teamId, site.id),
     mutationFn: () => api.removeHttpSite(site.serverId, site.id),
     onSuccess: () => {
       setOpen(false);
-      toast.success(t("Site removed."));
+      toast.success(t("{{domain}} was unlinked from {{server}}.", target));
     },
     onSettled: () => {
+      submitting.current = false;
       void client.invalidateQueries({ queryKey: teamKeys.all });
       void client.invalidateQueries({ queryKey: siteQuery(teamId, site.serverId).queryKey });
     },
@@ -558,16 +674,20 @@ function UnlinkSite({
       >
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle>{t("Unlink site")}</DialogTitle>
+            <DialogTitle className="text-balance">
+              {retry
+                ? t("Resume removal of {{domain}} from {{server}}?", target)
+                : t("Unlink {{domain}} from {{server}}?", target)}
+            </DialogTitle>
             <DialogDescription>
               {site.environment === "preview"
                 ? t(
                     "Every preview under {{domain}} will stop being served and the preview key will be revoked.",
                     { domain: site.configuration.domain },
                   )
-                : t("{{domain}} will stop being served and its deployment key will be revoked.", {
-                    domain: site.configuration.domain,
-                  })}{" "}
+                : t("This server will stop serving the site and revoke its deployment key.")}{" "}
+              {site.configuration.tunneled &&
+                t("The site's Cloudflare tunnel route will also be removed.") + " "}
               {t(
                 "The project, repository and server will be kept. GitHub secrets will remain in the repository.",
               )}
@@ -583,9 +703,13 @@ function UnlinkSite({
             <Button
               variant="destructive"
               disabled={disabled || remove.isPending}
-              onClick={() => remove.mutate()}
+              onClick={() => {
+                if (submitting.current) return;
+                submitting.current = true;
+                remove.mutate();
+              }}
             >
-              {remove.isPending ? t("Working…") : t("Unlink site")}
+              {remove.isPending ? t("Working…") : retry ? t("Retry removal") : t("Unlink site")}
             </Button>
           </DialogFooter>
         </DialogContent>

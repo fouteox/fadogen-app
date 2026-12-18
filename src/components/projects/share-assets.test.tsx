@@ -95,6 +95,9 @@ test("an active tunnel can be stopped after the local server stops", async () =>
   );
   fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
   await waitFor(() => expect(calls).toEqual(["stop_quick_tunnel"]));
+  await screen.findByText("Stopping sharing…");
+  client.setQueryData(tunnelKeys.statuses(), {});
+  await waitFor(() => expect(document.activeElement === button("Copy address")).toBe(true));
 });
 
 function CurrentAddress({ id }: { id: string }) {
@@ -131,27 +134,31 @@ test("password changes stay locked through remount and project refresh, only for
   });
   const { rerender } = await renderWithProviders(<CurrentAddress id={local.id} />, { client });
   fireEvent.click(button("Show password"));
-  const renew = button("Regenerate");
+  const renew = button("Renew password");
   fireEvent.click(renew);
-  fireEvent.click(renew);
+  const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+    name: "Renew password",
+  });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
   await waitFor(() => expect(rotations).toBe(1));
   rerender(<Address key={other.id} project={other} />);
-  expect(button("Regenerate").hasAttribute("disabled")).toBe(false);
+  expect(button("Renew password").hasAttribute("disabled")).toBe(false);
   rerender(<CurrentAddress id={local.id} />);
-  for (const name of ["Show password", "Copy password", "Copy invitation", "Regenerate"]) {
+  for (const name of ["Show password", "Copy password", "Copy with password", "Renew password"]) {
     expect(button(name).hasAttribute("disabled")).toBe(true);
   }
   expect(button("Stop sharing").hasAttribute("disabled")).toBe(false);
-  fireEvent.click(button("Regenerate"));
+  fireEvent.click(button("Renew password"));
   rotation.resolve(null);
   await waitFor(() => expect(reads).toBe(1));
   expect(rotations).toBe(1);
-  expect(button("Copy invitation").hasAttribute("disabled")).toBe(true);
+  expect(button("Copy with password").hasAttribute("disabled")).toBe(true);
   const updated = { ...local, sharing_password: "renewed" };
   refresh.resolve(updated);
-  await waitFor(() => expect(button("Copy invitation").hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(button("Copy with password").hasAttribute("disabled")).toBe(false));
   expect(screen.queryByText("renewed")).toBeNull();
-  fireEvent.click(button("Copy invitation"));
+  fireEvent.click(button("Copy with password"));
   await waitFor(async () =>
     expect(await navigator.clipboard.readText()).toContain("Password: renewed"),
   );
@@ -167,8 +174,8 @@ test("a replacement secret starts hidden and clears completed and late copy feed
   });
   const { rerender } = await renderWithProviders(<Address project={project} />, { client });
   fireEvent.click(button("Show password"));
-  fireEvent.click(button("Copy invitation"));
-  await screen.findByRole("button", { name: "Copied!" });
+  fireEvent.click(button("Copy with password"));
+  await screen.findByText("Copied!");
   const write = Promise.withResolvers<void>();
   const clipboard = spyOn(navigator.clipboard, "writeText").mockReturnValueOnce(write.promise);
   try {
@@ -177,9 +184,9 @@ test("a replacement secret starts hidden and clears completed and late copy feed
     rerender(<Address project={{ ...project, sharing_password: "new" }} />);
     await act(async () => write.resolve());
     expect(screen.queryByText("new")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copied!" })).toBeNull();
+    expect(screen.queryByText("Copied!")).toBeNull();
     expect(button("Show password")).toBeTruthy();
-    expect(button("Copy invitation")).toBeTruthy();
+    expect(button("Copy with password")).toBeTruthy();
   } finally {
     clipboard.mockRestore();
   }
@@ -218,7 +225,7 @@ test.each(["failed", "running", "idle"] as const)(
       client.setQueryData(tunnelKeys.statuses(), { [project.id]: event });
     });
     rerender(<Address key="return" project={project} />);
-    expect(screen.queryByText("Copy invitation")).toBeNull();
+    expect(screen.queryByText("Copy with password")).toBeNull();
     expect(screen.queryByTitle("https://early.example")).toBeNull();
     proxy.reject(new Error("Proxy refused"));
     const alert = await screen.findByRole("alert");
@@ -274,17 +281,146 @@ test("failed refresh withholds old credentials and retry only rereads the projec
     return null;
   });
   await renderWithProviders(<CurrentAddress id={local.id} />, { client });
-  fireEvent.click(button("Regenerate"));
+  fireEvent.click(button("Renew password"));
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", { name: "Renew password" }),
+  );
   await screen.findByText("Could not verify the sharing password.");
   expect(screen.queryByRole("button", { name: "Show password" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy password" })).toBeNull();
-  expect(button("Copy invitation").hasAttribute("disabled")).toBe(true);
+  expect(button("Copy with password").hasAttribute("disabled")).toBe(true);
   expect(button("Stop sharing").hasAttribute("disabled")).toBe(false);
   fireEvent.click(button("Retry"));
-  await waitFor(() => expect(button("Copy invitation").hasAttribute("disabled")).toBe(false));
-  fireEvent.click(button("Copy invitation"));
+  await waitFor(() => expect(button("Copy with password").hasAttribute("disabled")).toBe(false));
+  fireEvent.click(button("Copy with password"));
   await waitFor(async () =>
     expect(await navigator.clipboard.readText()).toContain("Password: renewed"),
   );
   expect(calls).toEqual(["set_sharing_password", "get_project", "get_project"]);
+});
+
+test.each([true, false])(
+  "only protected links offer a separate copy with credentials, protected %p",
+  async (protectedLink) => {
+    const local: Project = {
+      ...projectFixture(),
+      sharing_password: protectedLink ? "secret" : null,
+    };
+    const client = testQueryClient();
+    const url = "https://preview.example";
+    client.setQueryData(projectKeys.detail(local.id), local);
+    client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
+      [local.id]: { status: "running", url },
+    });
+    mockIPC(() => null);
+    await renderWithProviders(<Address project={local} />, { client });
+    const link = button("Copy public link");
+    fireEvent.click(link);
+    await screen.findByText("Copied!");
+    expect(button("Copy public link") === link).toBe(true);
+    expect(await navigator.clipboard.readText()).toBe(url);
+    if (!protectedLink) {
+      expect(screen.queryByRole("button", { name: "Copy with password" })).toBeNull();
+      return;
+    }
+    const invite = button("Copy with password");
+    fireEvent.click(invite);
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe(url + "\nUsername: user\nPassword: secret"),
+    );
+    expect(button("Copy with password") === invite).toBe(true);
+    expect(invite.textContent).toBe("Copy with password");
+    expect(screen.queryByText("secret")).toBeNull();
+  },
+);
+
+test.each([true, false])("a live password change needs consent, renew %p", async (renew) => {
+  const local: Project = { ...projectFixture(), sharing_password: "secret" };
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.detail(local.id), local);
+  client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
+    [local.id]: { status: "running", url: "https://preview.example" },
+  });
+  const calls: unknown[] = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "get_project") return { ...local, sharing_password: renew ? "new" : null };
+    if (cmd === "set_sharing_password") calls.push(args);
+    return null;
+  });
+  await renderWithProviders(<CurrentAddress id={local.id} />, { client });
+  const trigger = renew
+    ? button("Renew password")
+    : screen.getByRole("switch", { name: "Password" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(renew ? /earlier invitation/ : /without a password/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  expect(calls).toHaveLength(0);
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(trigger);
+  const again = within(await screen.findByRole("dialog"));
+  fireEvent.click(
+    again.getByRole("button", { name: renew ? "Renew password" : "Remove password" }),
+  );
+  await waitFor(() => expect(calls).toEqual([{ projectId: local.id, enabled: renew }]));
+  await waitFor(() =>
+    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(String(renew)),
+  );
+});
+
+test("sharing keeps keyboard focus through start and stop", async () => {
+  const project = projectFixture();
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.detail(project.id), project);
+  client.setQueryData(tunnelKeys.assets(project.id), false);
+  client.setQueryData(tunnelKeys.statuses(), {});
+  const proxy = Promise.withResolvers<string>();
+  mockIPC((cmd) => (cmd === "start_quick_tunnel" ? proxy.promise : null));
+  await renderWithProviders(<Address project={project} />, { client });
+  fireEvent.click(button("Share"));
+  const launch = within(await screen.findByRole("dialog")).getByRole("button", { name: "Share" });
+  launch.focus();
+  fireEvent.click(launch);
+  await screen.findByText("Starting tunnel…");
+  await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Starting tunnel…"));
+  proxy.resolve("https://link.example");
+  await screen.findByRole("button", { name: "Copy public link" });
+  await waitFor(() => expect(document.activeElement === button("Copy public link")).toBe(true));
+  const stop = button("Stop sharing");
+  stop.focus();
+  fireEvent.click(stop);
+  await screen.findByText("Stopping sharing…");
+  expect(document.activeElement?.textContent?.trim()).toBe("Stopping sharing…");
+  client.setQueryData(tunnelKeys.statuses(), {});
+  await screen.findByRole("button", { name: "Share" });
+  await waitFor(() => expect(document.activeElement === button("Share")).toBe(true));
+});
+
+test("a rejected removal leaves the verified password and invitation intact", async () => {
+  const local: Project = { ...projectFixture(), sharing_password: "kept" };
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.detail(local.id), local);
+  client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
+    [local.id]: { status: "running", url: "https://preview.example" },
+  });
+  const calls: string[] = [];
+  mockIPC((cmd) => {
+    calls.push(cmd);
+    if (cmd === "get_project") return local;
+    if (cmd === "set_sharing_password") throw new Error("Proxy refused");
+    return null;
+  });
+  await renderWithProviders(<CurrentAddress id={local.id} />, { client });
+  fireEvent.click(screen.getByRole("switch"));
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Remove password" }));
+  await waitFor(() => expect(calls).toEqual(["set_sharing_password", "get_project"]));
+  await waitFor(() => expect(button("Copy with password").hasAttribute("disabled")).toBe(false));
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(button("Copy with password"));
+  await waitFor(async () =>
+    expect(await navigator.clipboard.readText()).toContain("Password: kept"),
+  );
 });

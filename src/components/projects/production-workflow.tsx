@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   ChevronRight,
@@ -24,6 +24,7 @@ import {
 import { FormError } from "@/components/ui/form-error";
 import { cn, getErrorMessage } from "@/lib/utils";
 import {
+  canRestore,
   runDuration,
   workflowControls,
   type WorkflowRun,
@@ -104,6 +105,9 @@ function RunDetails({ run, repository }: { run: WorkflowRun; repository: string 
 interface Props {
   workflow: ProductionWorkflow;
   domain: string;
+  server: string;
+  pending: boolean;
+  mutationKey: string[];
   actions: HTMLElement | null;
   children: ReactNode;
 }
@@ -155,15 +159,39 @@ function SetupNotice({
   );
 }
 
-export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
+export function WorkflowPanel({
+  workflow,
+  domain,
+  server,
+  actions,
+  children,
+  pending,
+  mutationKey,
+}: Props) {
   const { t, i18n } = useTranslation();
   const { latest, running, failed, cancel, retry, history } = workflowControls(workflow);
-  const [restore, setRestore] = useState<WorkflowRun | null>(null);
+  const [restore, setRestore] = useState<{ run: WorkflowRun; active?: string } | null>(null);
+  const client = useQueryClient();
   const operation = useMutation({
+    mutationKey,
     mutationFn: (action: WorkflowAction) => workflow.dispatch(action),
     onSuccess: () => setRestore(null),
   });
-  const blocked = operation.isPending || running || !!workflow.issue;
+  const busy = pending || operation.isPending;
+  const blocked = busy || running || !!workflow.issue;
+  function dispatch(action: WorkflowAction) {
+    if (!busy && !client.isMutating({ mutationKey })) operation.mutate(action);
+  }
+  const eligible =
+    restore &&
+    restore.active === workflow.activeDigest &&
+    workflow.runs.some(
+      (run) =>
+        run.id === restore.run.id &&
+        run.commit === restore.run.commit &&
+        run.digest === restore.run.digest &&
+        canRestore(workflow.activeDigest, run),
+    );
   const title = running
     ? t("Deployment in progress")
     : failed
@@ -183,8 +211,8 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
               <Button
                 variant="outline"
                 className="rounded-full text-[13px]"
-                disabled={operation.isPending}
-                onClick={() => operation.mutate({ kind: "cancel", runId: latest.id })}
+                disabled={busy}
+                onClick={() => dispatch({ kind: "cancel", runId: latest.id })}
               >
                 {t("Cancel")}
               </Button>
@@ -193,7 +221,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
               className="w-36 rounded-full text-[13px]"
               disabled={blocked}
               onClick={() =>
-                operation.mutate(retry ? { kind: "retry", runId: latest.id } : { kind: "deploy" })
+                dispatch(retry ? { kind: "retry", runId: latest.id } : { kind: "deploy" })
               }
             >
               {retry ? t("Re-run") : t("Deploy")}
@@ -214,11 +242,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
       </div>
       {!restore && error}
       {workflow.issue && (
-        <SetupNotice
-          issue={workflow.issue}
-          pending={operation.isPending || running}
-          dispatch={operation.mutate}
-        />
+        <SetupNotice issue={workflow.issue} pending={busy || running} dispatch={dispatch} />
       )}
       {(running || failed) && (
         <section
@@ -250,7 +274,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
           className="h-8 rounded-md border bg-background px-2 text-[13px]"
           value={workflow.automatic ? "auto" : "manual"}
           onChange={(event) =>
-            operation.mutate({ kind: "configure", automatic: event.target.value === "auto" })
+            dispatch({ kind: "configure", automatic: event.target.value === "auto" })
           }
         >
           <option value="auto">{t("On every push")}</option>
@@ -278,7 +302,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
                   <span
                     className={cn(
                       "min-w-0 flex-1",
-                      run.digest && run.digest !== workflow.activeDigest && "pr-48",
+                      canRestore(workflow.activeDigest, run) && "pr-48",
                     )}
                   >
                     <span className="flex items-center gap-1">
@@ -309,7 +333,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
                   <RunDetails run={run} repository={workflow.repository} />
                 </div>
               </details>
-              {run.digest && run.digest !== workflow.activeDigest && run.status === "succeeded" && (
+              {canRestore(workflow.activeDigest, run) && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -317,7 +341,7 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
                   disabled={blocked}
                   onClick={() => {
                     operation.reset();
-                    setRestore(run);
+                    setRestore({ run, active: workflow.activeDigest });
                   }}
                 >
                   {t("Restore this version")}
@@ -340,11 +364,14 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
           <DialogHeader>
             <DialogTitle>{t("Restore this version")}</DialogTitle>
             <DialogDescription>
-              {t("Deploy {{commit}} to {{domain}} without rebuilding the image?", {
-                commit: restore?.commit ?? "",
+              {t("Deploy {{commit}} to {{domain}} on {{server}} without rebuilding the image?", {
+                commit: restore?.run.commit ?? "",
+                server,
                 domain,
               })}{" "}
-              {workflow.automatic && t("The next push will deploy the default branch again.")}
+              {workflow.automatic
+                ? t("The next push will deploy the default branch again.")
+                : t("The next push will not deploy automatically.")}
             </DialogDescription>
           </DialogHeader>
           {error}
@@ -360,19 +387,11 @@ export function WorkflowPanel({ workflow, domain, actions, children }: Props) {
               {t("Cancel")}
             </Button>
             <Button
-              disabled={
-                blocked ||
-                workflow.activeDigest === restore?.digest ||
-                !workflow.runs.some(
-                  (run) =>
-                    run.status === "succeeded" &&
-                    run.digest === restore?.digest &&
-                    run.id === restore?.id,
-                )
-              }
-              onClick={() =>
-                restore?.digest && operation.mutate({ kind: "restore", digest: restore.digest })
-              }
+              disabled={blocked || !eligible}
+              onClick={() => {
+                if (!blocked && eligible && restore.run.digest)
+                  dispatch({ kind: "restore", digest: restore.run.digest });
+              }}
             >
               {t("Restore this version")}
             </Button>

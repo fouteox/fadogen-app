@@ -9,7 +9,8 @@ export function projectSearch(search: Record<string, unknown>): {
   const { space, site } = search;
   return {
     space: space === "development" || space === "production" ? space : undefined,
-    site: typeof site === "string" ? site : undefined,
+    // A malformed explicit target must land on the unavailable state.
+    site: site === undefined || typeof site === "string" ? site : "",
   };
 }
 
@@ -88,7 +89,7 @@ export function buildDetails(lines: string[]) {
       finished ||
       /^\s*Running `|^\[nodemon\] (?:restarting|starting)|^building\.\.\.|^running\.\.\./.test(line)
     ) {
-      activity = undefined;
+      activity = line.startsWith("building...") ? "" : undefined;
       progress = undefined;
       problem = undefined;
       errors = 0;

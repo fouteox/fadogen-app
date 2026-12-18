@@ -319,3 +319,16 @@
     transform: translateX(200%);
   }
 }
+
+.project-progress-indeterminate {
+  width: 33.3333%;
+  animation: project-progress 1.6s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-progress-indeterminate {
+    animation: none;
+    width: 100%;
+    background: repeating-linear-gradient(120deg, var(--info) 0 4px, transparent 4px 10px);
+  }
+}
