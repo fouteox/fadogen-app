@@ -21,14 +21,20 @@ const LONG_START: Duration = Duration::from_secs(30);
 struct Starts(BTreeMap<String, Instant>);
 
 impl Starts {
-    fn finished(&mut self, now: Instant, activity: BTreeMap<String, Status>) -> Vec<String> {
+    fn finished(
+        &mut self,
+        now: Instant,
+        activity: BTreeMap<String, Status>,
+    ) -> Vec<(String, Status)> {
         let mut finished = Vec::new();
         self.0.retain(|id, since| {
             if activity.get(id) == Some(&Status::Starting) {
                 return true;
             }
-            if now.duration_since(*since) >= LONG_START {
-                finished.push(id.clone());
+            if now.duration_since(*since) >= LONG_START
+                && let Some(status @ (Status::Running | Status::Exited { .. })) = activity.get(id)
+            {
+                finished.push((id.clone(), status.clone()));
             }
             false
         });
@@ -50,25 +56,17 @@ pub(super) async fn watch(app: tauri::AppHandle) {
             break;
         }
         let processes = &state.projects.processes;
-        for id in starts.finished(Instant::now(), processes.activity()) {
+        for (id, status) in starts.finished(Instant::now(), processes.compiled_server_states()) {
             if app
                 .get_webview_window("main")
                 .is_some_and(|w| w.is_focused().unwrap_or(true))
             {
                 continue;
             }
-            // Only a compiled server, never a queue, manual process or deliberate stop.
-            let Some(server) = processes
-                .views(&id)
-                .into_iter()
-                .find(|p| p.name == "dev:server")
-            else {
-                continue;
-            };
             let Ok(project) = state.projects.service.get_project(&id).await else {
                 continue;
             };
-            let body = match (server.status, french(&app).await) {
+            let body = match (status, french(&app).await) {
                 (Status::Running, true) => "Le serveur de développement est prêt.",
                 (Status::Running, false) => "The development server is ready.",
                 (Status::Exited { .. }, true) => {
@@ -104,7 +102,16 @@ mod tests {
         starts.finished(now, states(Status::Starting));
         let end = now + LONG_START;
         assert!(starts.finished(end, states(Status::Starting)).is_empty());
-        assert_eq!(starts.finished(end, states(Status::Running)), ["app"]);
+        assert_eq!(
+            starts.finished(end, states(Status::Running)),
+            [("app".to_owned(), Status::Running)]
+        );
         assert!(starts.finished(end, states(Status::Running)).is_empty());
+        starts.finished(end, states(Status::Starting));
+        assert!(
+            starts
+                .finished(end + LONG_START, states(Status::Stopped))
+                .is_empty()
+        );
     }
 }
