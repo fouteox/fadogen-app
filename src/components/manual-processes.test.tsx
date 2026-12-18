@@ -1,12 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { mockPlatform } from "@/test/platform";
 import { projectKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { ManualProcesses } from "./manual-processes";
 import type { ManualProcess, ProcessView } from "@/bindings";
 
-afterEach(() => clearMocks());
+let restorePlatform: (() => void) | undefined;
+afterEach(() => {
+  clearMocks();
+  restorePlatform?.();
+  restorePlatform = undefined;
+});
 
 test("a manual process keeps its port and can be renamed and removed", async () => {
   let stored: ManualProcess[] = [];
@@ -70,6 +76,7 @@ test("process inputs use separate labels that activate their own controls", asyn
 });
 
 test("invalid process values stay editable and never reach the backend", async () => {
+  restorePlatform = mockPlatform("macos");
   const writes: unknown[] = [];
   mockIPC((cmd, args) => {
     if (cmd === "manual_processes" || cmd === "project_processes") return [];
@@ -141,6 +148,49 @@ test("invalid process values stay editable and never reach the backend", async (
     ],
   ]);
 });
+
+for (const os of ["linux", "macos", "windows"] as const) {
+  test(`port validation on ${os} preserves the selection and only requests ATK on Linux`, async () => {
+    restorePlatform = mockPlatform(os);
+    const announcements: unknown[] = [];
+    mockIPC((command, args) => {
+      if (command === "plugin:event|emit") announcements.push(args);
+      return [];
+    });
+    await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
+    fireEvent.change(screen.getByLabelText("Process name"), { target: { value: "web" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
+    const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+    fireEvent.change(port, { target: { value: "65536" } });
+    port.focus();
+    port.setSelectionRange(2, 4);
+    fireEvent.submit(port.form!);
+    expect(document.activeElement === port).toBe(true);
+    expect(port.selectionStart).toBe(2);
+    expect(port.selectionEnd).toBe(4);
+    const expected =
+      os === "linux"
+        ? [{ event: "process:invalid-port", payload: "Enter a whole number from 1 to 65535." }]
+        : [];
+    expect(announcements).toEqual(expected);
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    fireEvent.click(save);
+    expect(document.activeElement === port).toBe(true);
+    expect(announcements).toEqual([...expected, ...expected]);
+    const association = os === "linux" ? "aria-errormessage" : "aria-describedby";
+    const instruction = document.getElementById(port.getAttribute(association)!);
+    expect(instruction?.textContent).toBe(
+      os === "linux"
+        ? "Enter a whole number from 1 to 65535."
+        : "Enter a whole number in the indicated range.",
+    );
+    expect(port.labels?.[0]?.textContent).toBe(os === "linux" ? "Port" : "Port · 1-65535");
+    fireEvent.change(port, { target: { value: "65535" } });
+    expect(port.hasAttribute(association)).toBe(false);
+    expect(port.labels?.[0]?.textContent).toBe("Port · 1-65535");
+  });
+}
 
 test("the active domain server is protected from a no-op save and a silent stop", async () => {
   const process: ManualProcess = {
