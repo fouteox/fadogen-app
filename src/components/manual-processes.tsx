@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ManualProcess } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -59,6 +60,9 @@ export function ManualProcesses({
       trigger.current = null;
     }
   }, [editor]);
+  // Keep inputs outside their labels. WebKitGTK can exit when Orca
+  // inspects a nested text field in the process dialog.
+  const fieldId = useId();
   const errorId = useId();
   const editFailure = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
@@ -167,7 +171,8 @@ export function ManualProcesses({
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
             if (issue) {
-              setSubmitted(true);
+              // Screen readers need the description in the DOM before focus moves.
+              flushSync(() => setSubmitted(true));
               event.currentTarget
                 .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
                 ?.focus();
@@ -183,9 +188,12 @@ export function ManualProcesses({
           }}
         >
           <fieldset disabled={edit.isPending} className="space-y-3">
-            <label className="block">
-              {t("Process name")}
+            <div>
+              <label className="block" htmlFor={`${fieldId}-name`}>
+                {t("Process name")}
+              </label>
               <Input
+                id={`${fieldId}-name`}
                 name="name"
                 autoFocus
                 {...validation("name")}
@@ -193,10 +201,13 @@ export function ManualProcesses({
                 value={editor.draft.name}
                 onChange={(event) => update({ name: event.target.value })}
               />
-            </label>
-            <label className="block">
-              {t("Command")}
+            </div>
+            <div>
+              <label className="block" htmlFor={`${fieldId}-command`}>
+                {t("Command")}
+              </label>
               <Input
+                id={`${fieldId}-command`}
                 name="command"
                 {...validation("command")}
                 required
@@ -204,10 +215,13 @@ export function ManualProcesses({
                 onChange={(event) => update({ command: event.target.value })}
                 placeholder="npm run dev"
               />
-            </label>
-            <label className="block">
-              {t("Port")}
+            </div>
+            <div>
+              <label className="block" htmlFor={`${fieldId}-port`}>
+                {t("Port")}
+              </label>
               <Input
+                id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
                 {...validation("port")}
@@ -215,16 +229,19 @@ export function ManualProcesses({
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
-            </label>
-            <label className="flex items-center gap-2">
+            </div>
+            <div className="flex items-center gap-2">
               <input
+                id={`${fieldId}-domain`}
                 name="domain"
                 type="checkbox"
                 checked={editor.draft.serves_domain}
                 onChange={(event) => update({ serves_domain: event.target.checked })}
               />
-              {t("Serve on the project domain")}
-            </label>
+              <label className="flex-1" htmlFor={`${fieldId}-domain`}>
+                {t("Serve on the project domain")}
+              </label>
+            </div>
           </fieldset>
           {submitted && issue && (
             <p id={errorId} role="alert" className="text-sm text-destructive">

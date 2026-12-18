@@ -46,6 +46,19 @@ test("a manual process keeps its port and can be renamed and removed", async () 
   ]);
 });
 
+test("process inputs use separate labels that activate their own controls", async () => {
+  mockIPC(() => []);
+  await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
+  for (const text of ["Process name", "Command", "Port", "Serve on the project domain"]) {
+    const field = screen.getByLabelText(text);
+    expect(field.id.length).toBeGreaterThan(0);
+    expect(field.closest("label") === null).toBe(true);
+    expect(screen.getByText(text).getAttribute("for")).toBe(field.id);
+  }
+  fireEvent.click(screen.getByText("Serve on the project domain"));
+  expect(screen.getByLabelText("Port").hasAttribute("required")).toBe(true);
+});
+
 test("invalid process values stay editable and never reach the backend", async () => {
   const writes: unknown[] = [];
   mockIPC((cmd, args) => {
@@ -61,7 +74,18 @@ test("invalid process values stay editable and never reach the backend", async (
   const save = screen.getByRole("button", { name: "Save" });
   function rejected(field: HTMLElement, value: string) {
     fireEvent.change(field, { target: { value } });
+    save.focus();
+    let describedOnFocus = false;
+    field.addEventListener(
+      "focus",
+      () => {
+        const description = field.getAttribute("aria-describedby");
+        describedOnFocus = !!description && !!document.getElementById(description)?.textContent;
+      },
+      { once: true },
+    );
     fireEvent.click(save);
+    expect(describedOnFocus).toBe(true);
     expect(document.activeElement === field).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(field.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
