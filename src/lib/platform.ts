@@ -7,3 +7,7 @@ export function isMacOS(): boolean {
 export function isWindows(): boolean {
   return platform() === "windows";
 }
+
+export function isLinux(): boolean {
+  return platform() === "linux";
+}
