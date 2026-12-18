@@ -124,6 +124,13 @@ export async function checkProjectLayout(screenshot: Screenshot) {
         `);
       }
       const name = "project-text-" + percent;
+      await browser.waitUntil(
+        async () => {
+          const rendered = await readFonts();
+          return expected.every(([, size], i) => Math.abs(rendered[i][1] - size) <= 0.1);
+        },
+        { timeout: 5000, interval: 100, timeoutMsg: "Text transition did not finish in " + name },
+      );
       await screenshot(name);
       const actual = await readFonts();
       const result = await readReport<{ issues: string[] }>(measure);

@@ -370,6 +370,8 @@ export async function probeReaders() {
       offset,
     );
     offset = position();
+    // Give the live region time to speak before Escape interrupts it.
+    await delay(4500);
     via = await nativeKey("Escape", field("port"));
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;
