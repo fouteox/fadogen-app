@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: wayland-test-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
+          - platform: wayland
             runner: ubuntu-26.04
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/qa-multimon'
     name: e2e (${{ matrix.platform }})
@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
-            xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xdotool gir1.2-gtk-3.0 python3-gi openbox xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
+            sway gir1.2-gtk-3.0 python3-gi dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
               break
@@ -86,8 +86,8 @@ jobs:
           done
           sudo env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y "${packages[@]}"
 
-      - name: Require two real RANDR outputs and GTK monitor objects
-        run: dbus-run-session -- bash e2e/screens/start.sh preflight
+      - name: Require two distinct Wayland outputs at different scales
+        run: dbus-run-session -- bash e2e/screens/wayland.sh preflight
 
       # Same pin and reasoning as ci.yml: the compiler is whatever stable is on
       # the day, as for the shipped binaries.
@@ -296,7 +296,7 @@ jobs:
               dbus-run-session -- bash -c '
                 set -euo pipefail
                 printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                bash e2e/screens/start.sh suite
+                bash e2e/screens/wayland.sh suite
               '
               ;;
             Windows)

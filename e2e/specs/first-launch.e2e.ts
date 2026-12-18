@@ -563,8 +563,8 @@ describe("first launch", () => {
         { timeout: 5000, timeoutMsg: "Invalid port must receive focus and describe its error" },
       );
       await screenshot("project-invalid-port");
-      const { checkDisplays } = await import("../screens/run.ts");
-      await checkDisplays(screenshot);
+      const { wayland } = await import("../screens/wayland.ts");
+      await wayland(screenshot);
       await $('input[name="port"]').setValue("3123");
       await screenshot("project-process");
       await $("form").$("button=Save").click();
