@@ -1,0 +1,11 @@
+import ReactDOM from "react-dom/client";
+import {QueryClientProvider,QueryClient} from "@tanstack/react-query";
+import {mockIPC} from "@tauri-apps/api/mocks";
+import {mockPlatform} from "@/test/platform";
+import i18n from "@/i18n";
+import "@/index.css";
+import {ProcessManager} from "@/components/projects/process-journal";
+mockPlatform("macos");
+mockIPC(()=>[]);
+await i18n.changeLanguage("en");
+ReactDOM.createRoot(document.getElementById("root")).render(<QueryClientProvider client={new QueryClient()}><ProcessManager id="test" add /></QueryClientProvider>);
