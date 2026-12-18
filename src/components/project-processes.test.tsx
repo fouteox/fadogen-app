@@ -205,7 +205,7 @@ test("saving the first process closes the form and reopening the manager lists i
   fireEvent.change(await screen.findByLabelText("Process name"), { target: { value: "web" } });
   fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
   fireEvent.click(screen.getByLabelText("Serve on the project domain"));
-  fireEvent.change(screen.getByLabelText("Port"), { target: { value: "3123" } });
+  fireEvent.change(screen.getByLabelText("Port · 1-65535"), { target: { value: "3123" } });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   });
@@ -257,7 +257,7 @@ test("Escape cannot hide a rejected save and the draft stays editable", async ()
   fireEvent.change(name, { target: { value: "Web 日本語" } });
   const command = screen.getByLabelText<HTMLInputElement>("Command");
   fireEvent.change(command, { target: { value: "npm run dev" } });
-  const port = screen.getByLabelText<HTMLInputElement>("Port");
+  const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
   fireEvent.change(port, { target: { value: "03000" } });
   const escape = () =>
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });

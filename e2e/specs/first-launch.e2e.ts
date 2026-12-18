@@ -557,8 +557,8 @@ describe("first launch", () => {
           webviewCheck(`
           const port = document.activeElement;
           const error = document.getElementById(port.getAttribute('aria-describedby'));
-          return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port'
-            && error?.getAttribute('role') === 'alert' && !!error.textContent.trim();
+          return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port · 1-65535'
+            && error?.textContent.trim() === 'Enter a whole number in the indicated range.';
         `),
         { timeout: 5000, timeoutMsg: "Invalid port must receive focus and describe its error" },
       );
