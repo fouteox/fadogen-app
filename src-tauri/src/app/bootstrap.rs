@@ -303,6 +303,7 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    tauri::async_runtime::spawn(super::project_feedback::watch(app.handle().clone()));
     spawn_deferred_init(app, startup_settings.onboarding_completed);
 
     Ok(())
