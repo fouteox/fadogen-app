@@ -5,6 +5,7 @@ import { identityKeys } from "@/lib/query-keys";
 export const identityQueries = {
   hasKey: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: identityKeys.hasKey(),
       queryFn: () => api.hasAgeKey(),
     }),
