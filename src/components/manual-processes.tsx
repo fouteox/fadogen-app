@@ -173,33 +173,10 @@ export function ManualProcesses({
             if (edit.isPending || form.unchanged) return;
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
-              const field = event.currentTarget.querySelector<HTMLInputElement>(
-                `[name="${issue.field}"]`,
-              );
-              const port = issue.field === "port" ? field : null;
-              const variant = document.body.dataset.probe ?? "";
-              const native = () => {
-                if (!port) return;
-                port.setCustomValidity(t("Enter a whole number in the indicated range."));
-                port.reportValidity();
-                if (variant.endsWith("transient")) port.setCustomValidity("");
-              };
-              if (variant.endsWith("first")) native();
               flushSync(() => setSubmitted(true));
-              if (port && variant.endsWith("inert")) {
-                port.blur();
-                port.inert = true;
-                requestAnimationFrame(() =>
-                  requestAnimationFrame(() => {
-                    port.inert = false;
-                    if (document.activeElement === document.body) port.focus();
-                  }),
-                );
-                return;
-              }
-              if (variant.endsWith("native") || variant.endsWith("transient")) native();
-              field?.focus();
-              if (variant.endsWith("later")) requestAnimationFrame(native);
+              event.currentTarget
+                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
+                ?.focus();
               return;
             }
             edit.mutate(
@@ -252,10 +229,7 @@ export function ManualProcesses({
                 {...validation("port")}
                 value={editor.draft.port}
                 required={editor.draft.serves_domain}
-                onChange={(event) => {
-                  event.target.setCustomValidity("");
-                  update({ port: event.target.value });
-                }}
+                onChange={(event) => update({ port: event.target.value })}
               />
               {submitted && issue?.field === "port" && (
                 <p id={portErrorId} className="text-sm text-destructive">

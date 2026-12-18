@@ -138,7 +138,6 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
-  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -394,6 +393,27 @@ Send-FadogenKey 13 28 2
           p.addEventListener("focus", () => note("focus"));
           p.addEventListener("blur", () => note("blur"));
         `);
+        report.api = String(
+          await browser.execute(`
+          const p=document.activeElement;
+          const scope="${variant}".endsWith("-doc") ? document : p;
+          if(typeof scope.ariaNotify === "function") {
+            p.form.addEventListener("submit",()=>{
+              queueMicrotask(()=>{
+                const hint = document.getElementById(p.getAttribute('aria-describedby'))?.textContent;
+                if(!hint) return;
+                try {
+                  scope.ariaNotify(hint,{priority:"high"});
+                  document.body.dataset.notify = 'sent';
+                } catch {
+                  document.body.dataset.notify = 'rejected';
+                }
+              });
+            },{once:true});
+          }
+          return JSON.stringify({document:typeof document.ariaNotify, port:typeof p.ariaNotify});
+        `),
+        );
         const typed = await nativeKey("65536", field("port"));
         const present = await browser.execute(`return document.activeElement.value === '65536';`);
         report.typed = typed && present ? "native" : "driver";
@@ -445,10 +465,8 @@ Send-FadogenKey 13 28 2
       via ? "enter" : "driver",
       offset,
     );
-    report.nativeError = String(
-      await browser.execute(
-        `return document.activeElement.matches('input[name=port]') && document.activeElement.validationMessage.includes('whole number');`,
-      ),
+    report.notify = String(
+      await browser.execute(`return document.body.dataset.notify || 'unavailable';`),
     );
     report.caret = String(
       await browser.execute(
