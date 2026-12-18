@@ -110,7 +110,7 @@ export function ProjectAddress({
             {tunnel.status === "starting"
               ? build.isPending
                 ? t("Preparing assets for sharing…")
-                : t("Preparing to share…")
+                : t("Starting tunnel…")
               : t("Stopping sharing…")}
           </span>
         )}
