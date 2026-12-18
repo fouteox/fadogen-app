@@ -150,21 +150,23 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   return (
     <li
       data-project={project.id}
-      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] items-center gap-x-3 px-4 py-2"
+      className="grid grid-cols-1 items-center gap-x-3 gap-y-1 px-4 py-2 @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem]"
     >
       <Link
         data-target="project"
         to="/projects/$id"
         params={params}
         title={project.name}
-        className={cn(linkStyle, "flex min-w-0 items-center gap-3 p-1")}
+        className={cn(linkStyle, "group flex min-w-0 items-center gap-3 p-1")}
       >
         <Icon className="size-5 shrink-0 text-muted-foreground" />
         <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold">{project.name}</span>
+          <span className="block truncate text-sm font-semibold group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere">
+            {project.name}
+          </span>
           <span
             title={project.local_url}
-            className="truncate truncate-start text-xs text-muted-foreground"
+            className="truncate-start text-xs text-muted-foreground group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere group-focus-visible:[direction:ltr]"
           >
             {project.local_url}
           </span>
@@ -177,7 +179,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           params={params}
           ref={development}
           search={{ space: "development" }}
-          className={cn(linkStyle, "flex min-h-6 items-center gap-1.5 px-1 text-[13px]", tone)}
+          className={cn(linkStyle, "flex min-h-6 items-center gap-1.5 px-1 text-[0.8125rem]", tone)}
         >
           <span className="sr-only">
             {project.name} · {t("Development")}
@@ -220,7 +222,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           <ChevronRight className="size-3 shrink-0" />
         </Link>
       </div>
-      <div className="flex justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1 @max-[38rem]/projects:col-span-full">
         {showStop && stop && (
           <Button
             size="sm"

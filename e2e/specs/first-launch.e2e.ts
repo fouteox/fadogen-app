@@ -456,6 +456,28 @@ describe("first launch", () => {
         await tauri.invoke("plugin:event|emit", { event: "project:created", payload: { project } });
       });
       await showsContent("Projects", ["manual-app"]);
+      // At the minimum window width the fixed action column used to hide
+      // both the project name and the address when text was enlarged.
+      await browser.execute(`
+        const style = document.createElement('style');
+        style.id = 'e2e-large-list';
+        style.textContent = 'html {font-size: 200% !important}';
+        document.head.append(style);
+      `);
+      try {
+        await screenshot("project-list-text-200");
+        const readable = await webviewCheck(`
+          const row = document.querySelector('[data-project="manual-app"]');
+          const project = row.querySelector('[data-target="project"]');
+          const name = project.querySelector('span > span');
+          const address = project.querySelector('[title="https://manual-app.dev.localhost"]');
+          return name.textContent === 'manual-app' && name.clientWidth >= name.scrollWidth
+            && address.clientWidth >= 120 && row.scrollWidth <= row.clientWidth + 1;
+        `);
+        expect(readable).toBe(true);
+      } finally {
+        await browser.execute("document.getElementById('e2e-large-list')?.remove()");
+      }
       await $('a[href="/projects/manual-app"]').click();
       const manage = 'button[aria-label="Manage processes"]:not(:disabled)';
       await $(manage).waitForDisplayed();
