@@ -23,7 +23,11 @@ test("pending removals stay visible, removed and unrelated sites do not", () => 
   expect(deploymentSitesForServer(server.id, [pending, removed, other])).toEqual([
     { site: pending, removing: true, observed: undefined, previews: [] },
   ]);
-  expect(projectSites(project.id, [pending, removed, other, unrelated])).toEqual([pending, other]);
+  const preview = { ...linked, id: "preview", environment: "preview" as const };
+  expect(projectSites(project.id, [pending, removed, other, unrelated, preview])).toEqual([
+    pending,
+    other,
+  ]);
 });
 
 test("site suggestions avoid collisions on the same host only", () => {

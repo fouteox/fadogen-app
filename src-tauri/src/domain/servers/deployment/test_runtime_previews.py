@@ -154,5 +154,26 @@ class PreviewTests(unittest.TestCase):
         self.invoke(['--preview', SITE, 'remove'])
 
 
+    def test_an_interrupted_removal_refuses_every_queued_preview(self):
+        self.workflow('7 ' + IMAGE)
+        self.workflow('8 ' + IMAGE)
+        remove_instance = runtime.Previews.remove_instance
+
+        def fail_on_eight(previews, number):
+            if number == '8':
+                raise RuntimeError('cleanup failed')
+            remove_instance(previews, number)
+
+        with patch.object(runtime.Previews, 'remove_instance', fail_on_eight), \
+                self.assertRaisesRegex(RuntimeError, 'cleanup failed'):
+            self.invoke(['--preview', SITE, 'remove'])
+        # A command authenticated before the key went still waits on the lock.
+        with self.assertRaisesRegex(RuntimeError, 'not registered'):
+            self.workflow('7 ' + IMAGE)
+        with self.assertRaisesRegex(RuntimeError, 'not registered'):
+            self.workflow('8 ' + IMAGE)
+        self.invoke(['--preview', SITE, 'remove'])
+        self.assertEqual(self.invoke(['list']), [])
+
 if __name__ == '__main__':
     unittest.main()

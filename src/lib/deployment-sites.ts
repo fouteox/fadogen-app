@@ -39,8 +39,14 @@ export function deploymentSitesForServer(
     });
 }
 
+/** A project's production sites. Preview environments are managed from their server. */
 export function projectSites(projectId: string, sites: readonly DeploymentSite[] = []) {
-  return sites.filter((site) => !site.removed && site.configuration.projectId === projectId);
+  return sites.filter(
+    (site) =>
+      !site.removed &&
+      site.environment !== "preview" &&
+      site.configuration.projectId === projectId,
+  );
 }
 
 /** Propose unused labels and port pairs even while another site is being removed. */

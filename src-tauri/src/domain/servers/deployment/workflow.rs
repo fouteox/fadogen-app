@@ -166,6 +166,7 @@ mod tests {
         assert!(
             build.contains("contains(github.event.pull_request.labels.*.name, 'fadogen-preview')")
         );
+        assert!(build.contains("github.event.pull_request.state == 'open'"));
         assert!(build.contains("tags: ghcr.io/acme/app:${{ github.sha }}"));
         assert!(!build.contains("FADOGEN_PREVIEW_KEY"));
         assert!(deploy.contains("needs: build"));
@@ -173,7 +174,7 @@ mod tests {
         assert!(deploy.contains("FADOGEN_PREVIEW_ACTION: deploy"));
         assert!(deploy.contains("https://pr-$FADOGEN_PREVIEW.preview.example.com"));
         assert!(remove.contains(
-            "(github.event.action == 'closed' ||\n       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))"
+            "(github.event.pull_request.state != 'open' ||\n       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))"
         ));
         assert!(remove.contains("FADOGEN_PREVIEW_ACTION: remove"));
         assert!(!artifact.contains("secrets.FADOGEN_DEPLOY_KEY"));

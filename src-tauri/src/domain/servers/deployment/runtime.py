@@ -546,8 +546,10 @@ class Previews:
             durable_unlink(removed)
 
     def remove(self):
-        """Removes the environment: its key first, so that no workflow derives
-        a preview while the others go, then every preview, then its template."""
+        """Removes the environment: its removal marker first, so that no
+        command already past the key derives a preview, then its key, every
+        preview and its template."""
+        atomic_write(self.removed, self.site_id)
         keys = self.home / '.ssh/authorized_keys'
         if keys.exists():
             prefix = preview_key_prefix(self.site_id)
@@ -557,7 +559,6 @@ class Previews:
             atomic_write(keys, retained)
         for instance_id in self.instances():
             self.remove_instance(instance_id.removeprefix(self.site_id + '-pr-'))
-        atomic_write(self.removed, self.site_id)
         if self.template_path.exists():
             durable_unlink(self.template_path)
 
