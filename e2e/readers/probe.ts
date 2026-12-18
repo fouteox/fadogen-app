@@ -284,16 +284,27 @@ export async function probeReaders(variant: string) {
     }
     const trigger = 'button[aria-label="Manage processes"]';
     const field = (n: string) => `[role="dialog"] input[name="${n}"]`;
-    const nativeKey = async (k: "Tab" | "Return" | "Escape" | "space", source: string) => {
+    const nativeKey = async (
+      k: "Tab" | "Return" | "Escape" | "space" | "65536",
+      source: string,
+    ) => {
       if (
         !(await browser.execute(
           `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches(${JSON.stringify(source)})`,
         ))
       )
         return false;
-      const key = { Tab: "{TAB}", Return: "{ENTER}", Escape: "{ESC}", space: " " }[k];
+      const key = {
+        Tab: "{TAB}",
+        Return: "{ENTER}",
+        Escape: "{ESC}",
+        space: " ",
+        "65536": "65536",
+      }[k];
       const [cmd, ...args] = linux
-        ? ["xdotool", "key", k]
+        ? k === "65536"
+          ? ["xdotool", "type", "--delay", "45", k]
+          : ["xdotool", "key", k]
         : windows
           ? [
               "powershell.exe",
@@ -343,7 +354,20 @@ export async function probeReaders(variant: string) {
       await record(label, field(next), new RegExp(label, "i"), via ? "tab" : "dom", offset);
       if (next === "command") await fill("command", "npm run dev");
       if (next === "port") {
-        await fill("port", "65536");
+        await browser.execute(`
+          const p = document.activeElement;
+          const state = {keys:0, submissions:0, focus:0, blur:0};
+          document.body.dataset.direct = JSON.stringify(state);
+          const note = key => { state[key]++; document.body.dataset.direct = JSON.stringify(state); };
+          p.addEventListener("keydown", event => { if (event.key === "Enter") note("keys"); });
+          p.form.addEventListener("submit", () => note("submissions"));
+          p.addEventListener("focus", () => note("focus"));
+          p.addEventListener("blur", () => note("blur"));
+        `);
+        const typed = await nativeKey("65536", field("port"));
+        const present = await browser.execute(`return document.activeElement.value === '65536';`);
+        report.typed = typed && present ? "native" : "driver";
+        if (!present) await fill("port", "65536");
         if (variant !== "save") break;
       }
     }
@@ -351,6 +375,16 @@ export async function probeReaders(variant: string) {
     if (variant !== "save") {
       offset = position();
       via = await nativeKey("Return", field("port"));
+      report.firstEnter = String(await browser.execute(`return document.body.dataset.direct;`));
+      report.attempts = "1";
+      if (
+        (await matches(field("port"))) &&
+        !(await matches('input[name="port"][aria-invalid=true]'))
+      ) {
+        await delay(700);
+        via = await nativeKey("Return", field("port"));
+        report.attempts = "2";
+      }
     } else {
       const save = '[role="dialog"] button[type="submit"]';
       offset = position();
@@ -371,17 +405,26 @@ export async function probeReaders(variant: string) {
         await $(save).click();
       }
     }
+    const messageFocus = variant === "text" || variant === "button";
     await record(
       "Invalid port",
-      'input[name="port"][aria-invalid="true"]',
+      messageFocus
+        ? 'input[name="port"][aria-invalid="true"] + p'
+        : 'input[name="port"][aria-invalid="true"]',
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
     );
+    report.afterEnter = String(await browser.execute(`return document.body.dataset.direct;`));
     offset = position();
     // Give the live region time to speak before Escape interrupts it.
     await delay(4500);
-    via = await nativeKey("Escape", field("port"));
+    if (variant === "button")
+      await nativeKey("Return", 'input[name="port"][aria-invalid="true"] + p');
+    via = await nativeKey(
+      "Escape",
+      variant === "text" ? 'input[name="port"][aria-invalid="true"] + p' : field("port"),
+    );
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;
       await browser.execute(

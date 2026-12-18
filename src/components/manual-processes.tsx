@@ -178,21 +178,38 @@ export function ManualProcesses({
               );
               const direct = issue.field === "port" && field === document.activeElement;
               const variant = document.body.dataset.probe;
-              if (direct && (variant === "blur" || variant === "frame")) field?.blur();
               flushSync(() => setSubmitted(true));
-              if (direct && variant === "message") {
+              if (direct && ["text", "button", "bounce", "proxy"].includes(variant ?? "")) {
                 const message = document.getElementById(portErrorId);
                 if (message) {
                   message.tabIndex = -1;
-                  message.focus();
+                  if (variant === "button") {
+                    message.setAttribute("role", "button");
+                    message.setAttribute("aria-label", message.textContent ?? "");
+                    message.onkeydown = (ev) => {
+                      if (ev.key === "Enter" || ev.key === " ") {
+                        ev.preventDefault();
+                        field?.focus();
+                      }
+                    };
+                  }
+                  const target =
+                    variant === "proxy"
+                      ? event.currentTarget.querySelector<HTMLButtonElement>(
+                          'button[type="submit"]',
+                        )
+                      : message;
+                  target?.focus();
+                  if (variant === "bounce" || variant === "proxy")
+                    requestAnimationFrame(() =>
+                      requestAnimationFrame(() => {
+                        if (document.activeElement === target) field?.focus();
+                      }),
+                    );
+                  return;
                 }
               }
-              if (direct && variant === "selected") field?.select();
-              if (direct && variant === "frame")
-                requestAnimationFrame(() => {
-                  if (document.activeElement === document.body) field?.focus();
-                });
-              else field?.focus();
+              field?.focus();
               return;
             }
             edit.mutate(
@@ -248,7 +265,11 @@ export function ManualProcesses({
                 onChange={(event) => update({ port: event.target.value })}
               />
               {submitted && issue?.field === "port" && (
-                <p id={portErrorId} className="text-sm text-destructive">
+                <p
+                  id={portErrorId}
+                  role={document.body.dataset.probe === "alert" ? "alert" : undefined}
+                  className="text-sm text-destructive"
+                >
                   {t("Enter a whole number in the indicated range.")}
                 </p>
               )}
