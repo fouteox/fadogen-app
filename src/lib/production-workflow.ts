@@ -44,8 +44,18 @@ export function runDuration(seconds: number) {
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 
+export function canRestore(active: string | undefined, run: WorkflowRun) {
+  const valid = /^sha256:[a-f0-9]{64}$/;
+  return (
+    run.status === "succeeded" &&
+    valid.test(active ?? "") &&
+    valid.test(run.digest ?? "") &&
+    active !== run.digest
+  );
+}
+
 export function workflowControls(workflow: ProductionWorkflow) {
-  const latest = workflow.runs[0];
+  const latest = workflow.runs.find((run) => run.status === "running") ?? workflow.runs[0];
   const running = latest?.status === "running";
   const failed = latest?.status === "failed";
   return {
@@ -54,6 +64,7 @@ export function workflowControls(workflow: ProductionWorkflow) {
     running,
     cancel: running && workflow.canCancel,
     retry: failed && workflow.canRetry,
-    history: running || failed ? workflow.runs.slice(1) : workflow.runs,
+    history:
+      running || failed ? workflow.runs.filter((run) => run.id !== latest.id) : workflow.runs,
   };
 }

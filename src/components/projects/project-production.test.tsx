@@ -47,6 +47,7 @@ async function renderSection(
   language = "en",
   options: {
     observed?: SiteDeployment[];
+    save?: () => string | null;
     reject?: (command: string) => boolean;
     target?: typeof server;
     sites?: DeploymentSite[];
@@ -84,6 +85,7 @@ async function renderSection(
         actions.push([cmd, args]);
         if (cmd === "configure_site_deployment_key" && options.install) return options.install;
         if (options.reject?.(cmd)) throw new Error("offline");
+        if (cmd === "export_site_workflow") return options.save?.() ?? null;
         return cmd === "generate_site_workflow" ? "name: demo" : null;
     }
   });
@@ -276,6 +278,41 @@ test("members can read links without server actions", async () => {
   await renderSection(() => null, "en", { member: true, sites: [linked] });
   screen.getByText(linked.configuration.repository);
   expect(screen.queryAllByRole("button")).toHaveLength(0);
+});
+
+test("only a saved file announces its path, even after retrying or switching sites", async () => {
+  const path = "/work/.github/workflows/app.yml";
+  let result: string | null = path;
+  let fail = false;
+  await renderSection(() => null, "en", {
+    sites: [linked, { ...linked, id: "second" }],
+    save: () => result,
+    reject: (cmd) => fail && cmd === "export_site_workflow",
+  });
+  click("Generate workflow");
+  const hint = await screen.findByText(/save the file in .github\/workflows/);
+  expect(hint.textContent).toContain(linked.configuration.domain);
+  expect(hint.textContent).toContain(server.ip);
+  const download = async () => {
+    await waitFor(() => expect(button("Download workflow").hasAttribute("disabled")).toBe(false));
+    click("Download workflow");
+  };
+  await download();
+  const saved = "Workflow saved to " + path + ".";
+  await screen.findByText(saved);
+  result = null;
+  await download();
+  await waitFor(() => expect(screen.queryByText(saved) === null).toBe(true));
+  fail = true;
+  await download();
+  await screen.findByRole("alert");
+  expect(screen.queryByText(saved) === null).toBe(true);
+  fail = false;
+  result = path;
+  await download();
+  await screen.findByText(saved);
+  fireEvent.change(screen.getByLabelText("Select site"), { target: { value: "second" } });
+  expect(screen.queryByText(saved) === null).toBe(true);
 });
 
 test("workflow tools target a single site and clear its inputs when changing target", async () => {

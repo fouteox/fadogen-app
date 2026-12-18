@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Circle, CircleCheck, CircleAlert, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -12,7 +12,7 @@ import * as api from "@/lib/api";
 import { productionState } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
 import { teamKeys } from "@/lib/query-keys";
-import type { ProductionWorkflow } from "@/lib/production-workflow";
+import { workflowControls, type ProductionWorkflow } from "@/lib/production-workflow";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +37,8 @@ interface Props {
   workflow?: ProductionWorkflow;
 }
 
+const siteOperationKey = (teamId: string, siteId: string) => ["site-operation", teamId, siteId];
+
 export function ProductionSite({ site, teamId, server, actions, onLink, workflow }: Props) {
   const { t } = useTranslation();
   const { domain, repository, containerPort, bluePort, greenPort, healthPath, dns01, tunneled } =
@@ -54,13 +56,18 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
   const key = useDeploymentKey(teamId, site.serverId, site.id);
   const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
+  const mutationKey = siteOperationKey(teamId, site.id);
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const running = !!workflow && workflowControls(workflow).running;
+  const destination = server ? [server.name, server.ip].filter(Boolean).join(" · ") : site.serverId;
   const operation = useMutation({
+    mutationKey,
     mutationFn: async (action: "workflow" | "export") => {
       if (action === "workflow") {
         setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
-      } else {
-        await api.exportSiteWorkflow(site.serverId, site.id);
+        return null;
       }
+      return api.exportSiteWorkflow(site.serverId, site.id);
     },
   });
   const title = {
@@ -172,7 +179,7 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
               teamId={teamId}
               site={site}
               retry={removing}
-              disabled={operation.isPending || installing}
+              disabled={busy || installing || running}
             />
           </div>
         )}
@@ -181,7 +188,7 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
   );
   const workflowButton = (
     <Button
-      disabled={operation.isPending}
+      disabled={busy}
       className="min-w-36 rounded-full text-[13px] font-semibold"
       onClick={() => operation.mutate(yaml ? "export" : "workflow")}
     >
@@ -191,7 +198,14 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
   return (
     <>
       {workflow && !removing && server ? (
-        <WorkflowPanel domain={domain} actions={actions ?? null} workflow={workflow}>
+        <WorkflowPanel
+          server={destination}
+          mutationKey={mutationKey}
+          pending={busy || installing}
+          domain={domain}
+          actions={actions ?? null}
+          workflow={workflow}
+        >
           {status}
         </WorkflowPanel>
       ) : (
@@ -218,12 +232,23 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
                 </p>
               )}
               {yaml && (
-                <textarea
-                  readOnly
-                  aria-label={t("Generated workflow")}
-                  className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
-                  value={yaml}
-                />
+                <>
+                  <p className="wrap-anywhere">
+                    {t(
+                      "For {{domain}} on {{server}}, save the file in .github/workflows in your repository, then commit and push it.",
+                      { domain, server: destination },
+                    )}
+                  </p>
+                  <p className="select-text wrap-anywhere text-success" role="status">
+                    {operation.data && t("Workflow saved to {{path}}.", { path: operation.data })}
+                  </p>
+                  <textarea
+                    readOnly
+                    aria-label={t("Generated workflow")}
+                    className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
+                    value={yaml}
+                  />
+                </>
               )}
               {deployed && (
                 <details className="rounded-md border p-3">
@@ -239,14 +264,14 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
                       id="deploy-key"
                       value={key.publicKey}
                       spellCheck={false}
-                      disabled={operation.isPending || installing}
+                      disabled={busy || installing}
                       onChange={(event) => key.edit(event.target.value)}
                       placeholder="ssh-ed25519 …"
                     />
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={operation.isPending || installing || !key.publicKey.trim()}
+                      disabled={busy || installing || !key.publicKey.trim()}
                       onClick={key.install}
                     >
                       {t("Install restricted deployment key")}
@@ -294,6 +319,7 @@ function UnlinkSite({
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const remove = useMutation({
+    mutationKey: siteOperationKey(teamId, site.id),
     mutationFn: () => api.removeHttpSite(site.serverId, site.id),
     onSuccess: () => {
       setOpen(false);

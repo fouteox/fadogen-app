@@ -42,6 +42,7 @@ async function mount(workflow: ProductionWorkflow) {
         ...workflow,
         dispatch: async (action) => {
           calls.push(action);
+          await workflow.dispatch(action);
         },
       }}
     />,
@@ -96,7 +97,7 @@ test("restore excludes the active digest and discloses the next push before disp
   const { calls, commands } = await mount(workflowFixture("succeeded"));
   fireEvent.click(button("Restore this version"));
   const dialog = within(await screen.findByRole("dialog"));
-  dialog.getByText(/aaaaaaa.*app\.example\.com.*next push/);
+  dialog.getByText(/aaaaaaa.*app\.example\.com.*srv.*next push/);
   expect(calls).toHaveLength(0);
   fireEvent.click(dialog.getByRole("button", { name: "Restore this version" }));
   await waitFor(() =>
@@ -129,3 +130,35 @@ test.each([
     expect(commands).toHaveLength(0);
   },
 );
+
+test("an older ongoing run blocks changes and keeps the remaining history readable", async () => {
+  const workflow = workflowFixture();
+  const [active, completed, other] = workflow.runs;
+  await mount({ ...workflow, runs: [completed, active, other] });
+  expect(button("Unlink site").hasAttribute("disabled")).toBe(true);
+  expect(button("Restore this version").hasAttribute("disabled")).toBe(true);
+  expect(button("Deploy").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Deployment trigger").hasAttribute("disabled")).toBe(true);
+  screen.getByText("Current version");
+  screen.getByText("Deployment in progress");
+});
+
+test("unlink stays disabled during a pending dispatch even before a run is observed", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { calls } = await mount({
+    ...workflowFixture("succeeded"),
+    dispatch: () => pending.promise,
+  });
+  fireEvent.click(button("Deploy"));
+  fireEvent.click(button("Deploy"));
+  await waitFor(() => expect(button("Unlink site").hasAttribute("disabled")).toBe(true));
+  expect(calls.length).toBe(1);
+  pending.resolve();
+  await waitFor(() => expect(button("Unlink site").hasAttribute("disabled")).toBe(false));
+});
+
+test("an unknown active image never offers a restore", async () => {
+  await mount({ ...workflowFixture("succeeded"), activeDigest: undefined });
+  expect(screen.queryAllByRole("button", { name: "Restore this version" }).length).toBe(0);
+  screen.getByText("Duration");
+});
