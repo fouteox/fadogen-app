@@ -1,9 +1,9 @@
 import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import { mockPlatform } from "@/test/platform";
 import { projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
+import { mockPlatform } from "@/test/platform";
 import { withRouter } from "@/test/router";
 import { projectProcesses } from "@/lib/project-workspace";
 import type { ComponentProps } from "react";
