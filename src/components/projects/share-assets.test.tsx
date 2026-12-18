@@ -86,9 +86,10 @@ test("an active tunnel can be stopped after the local server stops", async () =>
     [project.id]: { status: "running", url: "https://preview.example" },
   });
   const calls: string[] = [];
+  const stopped = Promise.withResolvers<null>();
   mockIPC((cmd) => {
     calls.push(cmd);
-    return null;
+    return stopped.promise;
   });
   await renderWithProviders(
     <ProjectAddress
@@ -103,7 +104,7 @@ test("an active tunnel can be stopped after the local server stops", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
   await waitFor(() => expect(calls).toEqual(["stop_quick_tunnel"]));
   await screen.findByText("Stopping sharing…");
-  client.setQueryData(tunnelKeys.statuses(), {});
+  stopped.resolve(null);
   await waitFor(() => expect(document.activeElement === button("Copy address")).toBe(true));
 });
 
@@ -384,7 +385,12 @@ test("sharing keeps keyboard focus through start and stop", async () => {
   client.setQueryData(tunnelKeys.assets(project.id), false);
   client.setQueryData(tunnelKeys.statuses(), {});
   const proxy = Promise.withResolvers<string>();
-  mockIPC((cmd) => (cmd === "start_quick_tunnel" ? proxy.promise : null));
+  const stopped = Promise.withResolvers<null>();
+  mockIPC((cmd) => {
+    if (cmd === "start_quick_tunnel") return proxy.promise;
+    if (cmd === "stop_quick_tunnel") return stopped.promise;
+    return null;
+  });
   await renderWithProviders(<Address project={project} />, { client });
   fireEvent.click(button("Share"));
   const launch = within(await screen.findByRole("dialog")).getByRole("button", { name: "Share" });
@@ -400,7 +406,7 @@ test("sharing keeps keyboard focus through start and stop", async () => {
   fireEvent.click(stop);
   await screen.findByText("Stopping sharing…");
   expect(document.activeElement?.textContent?.trim()).toBe("Stopping sharing…");
-  client.setQueryData(tunnelKeys.statuses(), {});
+  stopped.resolve(null);
   await screen.findByRole("button", { name: "Share" });
   await waitFor(() => expect(document.activeElement === button("Share")).toBe(true));
 });

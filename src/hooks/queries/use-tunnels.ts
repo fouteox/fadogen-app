@@ -69,10 +69,20 @@ export function useStopTunnel() {
   return useMutation({
     mutationFn: (projectId: string) => api.stopQuickTunnel(projectId),
     onMutate: (projectId) => {
-      queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => ({
-        ...old,
-        [projectId]: { status: "stopping" },
-      }));
+      const statuses = queryClient.setQueryData<Record<string, TunnelState>>(
+        tunnelKeys.statuses(),
+        (old) => ({ ...old, [projectId]: { status: "stopping" } }),
+      );
+      return statuses?.[projectId];
+    },
+    onSuccess: (_data, projectId, pending) => {
+      // Stopping an already absent tunnel succeeds without an idle event.
+      // Settle only our own pending entry so a later event or stop wins.
+      queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) =>
+        pending && old?.[projectId] === pending
+          ? { ...old, [projectId]: { status: "idle" } }
+          : undefined,
+      );
     },
     onError: () => {
       queryClient.invalidateQueries({ queryKey: tunnelKeys.statuses() });
