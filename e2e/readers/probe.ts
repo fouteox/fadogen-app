@@ -138,6 +138,7 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
+  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -331,6 +332,7 @@ export async function probeReaders(variant: string) {
     for (const [prev, next, label] of [
       ["name", "command", "Command"],
       ["command", "port", "Port"],
+      ["port", "domain", "Serve on the project domain"],
     ] as const) {
       offset = position();
       via = await nativeKey("Tab", field(prev));
@@ -340,41 +342,35 @@ export async function probeReaders(variant: string) {
       }
       await record(label, field(next), new RegExp(label, "i"), via ? "tab" : "dom", offset);
       if (next === "command") await fill("command", "npm run dev");
-      if (next === "port") await fill("port", "65536");
+      if (next === "port") {
+        await fill("port", "65536");
+        if (variant !== "save") break;
+      }
     }
 
-    if (variant !== "direct") {
-      await browser.execute(`
-        const port = document.activeElement;
-        if (!port.matches("input[name=port]")) return false;
-        const holder = port.parentElement;
-        if ("${variant}" === "container") {
-          holder.setAttribute('aria-live', 'assertive');
-          return true;
-        }
-        const message = holder.querySelector("p") || document.createElement('p');
-        message.setAttribute('role','alert');
-        message.setAttribute('aria-atomic','true');
-        if ("${variant}" === "primed") holder.append(message);
-        const observer = new MutationObserver(() => {
-          const error = document.getElementById(port.getAttribute("aria-describedby"));
-          if(!error) return;
-          observer.disconnect();
-          if ("${variant}" === "added") error.setAttribute("role","alert");
-          else {
-            message.className=error.className;
-            message.id=error.id;
-            error.replaceWith(message);
-            message.textContent=error.textContent;
-          }
-        });
-        observer.observe(holder,{childList:true});
-        return true;
-      `);
-      await delay(700);
+    if (variant !== "save") {
+      offset = position();
+      via = await nativeKey("Return", field("port"));
+    } else {
+      const save = '[role="dialog"] button[type="submit"]';
+      offset = position();
+      via = await nativeKey("Tab", field("domain"));
+      if (!(await matches(save))) {
+        via = false;
+        await focus(save);
+      }
+      await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
+      offset = position();
+      via = await nativeKey("Return", save);
+      if (
+        !(await browser.execute(
+          `return !!document.querySelector('input[aria-invalid="true"][name="port"]')`,
+        ))
+      ) {
+        via = false;
+        await $(save).click();
+      }
     }
-    offset = position();
-    via = await nativeKey("Return", field("port"));
     await record(
       "Invalid port",
       'input[name="port"][aria-invalid="true"]',
@@ -440,14 +436,26 @@ export async function probeReaders(variant: string) {
         .split(/\r?\n/)
         .filter((l) => (linux ? /SPEECH OUTPUT:/i.test(l) : /^Speaking \[/.test(l)));
       report.utterances = String(lines.length);
-      const sequence = [
-        /manage processes/i,
-        /process name/i,
-        /command/i,
-        /65[ ,.]*535/i,
-        /invalid|whole number/i,
-        /manage processes/i,
-      ];
+      const sequence =
+        variant !== "save"
+          ? [
+              /manage processes/i,
+              /process name/i,
+              /command/i,
+              /65[ ,.]*535/i,
+              /whole number/i,
+              /manage processes/i,
+            ]
+          : [
+              /manage processes/i,
+              /process name/i,
+              /command/i,
+              /port/i,
+              /serve on the project domain/i,
+              /save/i,
+              /65[ ,.]*535|between 1|port between/i,
+              /manage processes/i,
+            ];
       let next = 0;
       for (const line of lines) if (sequence[next]?.test(line)) next++;
       report.inOrder = String(next);
@@ -473,7 +481,9 @@ export async function probeReaders(variant: string) {
                       : "field",
         )
         .join(",");
-      const save = lines.findIndex((line) => /65[ ,.]*535/i.test(line));
+      const save = lines.findIndex((line) =>
+        variant !== "save" ? /65[ ,.]*535/i.test(line) : /\bsave\b/i.test(line),
+      );
       const afterSave = lines.slice(save + 1);
       report.rangeAfterSave = String(
         afterSave.flatMap((line) => line.match(/65[ ,.]*535/g) ?? []).length,
@@ -481,13 +491,14 @@ export async function probeReaders(variant: string) {
       report.errorAfterSave = String(
         afterSave.flatMap((line) => line.match(/whole number/gi) ?? []).length,
       );
-      report.inlineConfirm = String(afterSave.filter((line) => /invalid/i.test(line)).length);
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");
-      report.errorCount = String(lines.filter((l) => sequence[4].test(l)).length);
+      report.errorCount = String(lines.filter((l) => /whole number/i.test(l)).length);
       report.rangeCount = String(lines.flatMap((l) => l.match(/65[ ,.]*535/g) ?? []).length);
-      report.errorMessage = lines.some((l) => sequence[4].test(l)) ? "present" : "not-confirmed";
+      report.errorMessage = lines.some((l) => /whole number/i.test(l))
+        ? "present"
+        : "not-confirmed";
     }
     report.variant = variant;
     console.log(

@@ -173,10 +173,26 @@ export function ManualProcesses({
             if (edit.isPending || form.unchanged) return;
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
+              const field = event.currentTarget.querySelector<HTMLInputElement>(
+                `[name="${issue.field}"]`,
+              );
+              const direct = issue.field === "port" && field === document.activeElement;
+              const variant = document.body.dataset.probe;
+              if (direct && (variant === "blur" || variant === "frame")) field?.blur();
               flushSync(() => setSubmitted(true));
-              event.currentTarget
-                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                ?.focus();
+              if (direct && variant === "message") {
+                const message = document.getElementById(portErrorId);
+                if (message) {
+                  message.tabIndex = -1;
+                  message.focus();
+                }
+              }
+              if (direct && variant === "selected") field?.select();
+              if (direct && variant === "frame")
+                requestAnimationFrame(() => {
+                  if (document.activeElement === document.body) field?.focus();
+                });
+              else field?.focus();
               return;
             }
             edit.mutate(
