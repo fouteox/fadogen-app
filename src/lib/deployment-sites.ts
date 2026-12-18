@@ -43,9 +43,7 @@ export function deploymentSitesForServer(
 export function projectSites(projectId: string, sites: readonly DeploymentSite[] = []) {
   return sites.filter(
     (site) =>
-      !site.removed &&
-      site.environment !== "preview" &&
-      site.configuration.projectId === projectId,
+      !site.removed && site.environment !== "preview" && site.configuration.projectId === projectId,
   );
 }
 
