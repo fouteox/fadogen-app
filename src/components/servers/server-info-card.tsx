@@ -68,9 +68,6 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
                 {provider} · {zone}
               </Badge>
             ))}
-            <span className="text-muted-foreground text-xs">
-              {t("Configuration will be available with site deployment.")}
-            </span>
           </div>
         </InfoRow>
 
