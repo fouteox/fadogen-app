@@ -220,152 +220,215 @@ export async function probeReaders() {
       }
     }
     if (linux) {
-      console.info("Before Tab", nativeButton());
-      await delay(2000);
+      await browser.execute(
+        target +
+          `
+        window.probe=[];
+        const track=e=>{
+          const el=e.target;
+          if(location.pathname!=='/projects/manual-app')return;
+          if(el===button)window.probe.push('manager');
+          if(el.closest('[role=dialog]')){
+            if(['name','command','port','domain'].includes(el.name))window.probe.push(el.name+(el.ariaInvalid==='true'?' invalid':''));
+            if(el.matches('button[type=submit]'))window.probe.push('save');
+          }
+        };
+        document.addEventListener('focusin',track,true);
+        window.finishProbe=()=>{document.removeEventListener('focusin',track,true);return window.probe.join(' > ')};
+        return true;
+      `,
+      );
     }
     let offset = 0;
     report.focus = await moveFocus(() => {
       if (existsSync(file)) offset = readFileSync(file).length;
     });
     await delay(1200);
-    report.nativeButton = nativeButton();
-    const steps: { name: string; method: string; focused: boolean; announcement: string }[] = [];
-    const position = () => (existsSync(file) ? readFileSync(file).length : 0);
-    async function record(
-      name: string,
-      selector: string,
-      pattern: RegExp,
-      method: string,
-      start: number,
-    ) {
-      await delay(1300);
-      const focused = await browser.execute<boolean, []>(
-        `return document.activeElement.matches(${JSON.stringify(selector)})`,
-      );
-      let announcement = "not-tested";
-      if (mac && restore && focused && voice("check") !== "off") {
-        const response = spawnSync(
-          "swift",
-          [path.join(import.meta.dirname, "voice.swift"), "copy", name],
-          { timeout: 30000, encoding: "utf8" },
+    if (linux && report.focus === "native-tab") {
+      report.nativeButton = "see prior AT-SPI probe";
+      const keys = async (...args: string[]) => {
+        const run = (...command: string[]) =>
+          spawnSync("xdotool", command, { timeout: 5000, encoding: "utf8" });
+        const title = run("getactivewindow", "getwindowname").stdout?.trim();
+        if (title !== "Fadogen") throw new Error("Left Fadogen");
+        if (run(...args).status !== 0) throw new Error("Key failed");
+        await delay(1100);
+      };
+      const count = () =>
+        spawnSync("pgrep", ["-c", "-x", "WebKitWebProces"], { encoding: "utf8" }).stdout.trim();
+      report.webProcesses = count();
+      await keys("key", "Return");
+      await delay(1500);
+      await keys("type", "web");
+      await keys("key", "Tab");
+      await keys("type", "demo");
+      await keys("key", "Tab");
+      await keys("type", "65536");
+      await keys("key", "Tab");
+      await keys("key", "space");
+      await keys("key", "Tab");
+      await keys("key", "Return");
+      await delay(1500);
+      await keys("key", "Escape");
+      await delay(1800);
+      report.webProcesses += "/" + count();
+      if (child?.pid && child.exitCode === null) child.kill("SIGTERM");
+      await delay(2500);
+      report.focusPath = String(await browser.execute("return window.finishProbe()"));
+      if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
+        await browser.execute(
+          "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))",
         );
-        announcement = response.stdout?.trim() || "unavailable";
+        await delay(800);
       }
-      if (report.status === "logging" && existsSync(file)) {
-        const speech = readFileSync(file)
-          .subarray(start)
-          .toString("utf8")
-          .split(/\r?\n/)
-          .filter((l) => (linux ? /SPEECH OUTPUT:/i.test(l) : /^Speaking \[/.test(l)));
-        announcement = speech.some((l) => pattern.test(l))
-          ? "name-present"
-          : speech.length
-            ? "other-speech"
-            : "no-speech";
-        if (name === "Invalid port")
-          report.errorMessage = speech.some((l) => /65535|between 1|port between/i.test(l))
-            ? "present"
-            : "not-confirmed";
+    } else {
+      report.nativeButton = nativeButton();
+      const steps: { name: string; method: string; focused: boolean; announcement: string }[] = [];
+      const position = () => (existsSync(file) ? readFileSync(file).length : 0);
+      async function record(
+        name: string,
+        selector: string,
+        pattern: RegExp,
+        method: string,
+        start: number,
+      ) {
+        await delay(1300);
+        const focused = await browser.execute<boolean, []>(
+          `return document.activeElement.matches(${JSON.stringify(selector)})`,
+        );
+        let announcement = "not-tested";
+        if (mac && restore && focused && voice("check") !== "off") {
+          const response = spawnSync(
+            "swift",
+            [path.join(import.meta.dirname, "voice.swift"), "copy", name],
+            { timeout: 30000, encoding: "utf8" },
+          );
+          announcement = response.stdout?.trim() || "unavailable";
+        }
+        if (report.status === "logging" && existsSync(file)) {
+          const speech = readFileSync(file)
+            .subarray(start)
+            .toString("utf8")
+            .split(/\r?\n/)
+            .filter((l) => (linux ? /SPEECH OUTPUT:/i.test(l) : /^Speaking \[/.test(l)));
+          announcement = speech.some((l) => pattern.test(l))
+            ? "name-present"
+            : speech.length
+              ? "other-speech"
+              : "no-speech";
+          if (name === "Invalid port")
+            report.errorMessage = speech.some((l) => /65535|between 1|port between/i.test(l))
+              ? "present"
+              : "not-confirmed";
+        }
+        steps.push({ name, method, focused: Boolean(focused), announcement });
+        report.path = JSON.stringify(steps);
       }
-      steps.push({ name, method, focused: Boolean(focused), announcement });
-      report.path = JSON.stringify(steps);
-    }
-    const trigger = 'button[aria-label="Manage processes"]';
-    const field = (n: string) => `[role="dialog"] input[name="${n}"]`;
-    const nativeKey = async (k: "Tab" | "Return" | "Escape" | "space", source: string) => {
+      const trigger = 'button[aria-label="Manage processes"]';
+      const field = (n: string) => `[role="dialog"] input[name="${n}"]`;
+      const nativeKey = async (k: "Tab" | "Return" | "Escape" | "space", source: string) => {
+        if (
+          !(await browser.execute(
+            `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches(${JSON.stringify(source)})`,
+          ))
+        )
+          return false;
+        const key = { Tab: "{TAB}", Return: "{ENTER}", Escape: "{ESC}", space: " " }[k];
+        const [cmd, ...args] = linux
+          ? ["xdotool", "key", k]
+          : windows
+            ? [
+                "powershell.exe",
+                ...powershell,
+                "-Command",
+                `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${key}')`,
+              ]
+            : ["swift", path.join(import.meta.dirname, "voice.swift"), "key", k];
+        const r = spawnSync(cmd, args, { timeout: 15000, encoding: "utf8" });
+        await delay(500);
+        return r.status === 0 && (!mac || r.stdout?.trim() === "sent");
+      };
+      const focus = async (sel: string) => {
+        await browser.execute(`document.querySelector(${JSON.stringify(sel)})?.focus()`);
+      };
+      const matches = async (sel: string) =>
+        browser.execute<boolean, []>(
+          `return document.activeElement.matches(${JSON.stringify(sel)})`,
+        );
+      await record("Manage processes", trigger, /Manage processes/i, report.focus, offset);
+      offset = position();
+      let via = !linux && (await nativeKey("Return", trigger));
+      if (!(await browser.execute(`return !!document.querySelector('${field("name")}')`))) {
+        via = false;
+        await $(trigger).click();
+      }
+      await $(field("name")).waitForDisplayed({ timeout: 5000 });
+      await record(
+        "Process name",
+        field("name"),
+        /process name/i,
+        via ? "enter" : "driver",
+        offset,
+      );
+      await $(field("name")).setValue("web");
+      for (const [prev, next, label] of [
+        ["name", "command", "Command"],
+        ["command", "port", "Port"],
+        ["port", "domain", "Serve on the project domain"],
+      ] as const) {
+        offset = position();
+        via = await nativeKey("Tab", field(prev));
+        if (!(await matches(field(next)))) {
+          via = false;
+          await focus(field(next));
+        }
+        await record(label, field(next), new RegExp(label, "i"), via ? "tab" : "dom", offset);
+        if (next === "command") await $(field(next)).setValue("npm run dev");
+      }
+      await nativeKey("space", field("domain"));
+      if (!(await $(field("domain")).isSelected())) await $(field("domain")).click();
+      const save = '[role="dialog"] button[type="submit"]';
+      offset = position();
+      via = await nativeKey("Tab", field("domain"));
+      if (!(await matches(save))) {
+        via = false;
+        await focus(save);
+      }
+      await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
+      offset = position();
+      via = await nativeKey("Return", save);
       if (
         !(await browser.execute(
-          `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches(${JSON.stringify(source)})`,
+          `return !!document.querySelector('input[aria-invalid="true"][name="port"]')`,
         ))
-      )
-        return false;
-      const key = { Tab: "{TAB}", Return: "{ENTER}", Escape: "{ESC}", space: " " }[k];
-      const [cmd, ...args] = linux
-        ? ["xdotool", "key", k]
-        : windows
-          ? [
-              "powershell.exe",
-              ...powershell,
-              "-Command",
-              `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${key}')`,
-            ]
-          : ["swift", path.join(import.meta.dirname, "voice.swift"), "key", k];
-      const r = spawnSync(cmd, args, { timeout: 15000, encoding: "utf8" });
-      await delay(500);
-      return r.status === 0 && (!mac || r.stdout?.trim() === "sent");
-    };
-    const focus = async (sel: string) => {
-      await browser.execute(`document.querySelector(${JSON.stringify(sel)})?.focus()`);
-    };
-    const matches = async (sel: string) =>
-      browser.execute<boolean, []>(`return document.activeElement.matches(${JSON.stringify(sel)})`);
-    await record("Manage processes", trigger, /Manage processes/i, report.focus, offset);
-    offset = position();
-    let via = !linux && (await nativeKey("Return", trigger));
-    if (!(await browser.execute(`return !!document.querySelector('${field("name")}')`))) {
-      via = false;
-      await $(trigger).click();
-    }
-    await $(field("name")).waitForDisplayed({ timeout: 5000 });
-    await record("Process name", field("name"), /process name/i, via ? "enter" : "driver", offset);
-    await $(field("name")).setValue("web");
-    for (const [prev, next, label] of [
-      ["name", "command", "Command"],
-      ["command", "port", "Port"],
-      ["port", "domain", "Serve on the project domain"],
-    ] as const) {
-      offset = position();
-      via = await nativeKey("Tab", field(prev));
-      if (!(await matches(field(next)))) {
+      ) {
         via = false;
-        await focus(field(next));
+        await $(save).click();
       }
-      await record(label, field(next), new RegExp(label, "i"), via ? "tab" : "dom", offset);
-      if (next === "command") await $(field(next)).setValue("npm run dev");
-    }
-    await nativeKey("space", field("domain"));
-    if (!(await $(field("domain")).isSelected())) await $(field("domain")).click();
-    const save = '[role="dialog"] button[type="submit"]';
-    offset = position();
-    via = await nativeKey("Tab", field("domain"));
-    if (!(await matches(save))) {
-      via = false;
-      await focus(save);
-    }
-    await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
-    offset = position();
-    via = await nativeKey("Return", save);
-    if (
-      !(await browser.execute(
-        `return !!document.querySelector('input[aria-invalid="true"][name="port"]')`,
-      ))
-    ) {
-      via = false;
-      await $(save).click();
-    }
-    await record(
-      "Invalid port",
-      'input[name="port"][aria-invalid="true"]',
-      /port|invalid|65535/i,
-      via ? "enter" : "driver",
-      offset,
-    );
-    offset = position();
-    via = await nativeKey("Escape", field("port"));
-    if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
-      via = false;
-      await browser.execute(
-        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))",
+      await record(
+        "Invalid port",
+        'input[name="port"][aria-invalid="true"]',
+        /port|invalid|65535/i,
+        via ? "enter" : "driver",
+        offset,
       );
+      offset = position();
+      via = await nativeKey("Escape", field("port"));
+      if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
+        via = false;
+        await browser.execute(
+          "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))",
+        );
+      }
+      await record(
+        "Return to manager",
+        trigger,
+        /manage processes/i,
+        via ? "escape" : "dom-escape",
+        offset,
+      );
+      report.speechSequence = steps[0].announcement;
     }
-    await record(
-      "Return to manager",
-      trigger,
-      /manage processes/i,
-      via ? "escape" : "dom-escape",
-      offset,
-    );
-    report.speechSequence = steps[0].announcement;
   } catch (e) {
     report.status = "probe-error";
     console.info(
