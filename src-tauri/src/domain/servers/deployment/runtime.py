@@ -508,6 +508,11 @@ class Previews:
             return json.loads(site_file.read_text())
         if (self.root / 'sites' / ('.removing-' + instance_id)).exists():
             raise RuntimeError('Preview removal is pending; finish removal before deploying it again')
+        # A removal interrupted after its cleanup leaves only its tombstone:
+        # the preview is gone, so its identity is free again.
+        removed = self.root / 'sites' / ('.removed-' + instance_id)
+        if removed.exists():
+            durable_unlink(removed)
         first, last = template['previewPorts']
         taken = set()
         for _, ports, preview in claims(self.root):

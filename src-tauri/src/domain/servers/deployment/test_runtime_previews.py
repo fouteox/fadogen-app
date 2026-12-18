@@ -175,5 +175,13 @@ class PreviewTests(unittest.TestCase):
         self.invoke(['--preview', SITE, 'remove'])
         self.assertEqual(self.invoke(['list']), [])
 
+    def test_a_removal_interrupted_after_its_cleanup_frees_the_preview(self):
+        self.workflow('7 ' + IMAGE)
+        site = json.loads((self.root / 'sites' / (SITE + '-pr-7.json')).read_text())
+        runtime.Deployment(self.home, site).remove()
+        self.assertTrue((self.root / 'sites' / ('.removed-' + SITE + '-pr-7')).exists())
+        self.workflow('7 ' + IMAGE)
+        self.assertEqual([entry['id'] for entry in self.invoke(['list'])], [SITE + '-pr-7'])
+
 if __name__ == '__main__':
     unittest.main()
