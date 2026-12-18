@@ -198,7 +198,7 @@ export function ManualProcesses({
                 name="name"
                 autoFocus
                 {...validation("name")}
-                required
+                aria-required="true"
                 value={editor.draft.name}
                 onChange={(event) => update({ name: event.target.value })}
               />
@@ -211,7 +211,7 @@ export function ManualProcesses({
                 id={`${fieldId}-command`}
                 name="command"
                 {...validation("command")}
-                required
+                aria-required="true"
                 value={editor.draft.command}
                 onChange={(event) => update({ command: event.target.value })}
                 placeholder="npm run dev"
@@ -228,7 +228,7 @@ export function ManualProcesses({
                 inputMode="numeric"
                 {...validation("port")}
                 value={editor.draft.port}
-                required={editor.draft.serves_domain}
+                aria-required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
               {submitted && issue?.field === "port" && (
