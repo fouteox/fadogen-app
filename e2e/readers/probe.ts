@@ -158,6 +158,7 @@ export async function probeReaders() {
       timeout: 45000,
       encoding: "utf8",
     }).stdout?.trim() || "unavailable";
+  const dialogFirst = linux && env.ORCA_DIALOG === "1";
   let restore = false;
   let child: ReturnType<typeof spawn> | undefined;
   try {
@@ -175,6 +176,11 @@ export async function probeReaders() {
     if (reader !== "none") {
       report.status = linux ? "ready" : await portableNvda(dir).catch(() => "setup-failed");
       if (report.status === "ready" && (await browser.execute(target + "return true;"))) {
+        if (dialogFirst) {
+          await $('button[aria-label="Manage processes"]').click();
+          await $('input[name="name"]').waitForDisplayed();
+          await delay(800);
+        }
         child = linux
           ? spawn("orca", ["--replace", "--debug-file", file], {
               ...quiet,
@@ -221,8 +227,8 @@ export async function probeReaders() {
     }
     if (linux) {
       await browser.execute(
-        target +
-          `
+        `const button=document.querySelector('button[aria-label="Manage processes"]');
+        if(location.pathname!=='/projects/manual-app')return false;
         window.probe=[];
         const track=e=>{
           const el=e.target;
@@ -232,6 +238,7 @@ export async function probeReaders() {
             if(['name','command','port','domain'].includes(el.name))window.probe.push(el.name+(el.ariaInvalid==='true'?' invalid':''));
             if(el.matches('button[type=submit]'))window.probe.push('save');
           }
+          if(window.probe.length)window.__TAURI_INTERNALS__.invoke("plugin:log|log",{level:3,message:"Probe focus "+window.probe.at(-1),keyValues:{}}).catch(()=>{});
         };
         document.addEventListener('focusin',track,true);
         window.finishProbe=()=>{document.removeEventListener('focusin',track,true);return window.probe.join(' > ')};
@@ -240,11 +247,13 @@ export async function probeReaders() {
       );
     }
     let offset = 0;
-    report.focus = await moveFocus(() => {
-      if (existsSync(file)) offset = readFileSync(file).length;
-    });
+    report.focus = dialogFirst
+      ? "dialog-open"
+      : await moveFocus(() => {
+          if (existsSync(file)) offset = readFileSync(file).length;
+        });
     await delay(1200);
-    if (linux && report.focus === "native-tab") {
+    if (linux && (dialogFirst || report.focus === "native-tab")) {
       report.nativeButton = "see prior AT-SPI probe";
       const keys = async (...args: string[]) => {
         const run = (...command: string[]) =>
@@ -256,8 +265,18 @@ export async function probeReaders() {
       };
       const count = () =>
         spawnSync("pgrep", ["-c", "-x", "WebKitWebProces"], { encoding: "utf8" }).stdout.trim();
+      const stats = () =>
+        spawnSync("ps", ["-C", "WebKitWebProces", "-o", "stat=,pcpu=,wchan="], { encoding: "utf8" })
+          .stdout.trim()
+          .slice(0, 100);
+      report.stateBefore = stats();
       report.webProcesses = count();
-      await keys("key", "Return");
+      if (!dialogFirst) {
+        await keys("key", "Return");
+      } else {
+        await keys("key", "Tab");
+        await keys("key", "shift+Tab");
+      }
       await delay(1500);
       await keys("type", "web");
       await keys("key", "Tab");
@@ -272,8 +291,10 @@ export async function probeReaders() {
       await keys("key", "Escape");
       await delay(1800);
       report.webProcesses += "/" + count();
+      report.stateAfter = stats();
       if (child?.pid && child.exitCode === null) child.kill("SIGTERM");
       await delay(2500);
+      report.stateEnd = stats();
       report.focusPath = String(await browser.execute("return window.finishProbe()"));
       if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
         await browser.execute(
