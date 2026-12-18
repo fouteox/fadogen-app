@@ -5,6 +5,7 @@ import { pkiKeys } from "@/lib/query-keys";
 export const pkiQueries = {
   status: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: pkiKeys.status(),
       queryFn: () => api.getPkiStatus(),
     }),
