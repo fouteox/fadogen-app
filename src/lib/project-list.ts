@@ -1,5 +1,8 @@
+import { membersOwedTheirData } from "./copy-due";
 import { isServedByPhp } from "./project-server";
 import type {
+  NativeOctaneState,
+  ProjectPodState,
   ProjectActivity,
   DeploymentSite,
   PhpVersion,
@@ -65,4 +68,30 @@ export function serverActivity(project: Project, activity?: ProjectActivity): St
   return project.manual_port !== null
     ? activity?.ports[project.manual_port]
     : (activity?.compiled ?? undefined);
+}
+
+export function octaneRowState(data?: NativeOctaneState): RowState {
+  if (!data || data.state === "off") return "unknown";
+  return data.state === "exited" ? "failed" : data.state;
+}
+
+export function canStartPod(recorded?: ProjectPodState | null) {
+  return (
+    !!recorded &&
+    !recorded.switchedOn &&
+    !membersOwedTheirData("container", recorded.copyDue).length
+  );
+}
+
+export function rowActions(state: RowState, pending: boolean, canStart: boolean, canStop: boolean) {
+  const active = state === "running" || state === "starting";
+  const ready = state === "running" || state === "served";
+  const primary =
+    ready || state === "starting" ? "open" : canStart && state !== "unknown" ? "start" : "details";
+  return {
+    displayState: pending && state === "stopped" ? "preparing" : state,
+    primary,
+    stop: active && canStop,
+    openDisabled: !ready || pending,
+  } as const;
 }
