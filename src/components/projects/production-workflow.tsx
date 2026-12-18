@@ -124,7 +124,7 @@ function SetupNotice({
       : {
           repository: t("Connect this project to a GitHub repository before deploying."),
           permission: t(
-            "Check the fine-grained GitHub token in Settings. It needs access to this repository and permission for the requested action.",
+            "In Settings, check that your fine-grained GitHub token can access this repository and perform the requested action.",
           ),
           workflow: t(
             "The deployment workflow is missing. Create the file locally, then commit and push it to the default branch.",
