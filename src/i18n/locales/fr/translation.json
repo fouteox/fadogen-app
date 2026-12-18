@@ -738,6 +738,7 @@
   "Sharing requires native mode.": "Le partage nécessite le mode natif.",
   "Shell error: {{detail}}": "Erreur shell : {{detail}}",
   "Show": "Afficher",
+  "Show latest logs": "Afficher les dernières lignes",
   "Show logs": "Afficher les logs",
   "Show password": "Afficher le mot de passe",
   "Signature invalid: {{detail}}": "Signature invalide : {{detail}}",

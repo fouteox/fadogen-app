@@ -714,6 +714,7 @@ export default interface Resources {
     "Sharing requires native mode.": "Sharing requires native mode.",
     "Shell error: {{detail}}": "Shell error: {{detail}}",
     "Show": "Show",
+    "Show latest logs": "Show latest logs",
     "Show logs": "Show logs",
     "Show password": "Show password",
     "Signature invalid: {{detail}}": "Signature invalid: {{detail}}",
