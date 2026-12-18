@@ -280,6 +280,17 @@ test("members can read links without server actions", async () => {
   expect(screen.queryAllByRole("button")).toHaveLength(0);
 });
 
+test("rapid workflow clicks open only one save dialog", async () => {
+  const { actions } = await renderSection(() => null, "en", { sites: [linked] });
+  click("Generate workflow");
+  const download = await screen.findByRole("button", { name: "Download workflow" });
+  await waitFor(() => expect(download.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(download);
+  fireEvent.click(download);
+  await waitFor(() => expect(actions.length).toBe(2));
+  expect(actions.map(([cmd]) => cmd)).toEqual(["generate_site_workflow", "export_site_workflow"]);
+});
+
 test("only a saved file announces its path, even after retrying or switching sites", async () => {
   const path = "/work/.github/workflows/app.yml";
   let result: string | null = path;

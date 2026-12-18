@@ -28,6 +28,8 @@ import {
 import { FormError } from "@/components/ui/form-error";
 import { WorkflowPanel } from "./production-workflow";
 
+const siteOperationKey = (teamId: string, siteId: string) => ["site-operation", teamId, siteId];
+
 interface Props {
   site: DeploymentSite;
   teamId: string;
@@ -36,8 +38,6 @@ interface Props {
   onLink?: () => void;
   workflow?: ProductionWorkflow;
 }
-
-const siteOperationKey = (teamId: string, siteId: string) => ["site-operation", teamId, siteId];
 
 export function ProductionSite({ site, teamId, server, actions, onLink, workflow }: Props) {
   const { t } = useTranslation();
@@ -56,6 +56,7 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
   const key = useDeploymentKey(teamId, site.serverId, site.id);
   const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
+  const client = useQueryClient();
   const mutationKey = siteOperationKey(teamId, site.id);
   const busy = useIsMutating({ mutationKey }) > 0;
   const running = !!workflow && workflowControls(workflow).running;
@@ -190,7 +191,9 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
     <Button
       disabled={busy}
       className="min-w-36 rounded-full text-[13px] font-semibold"
-      onClick={() => operation.mutate(yaml ? "export" : "workflow")}
+      onClick={() => {
+        if (!client.isMutating({ mutationKey })) operation.mutate(yaml ? "export" : "workflow");
+      }}
     >
       {operation.isPending ? t("Working…") : yaml ? t("Download workflow") : t("Generate workflow")}
     </Button>
