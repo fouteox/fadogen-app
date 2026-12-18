@@ -71,6 +71,7 @@ export function ManualProcesses({
     if (edit.error && document.activeElement === document.body) editFailure.current?.focus();
   }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
+  const [portAttempt, setPortAttempt] = useState(0);
   const close = () => {
     setSubmitted(false);
     setEditor(undefined);
@@ -173,43 +174,15 @@ export function ManualProcesses({
             if (edit.isPending || form.unchanged) return;
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
-              const field = event.currentTarget.querySelector<HTMLInputElement>(
-                `[name="${issue.field}"]`,
-              );
-              const direct = issue.field === "port" && field === document.activeElement;
-              const variant = document.body.dataset.probe;
-              flushSync(() => setSubmitted(true));
-              if (direct && ["text", "button", "bounce", "proxy"].includes(variant ?? "")) {
-                const message = document.getElementById(portErrorId);
-                if (message) {
-                  message.tabIndex = -1;
-                  if (variant === "button") {
-                    message.setAttribute("role", "button");
-                    message.setAttribute("aria-label", message.textContent ?? "");
-                    message.onkeydown = (ev) => {
-                      if (ev.key === "Enter" || ev.key === " ") {
-                        ev.preventDefault();
-                        field?.focus();
-                      }
-                    };
-                  }
-                  const target =
-                    variant === "proxy"
-                      ? event.currentTarget.querySelector<HTMLButtonElement>(
-                          'button[type="submit"]',
-                        )
-                      : message;
-                  target?.focus();
-                  if (variant === "bounce" || variant === "proxy")
-                    requestAnimationFrame(() =>
-                      requestAnimationFrame(() => {
-                        if (document.activeElement === target) field?.focus();
-                      }),
-                    );
-                  return;
-                }
-              }
-              field?.focus();
+              const direct =
+                issue.field === "port" && document.activeElement?.matches('input[name="port"]');
+              flushSync(() => {
+                if (direct) setPortAttempt((x) => x + 1);
+                setSubmitted(true);
+              });
+              event.currentTarget
+                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
+                ?.focus();
               return;
             }
             edit.mutate(
@@ -256,6 +229,7 @@ export function ManualProcesses({
                 <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
+                key={portAttempt}
                 id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
@@ -265,11 +239,7 @@ export function ManualProcesses({
                 onChange={(event) => update({ port: event.target.value })}
               />
               {submitted && issue?.field === "port" && (
-                <p
-                  id={portErrorId}
-                  role={document.body.dataset.probe === "alert" ? "alert" : undefined}
-                  className="text-sm text-destructive"
-                >
+                <p id={portErrorId} className="text-sm text-destructive">
                   {t("Enter a whole number in the indicated range.")}
                 </p>
               )}

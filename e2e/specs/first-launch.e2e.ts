@@ -464,10 +464,8 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        for (const variant of process.platform === "win32"
-          ? ["direct", "text", "button", "alert"]
-          : ["direct", "text", "button", "alert", "bounce", "proxy"])
-          await probeReaders(variant);
+        await probeReaders("direct");
+        await probeReaders("save");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();

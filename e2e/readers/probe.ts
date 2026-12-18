@@ -138,7 +138,6 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
-  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -405,12 +404,9 @@ export async function probeReaders(variant: string) {
         await $(save).click();
       }
     }
-    const messageFocus = variant === "text" || variant === "button";
     await record(
       "Invalid port",
-      messageFocus
-        ? 'input[name="port"][aria-invalid="true"] + p'
-        : 'input[name="port"][aria-invalid="true"]',
+      'input[name="port"][aria-invalid="true"]',
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
@@ -419,12 +415,7 @@ export async function probeReaders(variant: string) {
     offset = position();
     // Give the live region time to speak before Escape interrupts it.
     await delay(4500);
-    if (variant === "button")
-      await nativeKey("Return", 'input[name="port"][aria-invalid="true"] + p');
-    via = await nativeKey(
-      "Escape",
-      variant === "text" ? 'input[name="port"][aria-invalid="true"] + p' : field("port"),
-    );
+    via = await nativeKey("Escape", field("port"));
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;
       await browser.execute(
