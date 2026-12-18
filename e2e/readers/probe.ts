@@ -435,13 +435,19 @@ Send-FadogenKey 13 28 2
         await $(save).click();
       }
     }
+    const action = 'input[name="port"][aria-invalid="true"] + button';
     await record(
       "Invalid port",
-      'input[name="port"][aria-invalid="true"]',
+      variant.endsWith("button") ? action : 'input[name="port"][aria-invalid="true"]',
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
     );
+    if (variant.endsWith("button")) {
+      report.returnToInput = String(
+        (await nativeKey("Return", action)) && (await matches(field("port"))),
+      );
+    }
     report.caret = String(
       await browser.execute(
         `return document.activeElement.value === '65536' && document.activeElement.selectionStart === 5 && document.activeElement.selectionEnd === 5;`,
@@ -451,6 +457,20 @@ Send-FadogenKey 13 28 2
     offset = position();
     // Give the live region time to speak before Escape interrupts it.
     await delay(4500);
+    if (
+      linux &&
+      (await browser.execute(
+        `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches('input[name="port"]') && document.activeElement.value === '65536';`,
+      ))
+    ) {
+      spawnSync("xdotool", ["key", "ctrl+z"], { ...quiet, timeout: 5000 });
+      await delay(700);
+      report.undo = String(
+        await browser.execute(
+          `return document.activeElement.matches('input[name=port]') && document.activeElement.value !== '65536' && document.querySelector('input[name=command]').value==='npm run dev'`,
+        ),
+      );
+    }
     via = await nativeKey("Escape", field("port"));
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;

@@ -464,8 +464,11 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        for (const variant of ["hide", "frame", "display", "inert", "role", "visibility", "save"])
+        for (const variant of process.platform === "linux"
+          ? ["button", "save-button", "hide", "save-hide", "key", "save-key"]
+          : ["button", "save-button", "plain"])
           await probeReaders(variant);
+        await browser.execute("document.body.dataset.probe=''");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();

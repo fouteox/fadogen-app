@@ -71,6 +71,9 @@ export function ManualProcesses({
     if (edit.error && document.activeElement === document.body) editFailure.current?.focus();
   }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
+  const [portAttempt, setPortAttempt] = useState(0);
+  const variant = document.body.dataset.probe ?? "";
+  const actionable = variant.endsWith("button");
   const close = () => {
     setSubmitted(false);
     setEditor(undefined);
@@ -175,47 +178,24 @@ export function ManualProcesses({
               // Screen readers need the description in the DOM before focus moves.
               const port =
                 issue.field === "port"
-                  ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]:focus')
+                  ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]')
                   : null;
-              const variant = document.body.dataset.probe;
-              if (port) {
-                if (variant === "hide") {
-                  port.hidden = true;
-                  port.getBoundingClientRect();
-                  port.hidden = false;
-                } else if (variant === "display") {
-                  port.style.display = "none";
-                  port.getBoundingClientRect();
-                  port.style.display = "";
-                } else if (variant === "frame") {
-                  port.hidden = true;
-                  port.getBoundingClientRect();
-                } else if (variant === "inert") {
-                  port.inert = true;
-                  port.getBoundingClientRect();
-                  port.inert = false;
-                } else if (variant === "role") {
-                  port.blur();
-                  port.setAttribute("role", "searchbox");
-                  port.getBoundingClientRect();
-                  port.removeAttribute("role");
-                } else if (variant === "visibility") {
-                  port.style.visibility = "hidden";
-                  port.getBoundingClientRect();
-                  port.style.visibility = "";
-                }
+              if (port && variant.endsWith("hide")) {
+                port.blur();
+                port.style.display = "none";
+                port.getBoundingClientRect();
+                port.style.display = "";
               }
-              flushSync(() => setSubmitted(true));
-              if (port && variant === "frame") {
-                requestAnimationFrame(() => {
-                  port.hidden = false;
-                  port.focus();
-                });
-                return;
-              }
-              event.currentTarget
-                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                ?.focus();
+              flushSync(() => {
+                if (port && variant.endsWith("key")) setPortAttempt((x) => x + 1);
+                setSubmitted(true);
+              });
+              if (port && actionable) {
+                document.getElementById(portErrorId)?.focus();
+              } else
+                event.currentTarget
+                  .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
+                  ?.focus();
               return;
             }
             edit.mutate(
@@ -262,6 +242,7 @@ export function ManualProcesses({
                 <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
+                key={portAttempt}
                 id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
@@ -270,11 +251,23 @@ export function ManualProcesses({
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
-              {submitted && issue?.field === "port" && (
-                <p id={portErrorId} className="text-sm text-destructive">
-                  {t("Enter a whole number in the indicated range.")}
-                </p>
-              )}
+              {submitted &&
+                issue?.field === "port" &&
+                (actionable ? (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    id={portErrorId}
+                    className="text-left text-sm text-destructive underline underline-offset-2"
+                    onClick={() => document.getElementById(`${fieldId}-port`)?.focus()}
+                  >
+                    {t("Enter a whole number in the indicated range.")}
+                  </button>
+                ) : (
+                  <p id={portErrorId} className="text-sm text-destructive">
+                    {t("Enter a whole number in the indicated range.")}
+                  </p>
+                ))}
             </div>
             <div className="flex items-center gap-2">
               <input
