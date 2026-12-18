@@ -82,7 +82,7 @@ async function leaveField(id: "acme-email" | "port") {
   if (background) console.info("Synthetic focusout for " + id + " in background WebView");
 }
 
-async function screenshot(name: string): Promise<void> {
+async function waitForAnimations(name: string): Promise<void> {
   // Avoid capturing a closing menu or a button halfway through a color transition.
   // Continuous activity indicators need not stop before a screenshot.
   await browser.waitUntil(
@@ -94,6 +94,10 @@ async function screenshot(name: string): Promise<void> {
   `),
     { timeout: 5000, interval: 100, timeoutMsg: "Unsettled animation before " + name },
   );
+}
+
+async function screenshot(name: string): Promise<void> {
+  await waitForAnimations(name);
   shots += 1;
   const file = `${String(shots).padStart(2, "0")}-${name}.png`;
   await browser.saveScreenshot(path.join(SCREENSHOTS, file));
@@ -477,9 +481,15 @@ describe("first launch", () => {
         style.id = 'e2e-toolchain';
         style.textContent = 'html {font-size: 200% !important}';
         document.head.append(style);
-        document.querySelector("main li button[aria-describedby]").scrollIntoView({block: "center"});
       `);
       try {
+        // The sidebar finishes resizing after the text scale changes. Wait for
+        // it to settle before aligning the row, especially on WebView2.
+        await waitForAnimations(slug);
+        await browser.execute(`
+          const row = document.querySelector('main li button[aria-describedby]').closest('li');
+          row.scrollIntoView({block: "center", behavior: "instant"});
+        `);
         await screenshot(slug + "-projects-text-200");
         const readable = await webviewCheck(`
           const action = document.querySelector('main li button[aria-describedby]');
@@ -489,6 +499,7 @@ describe("first launch", () => {
           const visible = el => {
             const box = el.getBoundingClientRect();
             return box.width >= 24 && box.height >= 24 && box.left >= -1 && box.right <= innerWidth+1 &&
+              box.top >= -1 && box.bottom <= innerHeight+1 &&
               el.contains(document.elementFromPoint(box.left + box.width/2, box.top + box.height/2));
           };
           return label.textContent === '${slug}-app' && label.scrollWidth <= label.clientWidth + 1
