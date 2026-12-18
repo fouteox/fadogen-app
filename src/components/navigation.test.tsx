@@ -551,12 +551,17 @@ for (const [title, service] of [
 test("the project link keeps its URL as the process starts, runs and stops", async () => {
   const { client } = await mount();
   await act(async () => {
-    client.setQueryData(projectKeys.list(), [project]);
-    client.setQueryData(projectKeys.activity(), { [project.id]: { state: "starting" } });
+    const local: Project = { ...project, server: "laravel-go" };
+    client.setQueryData(projectKeys.list(), [local]);
+    client.setQueryData(projectKeys.activity(), {
+      [project.id]: { compiled: { state: "starting" }, ports: {} },
+    });
   });
   const link = await screen.findByRole("link", { name: /app.dev.localhost.*Starting/ });
   await act(async () => {
-    client.setQueryData(projectKeys.activity(), { [project.id]: { state: "running" } });
+    client.setQueryData(projectKeys.activity(), {
+      [project.id]: { compiled: { state: "running" }, ports: {} },
+    });
   });
   await waitFor(() => expect(link.textContent).toContain("Running"));
   await act(async () => {
