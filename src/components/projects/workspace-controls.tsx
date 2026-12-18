@@ -1,4 +1,4 @@
-import { useLayoutEffect, type Ref } from "react";
+import { useLayoutEffect, type ComponentProps, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Circle,
@@ -14,10 +14,18 @@ import {
   CircleHelp,
 } from "lucide-react";
 import { toast } from "sonner";
+import { DialogTrigger } from "@/components/ui/dialog";
+import { isLinux } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import type { ProcessState } from "@/lib/project-workspace";
 import { cn } from "@/lib/utils";
+
+// WebKitGTK exposes a dialog trigger with aria-haspopup as a combo box to
+// AT-SPI. Keep the native button, expanded state and dialog association.
+export function WorkspaceDialogTrigger(props: ComponentProps<typeof DialogTrigger>) {
+  return <DialogTrigger {...props} aria-haspopup={isLinux() ? undefined : "dialog"} />;
+}
 
 export type IndicatorState =
   | ProcessState

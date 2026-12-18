@@ -12,7 +12,8 @@ import { ProjectProxyNotice } from "@/components/project-proxy-notice";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogTitle, DialogTrigger, DialogContent } from "@/components/ui/dialog";
+import { WorkspaceDialogTrigger } from "./workspace-controls";
+import { Dialog, DialogTitle, DialogContent } from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -117,7 +118,7 @@ export function ProjectOptions({ project }: { project: Project }) {
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px]">
       {php && <PhpChoice project={project} />}
       <Dialog>
-        <DialogTrigger
+        <WorkspaceDialogTrigger
           render={
             <Button size="sm" variant="outline" className="text-[13px]">
               {compiled ? (
@@ -158,7 +159,7 @@ export function ProjectOptions({ project }: { project: Project }) {
       </Dialog>
       {php && (
         <Dialog>
-          <DialogTrigger
+          <WorkspaceDialogTrigger
             render={
               <Button variant="outline" size="sm" className="text-[13px]">
                 {project.octane ? t("Octane") : t("No Octane")}

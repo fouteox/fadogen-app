@@ -1,16 +1,22 @@
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import type { AppError, ProcessView, Project, ManualProcess } from "@/bindings";
 import { projectFixture } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { mockPlatform } from "@/test/platform";
 import { withRouter } from "@/test/router";
 import { team } from "@/test/team";
 import i18n from "@/i18n";
 import { projectKeys, teamKeys, tunnelKeys, phpKeys } from "@/lib/query-keys";
 import { ProjectWorkspace } from "./projects/project-workspace";
 
+let restorePlatform: () => void;
+beforeEach(() => {
+  restorePlatform = mockPlatform("linux");
+});
 afterEach(async () => {
+  restorePlatform();
   clearMocks();
   localStorage.clear();
   await i18n.changeLanguage("en");
@@ -165,12 +171,31 @@ test("the last space is remembered per project and deep links take priority", as
   await waitFor(() => expect(localStorage.getItem("project-space:shop")).toBe("development"));
 });
 
+test.each(["macos", "windows"] as const)(
+  "project buttons keep their dialog hints on %s",
+  async (os) => {
+    restorePlatform();
+    restorePlatform = mockPlatform(os);
+    await mount([]);
+    for (const name of ["Manage processes", "Rust"]) {
+      expect(screen.getByRole("button", { name }).getAttribute("aria-haspopup")).toBe("dialog");
+    }
+  },
+);
+
 test("saving the first process closes the form and reopening the manager lists it", async () => {
   await mount([]);
   const manage = () => screen.getByRole("button", { name: "Manage processes" });
+  expect(manage().hasAttribute("aria-haspopup")).toBe(false);
+  expect(screen.getByRole("button", { name: "Rust" }).hasAttribute("aria-haspopup")).toBe(false);
+  expect(manage().getAttribute("aria-expanded")).toBe("false");
+  const trigger = manage();
   await act(async () => {
-    fireEvent.click(manage());
+    fireEvent.click(trigger);
   });
+  const dialog = await screen.findByRole("dialog");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(trigger.getAttribute("aria-controls")).toBe(dialog.id);
   fireEvent.change(await screen.findByLabelText("Process name"), { target: { value: "web" } });
   fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
   fireEvent.click(screen.getByLabelText("Serve on the project domain"));

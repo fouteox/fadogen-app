@@ -221,18 +221,6 @@ export async function probeReaders() {
     }
     if (linux) {
       console.info("Before Tab", nativeButton());
-      await browser.execute(target + "button.setAttribute('role','button'); return true;");
-      await delay(500);
-      const explicitRole = nativeButton();
-      console.info("Explicit role", explicitRole);
-      if (!["found", "focused"].includes(explicitRole)) {
-        await browser.execute(
-          target +
-            "button.removeAttribute('role');button.removeAttribute('aria-haspopup');return true;",
-        );
-        await delay(500);
-        console.info("Without haspopup", nativeButton());
-      }
       await delay(2000);
     }
     let offset = 0;
