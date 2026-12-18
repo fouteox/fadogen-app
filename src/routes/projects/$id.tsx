@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { ProjectProduction } from "@/components/projects/project-production";
+import { projectSearch } from "@/lib/project-workspace";
 import { ManualProcesses } from "@/components/manual-processes";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -45,6 +48,7 @@ import { hasProjectProcesses, isServedByPhp } from "@/lib/project-server";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
+  validateSearch: projectSearch,
   loader: async ({ context: { queryClient }, params }) => {
     try {
       await Promise.all([
@@ -81,6 +85,10 @@ function ProjectDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
   const { data: project } = useProject(id);
+  const { space, site } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const [actions, setActions] = useState<HTMLDivElement | null>(null);
+  const production = space === "production";
   const updateProjectMutation = useUpdateProject();
 
   const { data: phpVersions = [] } = usePhpVersions();
@@ -98,6 +106,43 @@ function ProjectDetailPage() {
   // rare case where the cache entry was evicted mid-render.
   if (!project) return null;
 
+  const toolbar = (
+    <Toolbar
+      title={project.name}
+      showBack
+      center={
+        <div
+          role="radiogroup"
+          aria-label={t("Project view")}
+          className="flex items-center rounded-full border bg-muted/40 p-0.5"
+        >
+          {(["development", "production"] as const).map((id) => (
+            <label
+              key={id}
+              className="cursor-pointer rounded-full px-3 py-1 text-[13px] has-checked:bg-background has-checked:font-semibold has-focus-visible:outline-2"
+            >
+              <input
+                type="radio"
+                name="project-space"
+                className="sr-only"
+                checked={(space ?? "development") === id}
+                onChange={() => void navigate({ replace: true, search: { space: id, site } })}
+              />
+              {id === "production" ? t("Production") : t("Development")}
+            </label>
+          ))}
+        </div>
+      }
+      actions={<div ref={setActions} />}
+    />
+  );
+  if (production)
+    return (
+      <div className="flex min-w-0 flex-1 flex-col">
+        {toolbar}
+        <ProjectProduction project={project} actions={actions} siteId={site} />
+      </div>
+    );
   const handleOpenPath = async () => {
     try {
       await revealItemInDir(project.path);
@@ -129,7 +174,7 @@ function ProjectDetailPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title={project.name} showBack />
+      {toolbar}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         <div className="mx-auto max-w-3xl space-y-5 @container">
           {/* General */}
