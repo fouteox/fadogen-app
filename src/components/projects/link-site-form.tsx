@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { Project, Server, SiteRequest, Team } from "@/bindings";
+import type { DeploymentEnvironment, Project, Server, SiteRequest, Team } from "@/bindings";
 import { linkHttpSite } from "@/lib/api";
 import { siteDefaults } from "@/lib/deployment-sites";
 import { teamKeys } from "@/lib/query-keys";
@@ -24,16 +24,21 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   const client = useQueryClient();
   const [selected, setSelected] = useState(servers.length === 1 ? servers[0].id : "");
   const server = servers.find(({ id }) => id === selected);
+  const [environment, setEnvironment] = useState<DeploymentEnvironment>("production");
+  // A tunneled server serves no previews: Cloudflare's free certificate covers one level.
+  const preview = !!server && !server.tunnel && environment === "preview";
   const link = useMutation({
     mutationFn: ({
       serverId,
       site,
+      environment,
       dns01,
     }: {
       serverId: string;
       site: SiteRequest;
+      environment: DeploymentEnvironment;
       dns01: boolean;
-    }) => linkHttpSite(serverId, site, "production", dns01),
+    }) => linkHttpSite(serverId, site, environment, dns01),
     onSuccess: (linked) => {
       client.setQueryData<Team | null>(teamKeys.currentTeam(), (current) =>
         current && current.id === team.id
@@ -62,7 +67,8 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
         const field = (name: string) => String(data.get(name)).trim();
         link.mutate({
           serverId: server.id,
-          dns01: !server.tunnel && data.has("dns01"),
+          environment: preview ? "preview" : "production",
+          dns01: !server.tunnel && !preview && data.has("dns01"),
           site: {
             id: field("id"),
             projectId: project.id,
@@ -108,19 +114,40 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
               required
               name="domain"
               spellCheck={false}
-              placeholder="app.example.com"
+              placeholder={preview ? "preview.example.com" : "app.example.com"}
             />
           </div>
         </div>
+        {server && !server.tunnel && (
+          <div className="space-y-2">
+            <Label htmlFor="deploy-environment">{t("Environment")}</Label>
+            <select
+              id="deploy-environment"
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm focus-visible:outline-ring"
+              value={environment}
+              onChange={(event) => {
+                link.reset();
+                setEnvironment(event.target.value as DeploymentEnvironment);
+              }}
+            >
+              <option value="production">{t("Production")}</option>
+              <option value="preview">{t("Pull request previews")}</option>
+            </select>
+          </div>
+        )}
         {server && (
           <p className="text-sm text-muted-foreground">
-            {server.tunnel
+            {preview
               ? t(
-                  "Linking creates the DNS record and route through this server's Cloudflare tunnel.",
+                  "Each pull request labeled fadogen-preview is served at pr-<number>.<domain>. Point a wildcard record for *.<domain> to this server; Caddy obtains each preview's certificate when it starts.",
                 )
-              : t("Point the domain to {{ip}} before deployment. Caddy handles HTTPS.", {
-                  ip: server.ip,
-                })}
+              : server.tunnel
+                ? t(
+                    "Linking creates the DNS record and route through this server's Cloudflare tunnel.",
+                  )
+                : t("Point the domain to {{ip}} before deployment. Caddy handles HTTPS.", {
+                    ip: server.ip,
+                  })}
           </p>
         )}
         <Label htmlFor="deploy-repository">{t("GHCR repository")}</Label>
@@ -133,9 +160,15 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
         />
         {server && (
           <SiteOptions
-            key={server.id}
+            key={server.id + ":" + (preview ? "preview" : "production")}
             server={server}
-            initial={siteDefaults(project.name, server.id, team.deploymentSites)}
+            preview={preview}
+            initial={siteDefaults(
+              project.name,
+              server.id,
+              team.deploymentSites,
+              preview ? "preview" : "production",
+            )}
           />
         )}
       </fieldset>
@@ -150,7 +183,11 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           {t("Cancel")}
         </Button>
         <Button type="submit" disabled={!server || link.isPending}>
-          {link.isPending ? t("Linking…") : t("Link production site")}
+          {link.isPending
+            ? t("Linking…")
+            : preview
+              ? t("Link preview environment")
+              : t("Link production site")}
         </Button>
       </div>
     </form>
@@ -159,9 +196,11 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
 
 function SiteOptions({
   server,
+  preview,
   initial,
 }: {
   server: Server;
+  preview: boolean;
   initial: ReturnType<typeof siteDefaults>;
 }) {
   const { t } = useTranslation();
@@ -199,7 +238,9 @@ function SiteOptions({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="deploy-blue">{t("Blue host port")}</Label>
+            <Label htmlFor="deploy-blue">
+              {preview ? t("First preview host port") : t("Blue host port")}
+            </Label>
             <Input
               id="deploy-blue"
               type="number"
@@ -211,7 +252,9 @@ function SiteOptions({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="deploy-green">{t("Green host port")}</Label>
+            <Label htmlFor="deploy-green">
+              {preview ? t("Last preview host port") : t("Green host port")}
+            </Label>
             <Input
               id="deploy-green"
               type="number"
@@ -223,7 +266,14 @@ function SiteOptions({
             />
           </div>
         </div>
-        {!server.tunnel && (
+        {preview && (
+          <p className="col-span-2 text-sm text-muted-foreground">
+            {t(
+              "Each preview takes two host ports of this range, so a range of 20 ports runs 10 previews at once.",
+            )}
+          </p>
+        )}
+        {!server.tunnel && !preview && (
           <label htmlFor="deploy-dns01" className="col-span-2 flex items-start gap-2">
             <input
               id="deploy-dns01"
@@ -236,7 +286,7 @@ function SiteOptions({
             {t("Issue the certificate through DNS-01, before the domain points to this server")}
           </label>
         )}
-        {dns01 && (
+        {dns01 && !preview && (
           <p className="col-span-2 text-sm text-muted-foreground">
             {t(
               "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.",

@@ -1,36 +1,275 @@
+import { useRef, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { ProcessView } from "@/bindings";
+import { useIsMutating, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
-import type { Project } from "@/types";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ChevronRight, CodeXml, Globe, Server } from "lucide-react";
+import { toast } from "sonner";
+import type { Project, Status } from "@/bindings";
+import { StateIcon } from "@/components/projects/workspace-controls";
+import { GoIcon, PhpIcon, RustIcon } from "@/components/icons";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
+import {
+  useNativeOctaneState,
+  useProcessAction,
+  useRestartNativeOctane,
+} from "@/hooks/queries/use-projects";
+import { useTunnelState } from "@/hooks/queries/use-tunnels";
+
+import {
+  phpRowState,
+  canStartPod,
+  octaneRowState,
+  rowActions,
+  podRowState,
+  processRowState,
+  type ProjectLinks,
+  type RowState,
+} from "@/lib/project-list";
+import { isServedByPhp } from "@/lib/project-server";
+import { phpQueries } from "@/lib/queries/php";
+import { projectKeys } from "@/lib/query-keys";
+import { cn, getErrorMessage } from "@/lib/utils";
 
 interface ProjectRowProps {
   project: Project;
-  activity: ProcessView["status"] | undefined;
+  links: ProjectLinks;
+  activity?: Status;
+  activityAvailable: boolean;
 }
 
-export function ProjectRow({ project, activity }: ProjectRowProps) {
-  const { t } = useTranslation();
-  return (
-    <Link
-      to="/projects/$id"
-      params={{ id: project.id }}
-      className="group relative w-full text-left block"
-    >
-      <div className="absolute inset-x-2 inset-y-0.5 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5" />
+export function ProjectRow(props: ProjectRowProps) {
+  const { project } = props;
+  if (project.mode === "container") return <PodRow {...props} />;
+  if (!isServedByPhp(project)) return <ProcessRow {...props} />;
+  if (project.octane) return <OctaneRow {...props} />;
+  return <PhpRow {...props} />;
+}
 
-      <div className="relative flex items-center gap-3 px-4 py-2">
-        <span className="text-sm font-medium truncate">{project.name}</span>
-        <span className="ml-auto max-w-1/2 truncate text-xs text-muted-foreground">
-          {project.local_url}
-        </span>
-        {(activity?.state === "running" || activity?.state === "starting") && (
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {activity.state === "running" ? t("Running") : t("Starting")}
+function ProcessRow(props: ProjectRowProps) {
+  const { project, activity, activityAvailable } = props;
+  const action = useProcessAction(project.id);
+  const pending = useIsMutating({ mutationKey: projectKeys.processes(project.id) }) > 0;
+  const state = processRowState(activity, activityAvailable);
+  return (
+    <Row
+      {...props}
+      state={state}
+      pending={pending}
+      error={action.error}
+      start={() => action.mutate({ start: true, name: null })}
+      stop={() => action.mutate({ start: false, name: null })}
+    />
+  );
+}
+
+function PhpRow(props: ProjectRowProps) {
+  const php = useQuery(phpQueries.versions());
+  return <Row {...props} state={phpRowState(props.project, php.data)} />;
+}
+
+function OctaneRow(props: ProjectRowProps) {
+  const { data } = useNativeOctaneState(props.project.id);
+  const restart = useRestartNativeOctane();
+  return (
+    <Row
+      {...props}
+      state={octaneRowState(data)}
+      pending={restart.isPending}
+      error={restart.error}
+      start={() => restart.mutate(props.project.id)}
+    />
+  );
+}
+
+function PodRow(props: ProjectRowProps) {
+  const status = usePolledModeStatus();
+  const { stateQuery, mutation } = useProjectContainerState(props.project.id);
+  const recorded = stateQuery.data;
+  // A start may copy outstanding data. Keep that gesture with its notice in the project.
+  const canStart = canStartPod(recorded);
+  return (
+    <Row
+      {...props}
+      state={podRowState(status?.units ?? null, recorded?.identity)}
+      pending={mutation.isPending}
+      error={mutation.error}
+      start={canStart ? () => mutation.mutate(true) : undefined}
+      stop={recorded?.switchedOn ? () => mutation.mutate(false) : undefined}
+    />
+  );
+}
+
+const icons = { php: PhpIcon, "laravel-go": GoIcon, "laravel-rust": RustIcon, custom: CodeXml };
+const linkStyle =
+  "rounded-md hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring";
+
+interface RowProps extends ProjectRowProps {
+  state: RowState;
+  pending?: boolean;
+  error?: unknown;
+  start?: () => void;
+  stop?: () => void;
+}
+
+function Row({ project, links, state, pending, error, start, stop }: RowProps) {
+  const { t } = useTranslation();
+  const sharing = useTunnelState(project.id).status === "running";
+  const Icon = icons[project.server];
+  const params = { id: project.id };
+  const development = useRef<HTMLAnchorElement>(null);
+  function run(event: MouseEvent, action: () => void) {
+    // The activated button may disappear or become disabled before the next poll.
+    if (event.detail === 0) development.current?.focus();
+    action();
+  }
+  const {
+    displayState,
+    primary,
+    stop: showStop,
+    openDisabled,
+  } = rowActions(state, !!pending, !!start, !!stop);
+  const [indicator, label, tone] = (
+    {
+      running: ["running", t("Running"), "text-success"],
+      served: ["running", t("Served by PHP-FPM"), "text-success"],
+      preparing: ["preparing", t("Preparing"), "text-info"],
+      starting: ["starting", t("Starting"), "text-info"],
+      stopped: ["stopped", t("Stopped"), "text-muted-foreground"],
+      failed: ["exited", t("Failed"), "text-destructive"],
+      unknown: ["unknown", t("Status unavailable"), "text-muted-foreground"],
+    } as const
+  )[displayState];
+  const production = {
+    unknown: t("Status unavailable"),
+    none: t("No server linked"),
+    removing: t("Unlinking site"),
+    linked: links.domains.join(", "),
+  }[links.state];
+  return (
+    <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] items-center gap-x-3 px-4 py-2">
+      <Link
+        to="/projects/$id"
+        params={params}
+        title={project.name}
+        className={cn(linkStyle, "flex min-w-0 items-center gap-3 p-1")}
+      >
+        <Icon className="size-5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{project.name}</span>
+          <span
+            title={project.local_url}
+            className="truncate truncate-start text-xs text-muted-foreground"
+          >
+            {project.local_url}
           </span>
-        )}
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+        </span>
+      </Link>
+      <div className="min-w-0">
+        <Link
+          to="/projects/$id"
+          params={params}
+          ref={development}
+          search={{ space: "development" }}
+          className={cn(linkStyle, "flex min-h-6 items-center gap-1.5 px-1 text-[13px]", tone)}
+        >
+          <span className="sr-only">
+            {project.name} · {t("Development")}
+          </span>
+          <span aria-hidden>
+            <StateIcon state={indicator} />
+          </span>
+          <span className="truncate">{label}</span>
+          {(pending || state === "starting") && (
+            <span
+              aria-hidden
+              className="ml-1 h-1 max-w-24 flex-1 overflow-hidden rounded-full bg-muted"
+            >
+              <span className="block h-full w-1/3 rounded-full bg-info motion-reduce:w-full motion-reduce:opacity-50 motion-safe:animate-[project-progress_1.6s_ease-in-out_infinite_alternate]" />
+            </span>
+          )}
+          {sharing && (
+            <span className="flex shrink-0 items-center gap-1 text-xs text-violet-700 dark:text-violet-300">
+              <Globe className="size-3.5" />
+              {t("Public")}
+            </span>
+          )}
+        </Link>
+        <Link
+          to="/projects/$id"
+          params={params}
+          search={{ space: "production" }}
+          title={production}
+          className={cn(
+            linkStyle,
+            "flex min-h-6 items-center gap-1.5 px-1 text-xs text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <span className="sr-only">
+            {project.name} · {t("Production")}
+          </span>
+          <Server className="size-3.5 shrink-0" />
+          <span className="truncate">{production}</span>
+          <ChevronRight className="size-3 shrink-0" />
+        </Link>
       </div>
-    </Link>
+      <div className="flex justify-end gap-1">
+        {showStop && stop && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={pending}
+            title={t("Stop {{service}}", { service: project.name })}
+            aria-label={t("Stop {{service}}", { service: project.name })}
+            onClick={(event) => run(event, stop)}
+          >
+            {t("Stop")}
+          </Button>
+        )}
+        {primary === "open" ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-28"
+            disabled={openDisabled}
+            onClick={() =>
+              openUrl(project.local_url).catch((err) =>
+                toast.error(getErrorMessage(err, t("Failed to open URL"))),
+              )
+            }
+          >
+            {t("Open site")}
+            <span className="sr-only"> {project.name}</span>
+          </Button>
+        ) : start && primary === "start" ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-28"
+            disabled={pending}
+            aria-label={t("Start {{service}}", { service: project.name })}
+            onClick={(event) => run(event, start)}
+          >
+            {t("Start")}
+          </Button>
+        ) : (
+          <Link
+            to="/projects/$id"
+            params={params}
+            search={{ space: "development" }}
+            className={cn(buttonVariants({ size: "sm", variant: "outline" }), "w-28")}
+          >
+            {t("Details")}
+            <span className="sr-only"> {project.name}</span>
+          </Link>
+        )}
+      </div>
+      {error != null && (
+        <p role="alert" className="col-span-full mt-1 text-xs text-destructive wrap-anywhere">
+          {getErrorMessage(error, t("An error occurred. Please try again."))}
+        </p>
+      )}
+    </li>
   );
 }

@@ -117,7 +117,10 @@ function SitePicker({
       >
         {sites.map((site) => (
           <option key={site.id} value={site.id}>
-            {site.configuration.domain} ·{" "}
+            {site.environment === "preview"
+              ? t("Pull request previews") + " · " + site.configuration.domain
+              : site.configuration.domain}{" "}
+            ·{" "}
             {servers.find((server) => server.id === site.serverId)?.name ??
               t("This server no longer exists.")}
           </option>

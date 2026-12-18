@@ -1,5 +1,8 @@
+import { membersOwedTheirData } from "./copy-due";
 import { isServedByPhp } from "./project-server";
 import type {
+  NativeOctaneState,
+  ProjectPodState,
   ProjectActivity,
   DeploymentSite,
   PhpVersion,
@@ -18,7 +21,8 @@ export interface ProjectLinks {
 // Reading the list never initiates SSH connections. A link does not prove a site is live.
 export function projectLinks(projectId: string, sites?: readonly DeploymentSite[]): ProjectLinks {
   if (!sites) return { state: "unknown", domains: [] };
-  const links = projectSites(projectId, sites);
+  // A preview environment's domain only names its previews' parent.
+  const links = projectSites(projectId, sites).filter((site) => site.environment !== "preview");
   if (!links.length) return { state: "none", domains: [] };
   return {
     state: links.some((site) => site.removalRequested) ? "removing" : "linked",
@@ -65,4 +69,30 @@ export function serverActivity(project: Project, activity?: ProjectActivity): St
   return project.manual_port !== null
     ? activity?.ports[project.manual_port]
     : (activity?.compiled ?? undefined);
+}
+
+export function octaneRowState(data?: NativeOctaneState): RowState {
+  if (!data || data.state === "off") return "unknown";
+  return data.state === "exited" ? "failed" : data.state;
+}
+
+export function canStartPod(recorded?: ProjectPodState | null) {
+  return (
+    !!recorded &&
+    !recorded.switchedOn &&
+    !membersOwedTheirData("container", recorded.copyDue).length
+  );
+}
+
+export function rowActions(state: RowState, pending: boolean, canStart: boolean, canStop: boolean) {
+  const active = state === "running" || state === "starting";
+  const ready = state === "running" || state === "served";
+  const primary =
+    ready || state === "starting" ? "open" : canStart && state !== "unknown" ? "start" : "details";
+  return {
+    displayState: pending && state === "stopped" ? "preparing" : state,
+    primary,
+    stop: active && canStop,
+    openDisabled: !ready || pending,
+  } as const;
 }

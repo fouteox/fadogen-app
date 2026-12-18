@@ -1,3 +1,4 @@
+import { canStartPod, octaneRowState, rowActions } from "./project-list";
 import { expect, test } from "bun:test";
 import type { ProjectActivity, PhpVersion } from "@/bindings";
 import { linked as site } from "@/test/production";
@@ -19,6 +20,9 @@ test("links distinguish no team data, no link, and a pending removal among sever
     state: "linked",
     domains: [site.configuration.domain],
   });
+  const previews = { ...site, id: "previews", environment: "preview" as const };
+  expect(projectLinks(project.id, [previews]).state).toBe("none");
+  expect(projectLinks(project.id, [site, previews]).domains).toEqual([site.configuration.domain]);
   const anotherSite = {
     ...site,
     id: "second",
@@ -100,4 +104,36 @@ test("a running sibling is never evidence that the site can be opened", () => {
   expect(serverActivity({ ...manual, manual_port: 5000 }, activity)).toBeUndefined();
   expect(serverActivity(project, activity)).toBeUndefined();
   expect(serverActivity({ ...manual, mode: "container" }, activity)).toBeUndefined();
+});
+
+test("site shortcuts wait for a live server and leave consent on the project page", () => {
+  expect(rowActions("starting", false, true, true)).toMatchObject({
+    primary: "open",
+    stop: true,
+    openDisabled: true,
+  });
+  expect(rowActions("running", true, true, true).openDisabled).toBe(true);
+  expect(rowActions("served", false, false, false)).toMatchObject({
+    primary: "open",
+    openDisabled: false,
+    stop: false,
+  });
+  expect(rowActions("stopped", true, true, false).displayState).toBe("preparing");
+  expect(rowActions("failed", false, true, false).primary).toBe("start");
+  expect(rowActions("unknown", false, true, true).primary).toBe("details");
+  expect(rowActions("stopped", false, false, false).primary).toBe("details");
+  expect(octaneRowState()).toBe("unknown");
+  expect(octaneRowState({ state: "off" })).toBe("unknown");
+  expect(octaneRowState({ state: "exited", status: "exit 1", output: [] })).toBe("failed");
+  const pod: import("@/bindings").ProjectPodState = {
+    switchedOn: false,
+    identity: IDENTITY,
+    copyDue: { database: true, cache: false },
+    carriesSchemaDump: false,
+  };
+  expect(canStartPod(pod)).toBe(false);
+  expect(canStartPod({ ...pod, copyDue: { database: false, cache: false } })).toBe(true);
+  expect(
+    canStartPod({ ...pod, switchedOn: true, copyDue: { database: false, cache: false } }),
+  ).toBe(false);
 });

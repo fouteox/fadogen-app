@@ -27,6 +27,7 @@ test("pending removals stay visible, removed and unrelated sites do not", () => 
   expect(projectSites(project.id, [pending, removed, other, unrelated, preview])).toEqual([
     pending,
     other,
+    preview,
   ]);
 });
 
@@ -120,6 +121,24 @@ test("previews of an environment only, ordered by pull request", () => {
     ["pr-7.preview.example.com"],
     [],
   ]);
+});
+
+test("a preview environment is proposed a name of its own and a free range of 20 ports", () => {
+  expect(siteDefaults("My App", server.id, [], "preview")).toEqual({
+    id: "my-app-previews",
+    bluePort: 19000,
+    greenPort: 19019,
+  });
+  const taken = {
+    ...previewEnvironment,
+    configuration: { ...previewEnvironment.configuration, bluePort: 19000, greenPort: 19019 },
+  };
+  expect(siteDefaults("My App", server.id, [taken], "preview")).toEqual({
+    id: "my-app-previews",
+    bluePort: 19020,
+    greenPort: 19039,
+  });
+  expect(siteDefaults("x".repeat(90), server.id, [], "preview").id.length).toBe(48);
 });
 
 test("site suggestions step over every port of a preview range", () => {

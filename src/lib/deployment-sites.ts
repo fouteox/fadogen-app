@@ -1,4 +1,4 @@
-import type { DeploymentSite, Server, SiteDeployment } from "@/bindings";
+import type { DeploymentEnvironment, DeploymentSite, Server, SiteDeployment } from "@/bindings";
 
 /** A pull request's preview, as the server reports it. */
 export type PreviewDeployment = SiteDeployment & { number: number };
@@ -39,16 +39,21 @@ export function deploymentSitesForServer(
     });
 }
 
-/** A project's production sites. Preview environments are managed from their server. */
+/** A project's sites, its preview environments included. */
 export function projectSites(projectId: string, sites: readonly DeploymentSite[] = []) {
-  return sites.filter(
-    (site) =>
-      !site.removed && site.environment !== "preview" && site.configuration.projectId === projectId,
-  );
+  return sites.filter((site) => !site.removed && site.configuration.projectId === projectId);
 }
 
-/** Propose unused labels and port pairs even while another site is being removed. */
-export function siteDefaults(name: string, serverId: string, sites: readonly DeploymentSite[]) {
+/** The ports a preview environment reserves for its previews. */
+export const PREVIEW_RANGE = 20;
+
+/** Propose an unused label and unused ports even while another site is being removed. */
+export function siteDefaults(
+  name: string,
+  serverId: string,
+  sites: readonly DeploymentSite[],
+  environment: DeploymentEnvironment = "production",
+) {
   const taken = deploymentSitesForServer(serverId, sites).map(({ site }) => site);
   const names = new Set(taken.map(({ configuration }) => configuration.id));
   // A preview environment holds every port of its range.
@@ -59,20 +64,27 @@ export function siteDefaults(name: string, serverId: string, sites: readonly Dep
         : [bluePort, greenPort],
     ),
   );
+  const preview = environment === "preview";
   const base =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .slice(0, 48)
-      .replace(/^-|-$/g, "") || "site";
+    (
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "site"
+    )
+      .slice(0, preview ? 39 : 48)
+      .replace(/-$/, "") + (preview ? "-previews" : "");
   let id = base;
   for (let i = 2; names.has(id); i++) {
     const suffix = "-" + i;
     id = base.slice(0, 48 - suffix.length) + suffix;
   }
-  let port = 18080;
-  while (ports.has(port) || ports.has(port + 1)) port += 2;
-  return { id, bluePort: port, greenPort: port + 1 };
+  const span = preview ? PREVIEW_RANGE : 2;
+  const free = (first: number) =>
+    Array.from({ length: span }, (_, i) => first + i).every((port) => !ports.has(port));
+  let port = preview ? 19000 : 18080;
+  while (!free(port)) port += span;
+  return { id, bluePort: port, greenPort: port + span - 1 };
 }
 
 export function productionState(

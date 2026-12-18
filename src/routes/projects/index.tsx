@@ -1,4 +1,3 @@
-import { serverActivity } from "@/lib/project-list";
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { FolderPlus, Plus, Folder } from "lucide-react";
@@ -6,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ProjectRow } from "@/components/projects/project-row";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Empty,
   EmptyHeader,
@@ -16,6 +15,9 @@ import {
 } from "@/components/ui/empty";
 import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
 import { useProjects, useProjectActivity } from "@/hooks/queries/use-projects";
+import { useCurrentTeam } from "@/hooks/queries/use-teams";
+import { projectLinks, serverActivity } from "@/lib/project-list";
+import { cn } from "@/lib/utils";
 import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
@@ -31,7 +33,8 @@ function ProjectsPage() {
   const { data: projects = [], error } = useProjects();
 
   const hasNoProjects = projects.length === 0;
-  const { data: activity } = useProjectActivity(!hasNoProjects);
+  const team = useCurrentTeam();
+  const activity = useProjectActivity(!hasNoProjects);
 
   const toolbarActions = (
     <>
@@ -45,28 +48,24 @@ function ProjectsPage() {
         to="/projects/new"
         title={t("New Project")}
         aria-label={t("New Project")}
-        className="glass-icon-button flex size-9 items-center justify-center rounded-full"
+        className={cn(buttonVariants(), "rounded-full px-4")}
       >
-        <Plus className="size-5" />
+        <Plus className="size-4" />
+        {t("New Project")}
       </Link>
     </>
   );
 
-  if (error) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Projects")} actions={toolbarActions} />
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <Toolbar title={t("Projects")} actions={toolbarActions} />
+      {error ? (
         <div className="flex flex-1 items-center justify-center">
-          <p className="text-sm text-destructive">{error.message}</p>
+          <p role="alert" className="text-sm text-destructive">
+            {error.message}
+          </p>
         </div>
-      </div>
-    );
-  }
-
-  if (hasNoProjects) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Projects")} actions={toolbarActions} />
+      ) : hasNoProjects ? (
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -79,41 +78,25 @@ function ProjectsPage() {
             {t("Manage Directories")}
           </Button>
         </Empty>
-        <WatchedDirectoriesDialog
-          open={isDirectoriesDialogOpen}
-          onOpenChange={setIsDirectoriesDialogOpen}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-1 flex-col">
-      <Toolbar title={t("Projects")} actions={toolbarActions} />
-      <div className="flex-1 overflow-y-auto p-4">
-        <ProjectSection title={t("Local Projects")}>
-          {projects.map((project) => (
-            <ProjectRow
-              key={project.id}
-              project={project}
-              activity={serverActivity(project, activity?.[project.id])}
-            />
-          ))}
-        </ProjectSection>
-      </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <ul aria-label={t("Local Projects")} className="divide-y divide-border/70">
+            {projects.map((project) => (
+              <ProjectRow
+                key={project.id}
+                project={project}
+                links={projectLinks(project.id, team?.deploymentSites)}
+                activity={serverActivity(project, activity.data?.[project.id])}
+                activityAvailable={activity.isSuccess}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
       <WatchedDirectoriesDialog
         open={isDirectoriesDialogOpen}
         onOpenChange={setIsDirectoriesDialogOpen}
       />
     </div>
-  );
-}
-
-function ProjectSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="py-2">
-      <h2 className="pb-3 text-sm font-semibold">{title}</h2>
-      <div className="flex flex-col">{children}</div>
-    </section>
   );
 }

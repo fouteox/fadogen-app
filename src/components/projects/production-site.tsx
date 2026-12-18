@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import type { DeploymentSite, Server } from "@/bindings";
 import { CopyButton } from "./workspace-controls";
 import * as api from "@/lib/api";
-import { productionState } from "@/lib/deployment-sites";
+import { previewsOf, productionState } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
 import { teamKeys } from "@/lib/query-keys";
 import type { ProductionWorkflow } from "@/lib/production-workflow";
@@ -36,7 +36,15 @@ interface Props {
   workflow?: ProductionWorkflow;
 }
 
-export function ProductionSite({ site, teamId, server, actions, onLink, workflow }: Props) {
+export function ProductionSite(props: Props) {
+  return props.site.environment === "preview" ? (
+    <PreviewEnvironment {...props} />
+  ) : (
+    <DeployedSite {...props} />
+  );
+}
+
+function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props) {
   const { t } = useTranslation();
   const { domain, repository, containerPort, bluePort, greenPort, healthPath, dns01, tunneled } =
     site.configuration;
@@ -276,6 +284,228 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
   );
 }
 
+/**
+ * A preview environment: the workflow deploys each labeled pull request at
+ * `pr-<number>.<domain>`, so the app installs its key and lists its previews.
+ */
+function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
+  const { t } = useTranslation();
+  const { domain, repository, containerPort, bluePort, greenPort, healthPath } = site.configuration;
+  const runtime = useQuery({ ...siteQuery(teamId, site.serverId), enabled: !!server });
+  const previews = previewsOf(site.id, runtime.data ?? []);
+  const removing =
+    site.removalRequested ||
+    runtime.data?.some((entry) => entry.id === site.id && entry.active === "removing");
+  const [publicKey, setPublicKey] = useState("");
+  const [yaml, setYaml] = useState("");
+  const operation = useMutation({
+    mutationFn: async (action: "workflow" | "export" | "key") => {
+      if (action === "workflow") {
+        setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
+      } else if (action === "export") {
+        await api.exportSiteWorkflow(site.serverId, site.id);
+      } else {
+        await api.configureSiteDeploymentKey(site.serverId, site.id, publicKey.trim());
+        setPublicKey("");
+      }
+    },
+  });
+  const workflowButton = (
+    <Button
+      disabled={operation.isPending}
+      className="min-w-36 rounded-full text-[13px] font-semibold"
+      onClick={() => operation.mutate(yaml ? "export" : "workflow")}
+    >
+      {operation.isPending ? t("Working…") : yaml ? t("Download workflow") : t("Generate workflow")}
+    </Button>
+  );
+  return (
+    <>
+      {!removing && actions && createPortal(workflowButton, actions)}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold tracking-tight">{t("Pull request previews")}</h2>
+        {!removing && !actions && workflowButton}
+      </div>
+      <div
+        className={cn(
+          "space-y-2 rounded-xl border px-4 py-3",
+          removing && "border-warning/50 bg-warning/5",
+        )}
+      >
+        <div className="flex items-center gap-2">
+          {removing ? (
+            <CircleAlert className="size-4 shrink-0 text-warning" />
+          ) : (
+            <Circle className="size-4 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0 truncate text-base font-semibold" title={domain}>
+            pr-&lt;n&gt;.{domain}
+          </span>
+          <span className="flex-1" />
+          {server && (
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={t("Refresh")}
+              disabled={runtime.isFetching}
+              onClick={() => void runtime.refetch()}
+            >
+              <RefreshCw className={runtime.isFetching ? "motion-safe:animate-spin" : ""} />
+            </Button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span role="status" className="font-medium">
+            {removing
+              ? t("Removal is pending. Retry to finish removing this site.")
+              : !server || runtime.isError
+                ? t("Server status unavailable")
+                : runtime.isPending
+                  ? t("Checking the server…")
+                  : previews.length === 0
+                    ? t("No pull request is previewed.")
+                    : t("{{count}} previews running", { count: previews.length })}
+          </span>
+          <span className="text-muted-foreground">
+            {server?.name ?? t("This server no longer exists.")}
+          </span>
+        </div>
+        {runtime.error && (
+          <FormError message={getErrorMessage(runtime.error, t("Operation failed"))} />
+        )}
+        {!removing && previews.length > 0 && (
+          <ul aria-label={t("Previews")} className="divide-y text-[13px]">
+            {previews.map((entry) => (
+              <li key={entry.id} className="flex items-center gap-2 py-1.5">
+                <span className="font-medium">#{entry.number}</span>
+                <span className="min-w-0 truncate" title={entry.domain}>
+                  {entry.domain}
+                </span>
+                <span className="flex-1" />
+                {entry.active === "removing" ? (
+                  <span className="text-warning">{t("Removal is pending.")}</span>
+                ) : entry.image ? (
+                  <>
+                    <code title={entry.image} className="text-xs">
+                      {entry.image.split(":").at(-1)?.slice(0, 7)}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void openUrl("https://" + entry.domain).catch(() =>
+                          toast.error(t("Failed to open URL")),
+                        )
+                      }
+                    >
+                      {t("Open site")}
+                    </Button>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">{t("Not deployed yet.")}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <details className="text-[13px]" open={removing || undefined}>
+          <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground focus-visible:outline-2">
+            {t("Site details")}
+          </summary>
+          <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
+            <dt>{t("Site name")}</dt>
+            <dd>{site.configuration.id}</dd>
+            <dt>{t("GHCR repository")}</dt>
+            <dd>{repository}</dd>
+            <dt>{t("Application port")}</dt>
+            <dd>
+              {containerPort} · {healthPath}
+            </dd>
+            <dt>{t("First preview host port")}</dt>
+            <dd>{bluePort}</dd>
+            <dt>{t("Last preview host port")}</dt>
+            <dd>{greenPort}</dd>
+            <dt>HTTPS</dt>
+            <dd>Caddy</dd>
+          </dl>
+          {server && (
+            <div className="mt-3 flex justify-end">
+              <UnlinkSite
+                teamId={teamId}
+                site={site}
+                retry={!!removing}
+                disabled={operation.isPending}
+              />
+            </div>
+          )}
+        </details>
+      </div>
+      {!removing && (
+        <div className="space-y-3">
+          <h3 className="font-semibold">{t("GitHub Actions deployment")}</h3>
+          <p className="text-muted-foreground">
+            {t(
+              "Install the preview key below, then add the generated workflow to the repository: each pull request labeled fadogen-preview is deployed, and removed once unlabeled or closed. Pull requests from forks are never previewed.",
+            )}
+          </p>
+          {yaml && (
+            <textarea
+              readOnly
+              aria-label={t("Generated workflow")}
+              className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
+              value={yaml}
+            />
+          )}
+          {server && (
+            <details className="rounded-md border p-3">
+              <summary className="w-fit cursor-pointer rounded-sm font-medium focus-visible:outline-2">
+                {t("Install the preview key")}
+              </summary>
+              <div className="mt-3 space-y-3">
+                <p className="text-muted-foreground">
+                  {t(
+                    "Installing the preview key registers the preview environment on this server. Use an Ed25519 key of its own, saved as FADOGEN_PREVIEW_KEY: any branch of the repository can reach it, so it never deploys production. Never use your Fadogen admin key.",
+                  )}
+                </p>
+                <Label htmlFor="preview-key">{t("Dedicated preview public key")}</Label>
+                <Input
+                  id="preview-key"
+                  value={publicKey}
+                  spellCheck={false}
+                  disabled={operation.isPending}
+                  onChange={(event) => setPublicKey(event.target.value)}
+                  placeholder="ssh-ed25519 …"
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={operation.isPending || !publicKey.trim()}
+                  onClick={() => operation.mutate("key")}
+                >
+                  {t("Install the preview key")}
+                </Button>
+              </div>
+            </details>
+          )}
+          {operation.isSuccess && operation.variables === "key" && (
+            <p role="status">{t("Preview key installed.")}</p>
+          )}
+          <FormError
+            message={
+              operation.error ? getErrorMessage(operation.error, t("Operation failed")) : null
+            }
+          />
+        </div>
+      )}
+      {onLink && (
+        <Button variant="outline" size="sm" disabled={operation.isPending} onClick={onLink}>
+          {t("Link another site")}
+        </Button>
+      )}
+    </>
+  );
+}
+
 function UnlinkSite({
   site,
   teamId,
@@ -324,9 +554,14 @@ function UnlinkSite({
           <DialogHeader>
             <DialogTitle>{t("Unlink site")}</DialogTitle>
             <DialogDescription>
-              {t("{{domain}} will stop being served and its deployment key will be revoked.", {
-                domain: site.configuration.domain,
-              })}{" "}
+              {site.environment === "preview"
+                ? t(
+                    "Every preview under {{domain}} will stop being served and the preview key will be revoked.",
+                    { domain: site.configuration.domain },
+                  )
+                : t("{{domain}} will stop being served and its deployment key will be revoked.", {
+                    domain: site.configuration.domain,
+                  })}{" "}
               {t(
                 "The project, repository and server will be kept. GitHub secrets will remain in the repository.",
               )}
