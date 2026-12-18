@@ -280,6 +280,7 @@
   "Enter a port number between 1 and 65535.": "Enter a port number between 1 and 65535.",
   "Enter a whole number from 1 to 65535.": "Enter a whole number from 1 to 65535.",
   "Enter a whole number from 1024 to 65535. Port 10080 is reserved.": "Enter a whole number from 1024 to 65535. Port 10080 is reserved.",
+  "Enter a whole number in the indicated range.": "Enter a whole number in the indicated range.",
   "Enter the 6-digit code": "Enter the 6-digit code",
   "Enter the domain when linking the site.": "Enter the domain when linking the site.",
   "Enter your 12-word recovery phrase": "Enter your 12-word recovery phrase",

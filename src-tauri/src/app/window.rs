@@ -43,3 +43,34 @@ pub fn hide_main_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_dock_visibility(false);
 }
+
+// Orca can skip an updated description when focus stays on the edited port.
+// Use the window's ATK object without replacing the input or its undo history.
+#[cfg(target_os = "linux")]
+pub(super) fn listen_for_port_errors(app: &tauri::AppHandle) {
+    use gtk::glib::prelude::ObjectExt;
+    use gtk::glib::subclass::SignalId;
+    use gtk::prelude::WidgetExt;
+    use tauri::Listener;
+
+    let handle = app.clone();
+    app.listen("process:invalid-port", move |event| {
+        let Ok(message) = serde_json::from_str::<String>(event.payload()) else {
+            return;
+        };
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let Some(accessible) = app
+                .get_webview_window("main")
+                .and_then(|window| window.gtk_window().ok())
+                .and_then(|window| window.accessible())
+            else {
+                return;
+            };
+            // The notification signal was introduced in ATK 2.50.
+            if let Some(signal) = SignalId::lookup("notification", accessible.type_()) {
+                accessible.emit::<()>(signal, &[&message, &gtk::atk::ffi::ATK_LIVE_ASSERTIVE]);
+            }
+        });
+    });
+}

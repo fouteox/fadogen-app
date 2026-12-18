@@ -39,14 +39,14 @@ export async function checkDisplays(screenshot: (name: string) => Promise<void>)
     const port=document.querySelector('[name=port]');
     const dialog=document.querySelector('[role=dialog]');
     if(!port||!dialog)return JSON.stringify({missing:true});
-    const message=document.getElementById(port.getAttribute("aria-describedby"));
+    const message=document.getElementById(port.getAttribute("aria-errormessage"));
     const save=dialog.querySelector('button[type=submit]');
     const visible=e=>{
       if(!e)return false;
       const b=e.getBoundingClientRect();
       return b.left>=-1&&b.right<=innerWidth+1&&b.top>=-1&&b.bottom<=innerHeight+1&&b.width>5&&b.height>5&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
     };
-    return JSON.stringify({viewport:[innerWidth,innerHeight],scale:devicePixelRatio,origin:[screenX,screenY],focus:document.hasFocus()&&document.activeElement===port,readable:[port,message,save].every(visible),draft:document.querySelector('[name=name]')?.value==='web'&&document.querySelector('[name=command]')?.value==='npm run dev'&&document.querySelector('[name=domain]')?.checked===true&&message?.textContent?.includes("65535"),overflow:dialog.scrollWidth-dialog.clientWidth});
+    return JSON.stringify({viewport:[innerWidth,innerHeight],scale:devicePixelRatio,origin:[screenX,screenY],focus:document.hasFocus()&&document.activeElement===port,readable:[port,message,save].every(visible),draft:document.querySelector('[name=name]')?.value==='web'&&document.querySelector('[name=command]')?.value==='npm run dev'&&document.querySelector('[name=domain]')?.checked===true&&port.value===""&&port.getAttribute("aria-invalid")==="true"&&message?.textContent?.trim()==="Enter a whole number from 1 to 65535.",overflow:dialog.scrollWidth-dialog.clientWidth});
   `);
     if (typeof report !== "string") throw Error("No display report");
     const web = JSON.parse(report);

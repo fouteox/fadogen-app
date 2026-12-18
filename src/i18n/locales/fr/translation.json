@@ -281,6 +281,7 @@
   "Enter a port number between 1 and 65535.": "Saisissez un numéro de port entre 1 et 65535.",
   "Enter a whole number from 1 to 65535.": "Saisissez un entier de 1 à 65535.",
   "Enter a whole number from 1024 to 65535. Port 10080 is reserved.": "Saisissez un entier de 1024 à 65535. Le port 10080 est réservé.",
+  "Enter a whole number in the indicated range.": "Saisissez un entier dans la plage indiquée.",
   "Enter the 6-digit code": "Saisissez le code à 6 chiffres",
   "Enter the domain when linking the site.": "À renseigner lors de la liaison du site.",
   "Enter your 12-word recovery phrase": "Entrez votre phrase de récupération de 12 mots",
