@@ -97,6 +97,8 @@ export const tunnelKeys = {
   assets: (id: string) => [...tunnelKeys.all, "assets", id] as const,
   all: ["tunnels"] as const,
   statuses: () => [...tunnelKeys.all, "statuses"] as const,
+  start: (id: string) => [...tunnelKeys.all, "start", id] as const,
+  password: (id: string) => [...tunnelKeys.all, "password", id] as const,
 };
 
 export const profileKeys = {

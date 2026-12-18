@@ -638,10 +638,12 @@ const servingPhp: PhpVersion = {
   update_available: false,
 };
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
+  const proxy = Promise.withResolvers<string>();
   const requests: Array<[string, unknown]> = [];
   const { client, router } = await mount({
     response: (cmd, args) => {
       requests.push([cmd, args]);
+      if (cmd === "start_quick_tunnel") return proxy.promise;
     },
   });
   const editors: IdeInfo[] = [
@@ -682,6 +684,14 @@ test("a local project opens from its row and exposes only the current tunnel lin
   await act(async () => {
     client.setQueryData(tunnelKeys.statuses(), { [local.id]: active });
   });
+  fireEvent.click(screen.getByRole("radio", { name: /Production/ }));
+  await screen.findByRole("radio", { name: /Production/, checked: true });
+  fireEvent.click(screen.getByRole("radio", { name: /Development/ }));
+  await screen.findByText("Starting tunnel…");
+  expect(screen.queryByTitle(active.url)).toBeNull();
+  expect(screen.queryByText("Copy invitation")).toBeNull();
+  expect(screen.queryByRole("radio", { name: /Shared publicly/ })).toBeNull();
+  proxy.resolve(active.url);
   await screen.findByTitle(active.url);
   await screen.findByRole("radio", { name: /Shared publicly/ });
   fireEvent.click(screen.getByTitle(active.url));

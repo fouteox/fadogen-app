@@ -188,6 +188,7 @@
   "Could not finish installing the update.": "Impossible de terminer l’installation de la mise à jour.",
   "Could not load options.": "Impossible de charger les options.",
   "Could not load the version catalog.": "Impossible de charger le catalogue des versions.",
+  "Could not verify the sharing password.": "Impossible de vérifier le mot de passe de partage.",
   "CRDT error: {{detail}}": "Erreur CRDT : {{detail}}",
   "Create": "Créer",
   "Create a new server on a cloud provider.": "Créer un nouveau serveur chez un fournisseur cloud.",
