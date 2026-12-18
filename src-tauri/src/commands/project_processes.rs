@@ -332,10 +332,14 @@ pub(crate) fn starter_command(
         }
         Command::GoRun => {
             let mut cmd = silent_cmd("go");
-            cmd.args(["run", "."]);
+            cmd.args(["run", "-v", "."]);
             cmd
         }
     };
+    if process.server && project.server == ProjectServer::LaravelRust {
+        cmd.env("CARGO_TERM_PROGRESS_WHEN", "always")
+            .env("CARGO_TERM_PROGRESS_WIDTH", "96");
+    }
     cmd.current_dir(&project.path)
         .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
         .env("APP_URL", &project.local_url)

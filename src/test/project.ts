@@ -1,3 +1,4 @@
+import type { ProjectBuild } from "@/bindings";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
 
 export function projectFixture(mode: DevMode = DEV_MODE.NATIVE): Project {
@@ -32,3 +33,16 @@ export const project: Project = {
   php_version: "default",
   mode_notice_acknowledged: false,
 };
+
+export function buildFixture(values: Partial<ProjectBuild> = {}): ProjectBuild {
+  return {
+    startedAt: Date.now(),
+    activity: null,
+    progress: null,
+    duration: null,
+    problem: null,
+    errors: 0,
+    watching: false,
+    ...values,
+  };
+}

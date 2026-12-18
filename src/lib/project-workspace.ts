@@ -38,7 +38,7 @@ export function projectProcesses(project: Project, views: ProcessView[], manual:
     ({ status }) =>
       status.state === "running" || status.state === "starting" || status.state === "paused",
   );
-  const details = buildDetails(compiled ? (byName.get("dev:server")?.output ?? []) : []);
+  const details = buildDetails(compiled ? byName.get("dev:server") : undefined);
   return { rows, server, details, live };
 }
 
@@ -59,58 +59,19 @@ export function serverIndicator(
   return status;
 }
 
-// Interpret only compiler diagnostics and explicit watcher boundaries.
-// Never pass a path printed by project code to a native opener.
+// The supervisor observes the entire attempt. The last forty log lines are
+// for display only and may already belong to a different phase.
 const ansiColor = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
-export function buildDetails(lines: string[]) {
-  let watching = false;
-  let activity: string | undefined;
-  let progress: { done: number; total: number } | undefined;
-  let errors = 0;
-  let problem: { message: string; location?: string } | undefined;
-  let duration: string | undefined;
-  const output: string[] = [];
-  for (const raw of lines) {
-    const line = raw.replace(ansiColor, "");
-    const count = /^\s*Building\s+\[[^\]]+\]\s+(\d+)\/(\d+)(?::\s*(.*))?/.exec(line);
-    if (count) {
-      const done = Number(count[1]),
-        total = Number(count[2]);
-      if (total > 0 && done < total) progress = { done, total };
-      else progress = undefined;
-      activity = count[3] ?? "";
-      continue;
-    }
-    output.push(line);
-    if (line.startsWith("[nodemon] app crashed")) watching = true;
-    const compiling = /^\s*Compiling (.+)/.exec(line);
-    const finished = /^\s*Finished .+ in (.+)/.exec(line);
-    if (
-      finished ||
-      /^\s*Running `|^\[nodemon\] (?:restarting|starting)|^building\.\.\.|^running\.\.\./.test(line)
-    ) {
-      activity = line.startsWith("building...") ? "" : undefined;
-      progress = undefined;
-      problem = undefined;
-      errors = 0;
-      watching = false;
-      if (finished) duration = finished[1];
-      else if (!line.trimStart().startsWith("Running ")) duration = undefined;
-    } else if (compiling) {
-      activity = compiling[1];
-    } else {
-      const rust = /^error(?:\[\w+\])?: (.+)/.exec(line);
-      const go = /^(.+\.go:\d+(?::\d+)?): (.+)/.exec(line);
-      if (go || rust) {
-        if (!problem || !rust?.[1].startsWith("could not compile ")) errors++;
-        if (!problem) problem = go ? { message: go[2], location: go[1] } : { message: rust![1] };
-        activity = undefined;
-        progress = undefined;
-      } else if (errors === 1 && problem && !problem.location) {
-        const path = /^\s*--> (.+:\d+:\d+)/.exec(line);
-        if (path) problem.location = path[1];
-      }
-    }
-  }
-  return { activity, progress, problem, errors, output, duration, watching };
+export function buildDetails(view?: ProcessView) {
+  const build = view?.build;
+  return {
+    startedAt: build?.startedAt,
+    activity: build?.activity ?? undefined,
+    progress: build?.progress ?? undefined,
+    duration: build?.duration ?? undefined,
+    problem: build?.problem ?? undefined,
+    errors: build?.errors ?? 0,
+    watching: build?.watching ?? false,
+    output: view?.output.map((line) => line.replace(ansiColor, "")) ?? [],
+  };
 }

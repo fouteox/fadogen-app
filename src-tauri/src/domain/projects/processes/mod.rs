@@ -1,3 +1,4 @@
+mod build;
 #[cfg(unix)]
 mod orphans;
 use super::error::{ProjectError, Result as ProjectResult};
@@ -32,6 +33,8 @@ pub struct ProcessView {
     pub name: String,
     pub status: Status,
     pub output: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<build::ProjectBuild>,
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -47,6 +50,7 @@ struct Record {
     running: Option<Captured>,
     status: Status,
     output: Output,
+    build: Option<build::Monitor>,
     port: Option<u16>,
     pages: Option<waiting::Pages>,
     started: Instant,
@@ -57,12 +61,13 @@ struct Record {
 impl Record {
     fn restart(&mut self, id: &str, name: &str) -> std::io::Result<()> {
         self.stop();
-        let process =
-            Captured::spawn(&mut self.command, format!("[{id}/{name}]")).inspect_err(|error| {
-                self.status = Status::Exited {
-                    reason: error.to_string(),
-                };
-            })?;
+        self.build = None;
+        let (process, build) = build::spawn(&mut self.command, id, name).inspect_err(|error| {
+            self.status = Status::Exited {
+                reason: error.to_string(),
+            };
+        })?;
+        self.build = build;
         self.output = process.output.clone();
         self.running = Some(process);
         self.status = Status::Starting;
@@ -131,6 +136,11 @@ impl Record {
                     let sockets = listening_socket_holders(port).ok().flatten();
                     match holders_of(sockets, |pid| self.owns(pid)) {
                         PortHolders::Server => {
+                            if self.status != Status::Running
+                                && let Some(build) = &self.build
+                            {
+                                build.lock().ready();
+                            }
                             self.started = Instant::now();
                             self.status = Status::Running;
                             return;
@@ -295,6 +305,10 @@ impl Supervisor {
                 name: name.clone(),
                 status: record.status.clone(),
                 output: record.output.lock().iter().cloned().collect(),
+                build: record
+                    .build
+                    .as_ref()
+                    .map(|tracker| tracker.lock().snapshot.clone()),
             })
             .collect()
     }
@@ -331,7 +345,7 @@ impl Supervisor {
         if let Some(pages) = &pages {
             pages.publish(Some(&Status::Starting), &[])?;
         }
-        let process = Captured::spawn(&mut cmd, format!("[{id}/{name}]")).inspect_err(|error| {
+        let (process, build) = build::spawn(&mut cmd, id, name).inspect_err(|error| {
             if let Some(pages) = &pages {
                 let _ = pages.publish(
                     Some(&Status::Exited {
@@ -350,6 +364,7 @@ impl Supervisor {
                 command: cmd,
                 status: Status::Starting,
                 output: process.output.clone(),
+                build,
                 port,
                 pages,
                 running: Some(process),

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ProcessView, Project } from "@/bindings";
-import { projectFixture } from "@/test/project";
+import { buildFixture, projectFixture } from "@/test/project";
 import { projectProcesses } from "./project-workspace";
 import { observeJournal, processJournal } from "./process-journal";
 
@@ -9,7 +9,8 @@ const queue: ProcessView = { name: "dev:queue", status: { state: "running" }, ou
 const server: ProcessView = {
   name: "dev:server",
   status: { state: "starting" },
-  output: ["Compiling shop", "Building [==>  ] 2/5: shop"],
+  output: ["Compiling shop"],
+  build: buildFixture({ activity: "shop", progress: { done: 2, total: 5 } }),
 };
 const journal = (rows: ProcessView[], chosen?: string, p = project) =>
   processJournal({ project: p, ...projectProcesses(p, rows, []), phpState: "running" }, chosen);
@@ -33,6 +34,10 @@ test("PHP has its own first pane without taking a worker's logs or controls", ()
 test("diagnostics replace build progress only for the failed server", () => {
   const failed = {
     ...server,
+    build: buildFixture({
+      errors: 1,
+      problem: { message: "missing name", location: "src/main.rs:3:8" },
+    }),
     output: [...server.output, "error[E0425]: missing name", " --> src/main.rs:3:8"],
   };
   const view = journal([failed, queue]);
@@ -87,4 +92,23 @@ test("every process keeps its own start across phases and resets on the next att
   const fresh = observeJournal(done, [{ name, state: "compiling" }], 10000);
   expect(fresh.starts.get(name)).toBe(10000);
   expect(fresh.offsets.has(name)).toBe(false);
+});
+
+test("opening mid-build uses the actual start and a missed watcher restart resets only its journal", () => {
+  const panes = [{ name: "dev:server", state: "compiling" as const }];
+  const initial = observeJournal(
+    { starts: new Map(), offsets: new Map(), snapshots: new Map() },
+    panes,
+    50000,
+    undefined,
+    13000,
+  );
+  expect(initial.starts.get("dev:server")).toBe(13000);
+  initial.offsets.set("dev:server", 10);
+  initial.snapshots.set("dev:server", ["old"]);
+  const next = observeJournal(initial, panes, 53000, undefined, 51000);
+  expect(next.starts.get("dev:server")).toBe(51000);
+  expect(next.snapshots.size).toBe(0);
+  expect(next.offsets.size).toBe(0);
+  expect(observeJournal(next, panes, 55000, undefined, 51000)).toBe(next);
 });
