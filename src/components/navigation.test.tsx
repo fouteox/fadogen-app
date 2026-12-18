@@ -186,16 +186,18 @@ const destinations = [
   ["Settings", "/settings"],
   ["PHP", "/php"],
   ["JavaScript", "/js"],
+  ["Rust", "/rust"],
+  ["Go", "/go"],
   ["Dashboard", "/"],
   ["Projects", "/projects"],
 ] as const;
 test("all sidebar links reach their page title with a single active destination", async () => {
   const { router } = await mount();
-  for (const label of ["Production", "Development"])
+  for (const label of ["Production", "Languages", "Services"])
     expect(screen.getByText(label).textContent).toBe(label);
   for (const [name, path] of destinations) {
     const link = screen.getByRole("link", { name });
-    if (name === "PHP" || name === "JavaScript")
+    if (["PHP", "JavaScript", "Rust", "Go"].includes(name))
       expect(link.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     await act(async () => {
       fireEvent.click(link);
@@ -206,6 +208,49 @@ test("all sidebar links reach their page title with a single active destination"
     expect(document.querySelectorAll("[data-slot=sidebar] a[aria-current=page]").length).toBe(1);
   }
 }, 15000);
+test("arrow keys move across sidebar groups without opening a different page", async () => {
+  const { router } = await mount();
+  const link = (name: string) => screen.getByRole("link", { name });
+  const move = (key: string, name: string) => {
+    fireEvent.keyDown(document.activeElement!, { key });
+    expect(document.activeElement === link(name)).toBe(true);
+  };
+  link("Rust").focus();
+  move("ArrowDown", "Go");
+  move("ArrowDown", "Databases");
+  move("ArrowUp", "Go");
+  move("End", "Settings");
+  move("ArrowDown", "Settings");
+  move("Home", "Dashboard");
+  move("ArrowUp", "Dashboard");
+  expect(router.state.location.pathname).toBe("/projects");
+});
+
+test("the sidebar tracks a toolchain download after the user leaves the page", async () => {
+  let finish = () => {};
+  const { client } = await mount({
+    response: (command) => {
+      if (command === "prepare_project_go") {
+        return new Promise<null>((resolve) => {
+          finish = () => resolve(null);
+        });
+      }
+    },
+  });
+  const goProject: Project = { ...project, server: "laravel-go" };
+  await go("Go");
+  client.setQueryData(projectKeys.list(), [goProject]);
+  fireEvent.click(await screen.findByRole("button", { name: "Prepare Go" }));
+  const link = screen.getByRole("link", { name: "Go" });
+  await waitFor(() => expect(link.getAttribute("aria-busy") === "true").toBe(true));
+  await go("Rust");
+  expect(link.getAttribute("aria-busy")).toBe("true");
+  finish();
+  await waitFor(() => expect(link.getAttribute("aria-busy") === "false").toBe(true));
+  await go("Go");
+  await screen.findByText("Ready");
+});
+
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 async function go(name: string | RegExp, title?: string) {
   await act(async () => {

@@ -69,10 +69,22 @@ function SidebarSeparator({ className, ...props }: React.ComponentProps<"div">) 
     <div
       data-slot="sidebar-separator"
       data-sidebar="separator"
-      className={cn("mx-3 h-px bg-sidebar-border", className)}
+      className={cn("mx-3 h-px shrink-0 bg-sidebar-border", className)}
       {...props}
     />
   );
+}
+
+function moveBetweenLinks(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const links = Array.from(event.currentTarget.querySelectorAll("a"));
+  const index = links.findIndex((link) => link === event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  if (event.key === "Home") links[0].focus();
+  else if (event.key === "End") links.at(-1)?.focus();
+  else links[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
 }
 
 function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
@@ -80,8 +92,9 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sidebar-content"
       data-sidebar="content"
+      onKeyDown={moveBetweenLinks}
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden",
+        "flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden",
         className,
       )}
       {...props}
@@ -110,7 +123,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "text-sidebar-foreground/70 ring-sidebar-ring flex h-8 shrink-0 items-center rounded-md px-1 text-[10px] uppercase outline-hidden transition-[margin,opacity] duration-200 ease-linear focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+          "text-sidebar-foreground/70 flex h-6 shrink-0 items-center px-2 text-xs font-medium",
           className,
         ),
       },
@@ -140,7 +153,7 @@ function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
     <ul
       data-slot="sidebar-menu"
       data-sidebar="menu"
-      className={cn("flex w-full min-w-0 flex-col gap-px", className)}
+      className={cn("flex w-full min-w-0 flex-col", className)}
       {...props}
     />
   );
@@ -171,7 +184,7 @@ function SidebarMenuButton({
     props: mergeProps<"button">(
       {
         className: cn(
-          "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md pl-3 pr-2 py-1 text-left text-sm outline-hidden ring-sidebar-ring transition-[width,height,padding] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-3.5 [&>svg]:shrink-0 h-8",
+          "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-lg pl-3 pr-2 py-1 text-left text-sm outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-foreground/10 data-active:font-medium data-active:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 h-7.5",
           className,
         ),
       },

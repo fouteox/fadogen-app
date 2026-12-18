@@ -1,19 +1,19 @@
+import type { Project } from "@/types";
 import { useTranslation } from "react-i18next";
 import { ProjectToolchain } from "@/components/project-toolchain";
 import { usePrepareProjectGo } from "@/hooks/queries/use-projects";
 
-export function ProjectGo({ id }: { id: string }) {
+export function ProjectGo({ project }: { project: Project }) {
   const { t } = useTranslation();
-  const setup = usePrepareProjectGo(id);
+  const setup = usePrepareProjectGo(project.id);
   return (
     <ProjectToolchain
-      title={t("Go toolchain")}
-      action={t("Set up Go")}
-      pending={t("Setting up Go…")}
+      project={project}
+      ready={setup.status === "success"}
+      action={t("Prepare Go")}
+      pending={t("Preparing Go…")}
       start={() => setup.mutate()}
       setup={setup}
-    >
-      {setup.isSuccess && t("Ready")}
-    </ProjectToolchain>
+    />
   );
 }

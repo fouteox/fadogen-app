@@ -262,6 +262,18 @@ impl Supervisor {
             .collect()
     }
 
+    /// Observe the compiled server independently of siblings with their own ports.
+    pub(crate) fn compiled_server_states(&self) -> BTreeMap<String, Status> {
+        self.records
+            .lock()
+            .iter()
+            .filter_map(|(id, records)| {
+                let server = records.get("dev:server")?;
+                Some((id.clone(), server.status.clone()))
+            })
+            .collect()
+    }
+
     pub fn views(&self, id: &str) -> Vec<ProcessView> {
         self.records
             .lock()
@@ -496,6 +508,29 @@ mod tests {
         assert!(task.await.unwrap().is_err());
         assert!(nix::unistd::getpgid(crate::infra::pid::positive_pid(pid)).is_err());
         assert!(supervisor.setup(async { Ok(()) }).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_running_sibling_does_not_hide_a_compiled_server_exit() {
+        let supervisor = Supervisor::default();
+        for (name, script) in [("manual", "exec sleep 60"), ("dev:server", "exit 7")] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            supervisor.start("shop", name, command, None).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                supervisor.compiled_server_states()["shop"],
+                Status::Exited { .. }
+            ) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(supervisor.activity()["shop"], Status::Running);
+        supervisor.stop_all().await;
+        assert!(supervisor.compiled_server_states().is_empty());
     }
 
     #[tokio::test]

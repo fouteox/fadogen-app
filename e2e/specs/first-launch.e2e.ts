@@ -140,6 +140,8 @@ const SCREENS: ReadonlyArray<readonly [route: string, title: string, markers: re
     ["/servers", "Servers", ["No servers"]],
     ["/php", "PHP", ["Composer"]],
     ["/js", "JavaScript", ["Vite+"]],
+    ["/rust", "Rust", ["No Rust projects"]],
+    ["/go", "Go", ["No Go projects"]],
     ["/databases", "Databases", ["Local Database Servers"]],
     ["/caches", "Caches", ["Local Cache Servers"]],
     ["/reverb", "Reverb", ["Laravel Reverb"]],

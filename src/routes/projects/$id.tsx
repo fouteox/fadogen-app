@@ -42,9 +42,6 @@ import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectProxyNotice } from "@/components/project-proxy-notice";
 import { ProjectProcesses } from "@/components/project-processes";
 import { hasProjectProcesses, isServedByPhp } from "@/lib/project-server";
-import { ProjectGo } from "@/components/project-go";
-import { ProjectLaravelCli } from "@/components/project-laravel-cli";
-import { ProjectRust } from "@/components/project-rust";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -164,15 +161,6 @@ function ProjectDetailPage() {
             {project.mode === DEV_MODE.NATIVE && (
               <div className="col-span-full min-w-0 divide-y border-t px-2">
                 <ProjectServerRow project={project} />
-                {hasProjectProcesses(project) && (
-                  <ProjectLaravelCli key={`cli-${project.id}`} id={project.id} />
-                )}
-                {project.mode === DEV_MODE.NATIVE && project.server === "laravel-go" && (
-                  <ProjectGo key={project.id} id={project.id} />
-                )}
-                {project.mode === DEV_MODE.NATIVE && project.server === "laravel-rust" && (
-                  <ProjectRust key={project.id} id={project.id} />
-                )}
               </div>
             )}
             <div className="col-span-full flex items-center justify-between border-t px-2 pt-2">
