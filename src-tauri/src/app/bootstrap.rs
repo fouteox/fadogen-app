@@ -246,53 +246,8 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use crate::paths;
 
-    #[cfg(all(target_os = "linux", feature = "webdriver"))]
-    {
-        use gtk::glib::prelude::ObjectExt;
-        use gtk::glib::subclass::SignalId;
-        use gtk::prelude::WidgetExt;
-        use tauri::Listener;
-
-        let handle = app.handle().clone();
-        app.listen("probe:port", move |event| {
-            let Ok(mode) = serde_json::from_str::<String>(event.payload()) else {
-                return;
-            };
-            let app = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                let Some(window) = app.get_webview_window("main") else {
-                    return;
-                };
-                let Ok(native) = window.gtk_window() else {
-                    return;
-                };
-                let Some(accessible) = native.accessible() else {
-                    return;
-                };
-                let message = "Enter a whole number from 1 to 65535.";
-                let signal = if mode == "announcement" {
-                    "announcement"
-                } else {
-                    "notification"
-                };
-                let Some(id) = SignalId::lookup(signal, accessible.type_()) else {
-                    let _ = window.eval("document.body.dataset.signal='unsupported';");
-                    return;
-                };
-                if signal == "announcement" {
-                    accessible.emit::<()>(id, &[&message]);
-                } else {
-                    let level = if mode == "polite" {
-                        gtk::atk::ffi::ATK_LIVE_POLITE
-                    } else {
-                        gtk::atk::ffi::ATK_LIVE_ASSERTIVE
-                    };
-                    accessible.emit::<()>(id, &[&message, &level]);
-                }
-                let _ = window.eval("document.body.dataset.signal='sent';");
-            });
-        });
-    }
+    #[cfg(target_os = "linux")]
+    super::window::listen_for_port_errors(app.handle());
 
     paths::init_app_handle(app.handle())
         .map_err(|error| format!("Failed to initialize app handle: {error}"))?;

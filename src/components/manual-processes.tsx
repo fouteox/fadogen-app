@@ -12,6 +12,7 @@ import {
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
 import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
+import { isLinux } from "@/lib/platform";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -84,18 +85,9 @@ export function ManualProcesses({
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
   const issue = form && manualProcessIssue(form);
-  const method = document.body.dataset.probe?.replace(/^save-/, "");
   const validation = (field: string) =>
     submitted && issue?.field === field
-      ? field === "port" && method
-        ? {
-            "aria-invalid": true,
-            "aria-label": method === "name" || method === "both" ? t("Port") : undefined,
-            "aria-labelledby": method === "linked" ? `${fieldId}-label` : undefined,
-            "aria-errormessage": method === "both" ? undefined : portErrorId,
-            "aria-describedby": method === "both" ? portErrorId : undefined,
-          }
-        : { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
+      ? { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
       : {};
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
@@ -184,12 +176,17 @@ export function ManualProcesses({
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
               flushSync(() => setSubmitted(true));
-              event.currentTarget
-                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                ?.focus();
-              const probe = document.body.dataset.probe;
-              if (issue.field === "port" && probe) {
-                void emit("probe:port", probe.replace(/^save-/, ""));
+              const field = event.currentTarget.querySelector<HTMLInputElement>(
+                `[name="${issue.field}"]`,
+              );
+              if (issue.field === "port" && field === document.activeElement && isLinux()) {
+                void emit("process:invalid-port", t("Enter a whole number from 1 to 65535.")).catch(
+                  () => {
+                    // The inline description remains available if the native event fails.
+                  },
+                );
+              } else {
+                field?.focus();
               }
               return;
             }
@@ -212,7 +209,7 @@ export function ManualProcesses({
                 name="name"
                 autoFocus
                 {...validation("name")}
-                required
+                aria-required="true"
                 value={editor.draft.name}
                 onChange={(event) => update({ name: event.target.value })}
               />
@@ -225,7 +222,7 @@ export function ManualProcesses({
                 id={`${fieldId}-command`}
                 name="command"
                 {...validation("command")}
-                required
+                aria-required="true"
                 value={editor.draft.command}
                 onChange={(event) => update({ command: event.target.value })}
                 placeholder="npm run dev"
@@ -233,14 +230,8 @@ export function ManualProcesses({
             </div>
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
-                <span id={`${fieldId}-label`}>{t("Port")}</span>
-                <span
-                  className="text-muted-foreground"
-                  aria-hidden={method === "hidden" && submitted && issue?.field === "port"}
-                >
-                  {" "}
-                  · 1-65535
-                </span>
+                {t("Port")}
+                <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
                 id={`${fieldId}-port`}
@@ -248,7 +239,7 @@ export function ManualProcesses({
                 inputMode="numeric"
                 {...validation("port")}
                 value={editor.draft.port}
-                required={editor.draft.serves_domain}
+                aria-required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
               {submitted && issue?.field === "port" && (
