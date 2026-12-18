@@ -31,7 +31,7 @@ export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarPro
       {/* Left: Back + Title */}
       <div className="flex items-center gap-2 flex-1 min-w-0">
         {(showBack || onBack) && (
-          <GlassIconButton title={t("Back")} onClick={handleBack}>
+          <GlassIconButton className="shrink-0" title={t("Back")} onClick={handleBack}>
             <ChevronLeft className="size-5" strokeWidth={1.5} />
           </GlassIconButton>
         )}
