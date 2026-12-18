@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { Tabs } from "@base-ui/react/tabs";
 import { Plus, Terminal } from "lucide-react";
-import type { ProcessView, Project } from "@/bindings";
+
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ManualProcesses } from "@/components/manual-processes";
@@ -13,8 +13,8 @@ import {
   StateIcon,
   type IndicatorState,
 } from "@/components/projects/workspace-controls";
-import { type buildDetails, canStartProcess, serverIndicator } from "@/lib/project-workspace";
-import { isServedByPhp } from "@/lib/project-server";
+import { canStartProcess } from "@/lib/project-workspace";
+import { processJournal, type JournalInput } from "@/lib/process-journal";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Pane = { name: string; label: string; state: IndicatorState };
@@ -105,17 +105,14 @@ function ProcessManager({ id, add }: { id: string; add: boolean }) {
   );
 }
 
-export interface ProcessPanelProps {
-  project: Project;
-  rows: ProcessView[];
+export interface ProcessPanelProps extends JournalInput {
   busy: boolean;
   error: unknown;
   change: (start: boolean, name?: string) => void;
-  details: ReturnType<typeof buildDetails>;
+
   add: boolean;
-  preparing?: boolean;
+
   startedAt?: number;
-  phpState: IndicatorState;
 }
 export function ProjectProcesses({
   project,
@@ -131,7 +128,6 @@ export function ProjectProcesses({
 }: ProcessPanelProps) {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState<string>();
-  const php = isServedByPhp(project);
 
   const label = (name: string) =>
     name === "dev:server"
@@ -141,24 +137,12 @@ export function ProjectProcesses({
         : name === "dev:vite"
           ? "Vite"
           : name;
-  const panes: Pane[] = rows.map((row) => ({
-    name: row.name,
-    label: label(row.name),
-    state:
-      row.name === "dev:server"
-        ? serverIndicator(row.status.state, details, preparing)
-        : row.status.state,
+  const { panes, selected, active, server, output, state, progress, problem, working, canControl } =
+    processJournal({ project, rows, details, phpState, preparing }, chosen);
+  const tabs = panes.map((pane) => ({
+    ...pane,
+    label: pane.name === "dev:php" ? (project.octane ? "Octane" : "PHP") : label(pane.name),
   }));
-  if (php)
-    panes.unshift({ name: "dev:php", label: project.octane ? "Octane" : "PHP", state: phpState });
-  const selected = panes.find((item) => item.name === chosen) ?? panes[0];
-  const active = rows.find((row) => row.name === selected?.name);
-  const server = active?.name === "dev:server";
-  const output = server ? details.output : (active?.output ?? []);
-  const state = selected?.state ?? "stopped";
-  const progress = server && state === "compiling" ? details.progress : undefined;
-  const problem = server && state === "exited" ? details.problem : undefined;
-  const working = state === "starting" || state === "preparing" || state === "compiling";
   const status = {
     running: t("Ready"),
     starting: t("Starting"),
@@ -172,9 +156,6 @@ export function ProjectProcesses({
         : t("Compilation failed")
       : t("Failed"),
     unknown: t("Unknown"),
-    unlinked: t("Server not linked"),
-    linked: t("Linked"),
-    shared: t("Shared publicly"),
   }[state];
   const manage = <ProcessManager id={project.id} add={add} />;
   return (
@@ -188,7 +169,7 @@ export function ProjectProcesses({
         </p>
       )}
       {selected ? (
-        <JournalTabs panes={panes} selected={selected.name} onSelect={setChosen} tools={manage}>
+        <JournalTabs panes={tabs} selected={selected.name} onSelect={setChosen} tools={manage}>
           <div className="shrink-0 border-b px-6 py-1.5 text-[13px]">
             <div className="flex min-h-8 items-center gap-2">
               <div
@@ -216,7 +197,7 @@ export function ProjectProcesses({
                 {output.length > 0 && (
                   <CopyButton label={t("Copy logs")} text={output.join("\n")} />
                 )}
-                {active && state !== "paused" && (!server || rows.length > 1) && (
+                {active && canControl && (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -228,10 +209,10 @@ export function ProjectProcesses({
                       {canStartProcess(active.status.state)
                         ? server
                           ? t("Start server")
-                          : t("Start {{name}}", { name: selected.label })
+                          : t("Start {{name}}", { name: label(selected.name) })
                         : server
                           ? t("Stop server")
-                          : t("Stop {{name}}", { name: selected.label })}
+                          : t("Stop {{name}}", { name: label(selected.name) })}
                     </span>
                   </Button>
                 )}
