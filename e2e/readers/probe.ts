@@ -234,6 +234,38 @@ export async function probeReaders() {
         await delay(800);
       }
     }
+    report.variant = env.ORCA_VARIANT ?? "none";
+    if (linux && env.ORCA_VARIANT === "labels") {
+      await browser.execute(
+        target +
+          `
+        const observer = new MutationObserver(() => {
+          const inputs = document.querySelectorAll('[role=dialog] label > input');
+          if (!inputs.length) return;
+          observer.disconnect();
+          for (const input of inputs) {
+            const label=input.parentElement;
+            input.id="demo-"+input.name;
+            label.htmlFor=input.id;
+            label.after(input);
+          }
+          document.querySelector('[role=dialog] input[name=name]').focus();
+        });
+        observer.observe(document.body,{subtree:true,childList:true});
+        return true;
+      `,
+      );
+    } else if (linux) {
+      await browser.execute(
+        target +
+          `
+        const style=document.createElement('style');
+        style.textContent='[role=dialog], [role=dialog] *,[data-slot=dialog-overlay] {animation:none!important; transition:none!important; backdrop-filter:none!important}';
+        document.head.append(style);
+        return true;
+      `,
+      );
+    }
     let offset = 0;
     report.focus = await moveFocus(() => {
       if (existsSync(file)) offset = readFileSync(file).length;
