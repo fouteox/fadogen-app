@@ -1,3 +1,4 @@
+import { linked, deployed } from "@/test/production";
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -1072,4 +1073,26 @@ test.each([
   await screen.findByText("Sharing");
   expect(screen.queryByRole("combobox", { name: "PHP" }) !== null).toBe(shown);
   expect(screen.queryByText("Versions") !== null).toBe(shown);
+});
+
+test("the project toolbar opens production for the selected project and team", async () => {
+  const { client } = await mount({
+    response: (cmd) => (cmd === "list_http_sites" ? [deployed] : undefined),
+  });
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [linked],
+  });
+  client.setQueryData(projectKeys.list(), [project]);
+  client.setQueryData(projectKeys.detail(project.id), project);
+  await screen.findByText(project.local_url);
+  await go(/app.dev.localhost/, project.name);
+  fireEvent.click(screen.getByRole("radio", { name: /Production/ }));
+  await screen.findByTitle(deployed.image);
+  screen.getByText(linked.configuration.domain);
+  screen.getByRole("button", { name: "Generate workflow" });
+  fireEvent.click(screen.getByRole("radio", { name: /Development/ }));
+  await screen.findByTitle(project.local_url);
+  expect(screen.queryByTitle(deployed.image)).toBeNull();
 });
