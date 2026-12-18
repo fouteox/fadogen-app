@@ -60,6 +60,49 @@ pub fn shutdown_processes(app_handle: &tauri::AppHandle) {
 }
 
 pub fn initiate_quit(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+    static QUIT_PENDING: AtomicBool = AtomicBool::new(false);
+    if SHUTTING_DOWN.load(Ordering::SeqCst) || QUIT_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if app.state::<AppState>().tunnels.read().await.is_empty() {
+            quit_confirmed(&app);
+            return;
+        }
+        let (message, confirm, cancel) = if super::project_feedback::french(&app).await {
+            (
+                "Quitter Fadogen arrêtera les partages en cours. Les liens publics ne fonctionneront plus.",
+                "Quitter et arrêter le partage",
+                "Annuler",
+            )
+        } else {
+            (
+                "Quitting Fadogen will stop sharing. Public links will no longer work.",
+                "Quit and stop sharing",
+                "Cancel",
+            )
+        };
+        app.dialog()
+            .message(message)
+            .title("Fadogen")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                confirm.into(),
+                cancel.into(),
+            ))
+            .show(move |confirmed| {
+                if confirmed {
+                    quit_confirmed(&app);
+                } else {
+                    QUIT_PENDING.store(false, Ordering::SeqCst);
+                }
+            });
+    });
+}
+
+fn quit_confirmed(app: &tauri::AppHandle) {
     if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
         return;
     }
