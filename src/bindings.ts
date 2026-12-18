@@ -318,7 +318,7 @@ export const commands = {
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
 	projectActivity: () => __TAURI_INVOKE<{ [key in string]: ProjectActivity }>("project_activity"),
-	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView[]>("project_processes", { id }),
+	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView_Serialize[]>("project_processes", { id }).then((v) => (v.map(i=>({...i,build:i.build==null?i.build:i.build})) as typeof v)),
 	projectProxyNotice: (id: string) => typedError<{
 	path: string,
 	line: string,
@@ -694,6 +694,16 @@ export type AvailableServiceVersion = {
 export type BlockedSiteSecret = {
 	siteId: string,
 	reason: SecretBlock,
+};
+
+export type BuildProblem = {
+	message: string,
+	location: string | null,
+};
+
+export type BuildProgress = {
+	done: number,
+	total: number,
 };
 
 /**  Caddy process status. */
@@ -1465,10 +1475,20 @@ export type PortValidation =
 /**  Port is assigned to another installed service. */
 { status: "in_use_by_service"; serviceId: string };
 
-export type ProcessView = {
+export type ProcessView = ProcessView_Serialize | ProcessView_Deserialize;
+
+export type ProcessView_Deserialize = {
 	name: string,
 	status: Status,
 	output: string[],
+	build?: ProjectBuild | null,
+};
+
+export type ProcessView_Serialize = {
+	name: string,
+	status: Status,
+	output: string[],
+	build?: ProjectBuild | null,
 };
 
 /**
@@ -1547,6 +1567,16 @@ export type Project = {
 export type ProjectActivity = {
 	compiled: Status | null,
 	ports: { [key in number]: Status },
+};
+
+export type ProjectBuild = {
+	startedAt: number,
+	activity: string | null,
+	progress: BuildProgress | null,
+	duration: string | null,
+	problem: BuildProblem | null,
+	errors: number,
+	watching: boolean,
 };
 
 export type ProjectCreated = {

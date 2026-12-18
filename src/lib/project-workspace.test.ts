@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectFixture } from "@/test/project";
+import { buildFixture, projectFixture } from "@/test/project";
 import type { ManualProcess, ProcessView } from "@/bindings";
 import {
   buildDetails,
@@ -41,6 +41,7 @@ test("the server always comes first, without inventing Vite or a queue on first 
 
   const failed: ProcessView = {
     name: "dev:server",
+    build: buildFixture({ errors: 1, problem: { message: "invalid input", location: null } }),
     output: ["error: invalid input"],
     status: { state: "exited", reason: "compiler error" },
   };
@@ -57,63 +58,26 @@ test("the server always comes first, without inventing Vite or a queue on first 
   expect(waiting.rows).toEqual([failed]);
 });
 
-test("real Cargo counts do not pollute the journal or survive a new build", () => {
-  const lines = ["   Compiling app v1.2.0", "    Building [===>    ] 7/40: app"];
-  const details = buildDetails(lines);
-  expect(details.output).toEqual([lines[0]]);
-  expect(details.progress).toEqual({ done: 7, total: 40 });
-  expect(serverIndicator("starting", details)).toBe("compiling");
-  expect(serverIndicator("starting", buildDetails([]))).toBe("starting");
-  expect(serverIndicator("stopped", details, true)).toBe("preparing");
-  const done = buildDetails([
-    ...lines,
-    "    Finished dev profile in 13.1s",
-    "     Running `target/debug/app`",
-  ]);
-  expect(done.duration).toBe("13.1s");
-  expect(done.progress).toBeUndefined();
-  expect(done.activity).toBeUndefined();
-  expect(buildDetails(["Building [====] 4/4"]).progress).toBeUndefined();
-});
-
-test("Rust and Go errors include a copyable location and clear on a successful rebuild", () => {
-  const rust = [
-    "\x1b[31merror[E0308]\x1b[0m: mismatched types",
-    "  --> src/main.rs:41:3",
-    "error: could not compile app",
-    "[nodemon] app crashed - waiting for file changes before starting...",
-  ];
-  const details = buildDetails(rust);
-  expect(details.errors).toBe(1);
-  expect(buildDetails([...rust, "error[E0425]: cannot find value"]).errors).toBe(2);
-  expect(buildDetails([...rust, "[nodemon] restarting due to changes..."]).errors).toBe(0);
-  expect(details.problem).toEqual({ message: "mismatched types", location: "src/main.rs:41:3" });
-  expect(serverIndicator("starting", details)).toBe("exited");
-  expect(serverIndicator("stopped", details)).toBe("stopped");
-  expect(buildDetails([...rust, "[nodemon] restarting due to changes..."]).problem).toBeUndefined();
-  const go = [".\\main.go:17:8: undefined: server"];
-  expect(buildDetails(go).problem).toEqual({
-    message: "undefined: server",
-    location: ".\\main.go:17:8",
+test("compiler state comes from the supervisor even after the journal rotates", () => {
+  const row: ProcessView = {
+    name: "dev:server",
+    status: { state: "starting" },
+    output: ["unrelated"],
+    build: buildFixture({ activity: "shop", progress: { done: 7, total: 40 } }),
+  };
+  expect(serverIndicator("starting", buildDetails(row))).toBe("compiling");
+  expect(buildDetails(row).progress).toEqual({ done: 7, total: 40 });
+  expect(serverIndicator("stopped", buildDetails(row), true)).toBe("preparing");
+  const go = buildDetails({ ...row, build: buildFixture({ activity: "" }) });
+  expect(serverIndicator("starting", go)).toBe("compiling");
+  expect(go.progress).toBeUndefined();
+  const waiting = buildDetails({
+    ...row,
+    build: buildFixture({ duration: "13.1s" }),
+    output: ["Compiling old", "error: old", "\x1b[31mready\x1b[0m"],
   });
-  expect(buildDetails([...go, "running..."]).problem).toBeUndefined();
-  expect(serverIndicator("running", buildDetails(["error: an ordinary runtime message"]))).toBe(
-    "running",
-  );
-});
-
-test("Air reports compilation without a fractional estimate and then waits for the port", () => {
-  const lines = ["building...", "example.org/test"];
-  const building = buildDetails(lines);
-  expect(serverIndicator("starting", building)).toBe("compiling");
-  expect(building.progress).toBeUndefined();
-  const running = buildDetails([...lines, "running..."]);
-  expect(serverIndicator("starting", running)).toBe("starting");
-  expect(serverIndicator("running", running)).toBe("running");
-  expect(
-    serverIndicator(
-      "starting",
-      buildDetails(["Compiling shop", "building...", "main.go:1:5: undefined: shop"]),
-    ),
-  ).toBe("exited");
+  expect(serverIndicator("starting", waiting)).toBe("starting");
+  expect(waiting.duration).toBe("13.1s");
+  expect(waiting.output.at(-1)).toBe("ready");
+  expect(waiting.problem).toBeUndefined();
 });

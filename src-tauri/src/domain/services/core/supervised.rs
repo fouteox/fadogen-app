@@ -2,8 +2,8 @@
 mod output;
 
 use group::Group;
-pub(crate) use output::Output;
 use output::collect_output;
+pub(crate) use output::{LineFilter, Output};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -16,6 +16,14 @@ pub(crate) struct Captured {
 
 impl Captured {
     pub fn spawn(command: &mut Command, prefix: String) -> std::io::Result<Self> {
+        Self::spawn_filtered(command, prefix, None)
+    }
+
+    pub fn spawn_filtered(
+        command: &mut Command,
+        prefix: String,
+        filter: Option<LineFilter>,
+    ) -> std::io::Result<Self> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -25,10 +33,16 @@ impl Captured {
         let output: Output = Arc::default();
         let mut readers = Vec::new();
         if let Some(stdout) = child.stdout.take() {
-            readers.push(collect_output(stdout, prefix.clone(), output.clone()));
+            readers.push(collect_output(
+                stdout,
+                prefix.clone(),
+                output.clone(),
+                filter.clone(),
+                false,
+            ));
         }
         if let Some(stderr) = child.stderr.take() {
-            readers.push(collect_output(stderr, prefix, output.clone()));
+            readers.push(collect_output(stderr, prefix, output.clone(), filter, true));
         }
         Ok(Self {
             child,

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import { projectFixture } from "@/test/project";
+import { buildFixture, projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
 import { withRouter } from "@/test/router";
 import { projectProcesses } from "@/lib/project-workspace";
@@ -23,7 +23,8 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
       {
         name: "dev:server",
         status: { state: "starting" },
-        output: ["Compiling shop", "Building [==>  ] 2/5: shop"],
+        output: ["Compiling shop"],
+        build: buildFixture({ activity: "shop", progress: { done: 2, total: 5 } }),
       },
       { name: "dev:queue", status: { state: "running" }, output: ["Ready for jobs"] },
       { name: "dev:vite", status: { state: "paused" }, output: [] },

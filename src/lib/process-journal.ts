@@ -51,22 +51,31 @@ export interface JournalMemory {
   starts: Map<string, number>;
   offsets: Map<string, number>;
   snapshots: Map<string, string[]>;
+  attempt?: number;
 }
 
 // Keep an observed attempt across preparation, compilation and port binding.
-// The supervisor has no timestamp for work already running on page entry.
+// A new server attempt can start between two observations of the same phase.
 export function observeJournal(
   previous: JournalMemory,
   panes: ReturnType<typeof processJournal>["panes"],
   now: number,
   submittedAt?: number,
+  attempt?: number,
 ): JournalMemory {
   const starts = new Map<string, number>();
+  const restarted =
+    attempt !== undefined && previous.attempt !== undefined && attempt !== previous.attempt;
   for (const { name, state } of panes) {
     if (isStarting(state)) {
+      const server = name === "dev:server";
+      const observed = previous.starts.get(name);
+      const start = state === "preparing" ? submittedAt : server ? attempt : undefined;
       starts.set(
         name,
-        previous.starts.get(name) ?? (state === "preparing" ? submittedAt : undefined) ?? now,
+        server && restarted && state !== "preparing"
+          ? attempt
+          : Math.min(observed ?? now, start ?? now),
       );
     }
   }
@@ -74,17 +83,19 @@ export function observeJournal(
   for (const name of offsets.keys()) {
     if (
       !panes.some((pane) => pane.name === name) ||
+      (restarted && name === "dev:server") ||
       (starts.has(name) && !previous.starts.has(name))
     ) {
       offsets.delete(name);
     }
   }
   if (
+    previous.attempt === attempt &&
     offsets.size === previous.offsets.size &&
     starts.size === previous.starts.size &&
     [...starts].every(([name, time]) => previous.starts.get(name) === time)
   )
     return previous;
   const snapshots = new Map([...previous.snapshots].filter(([name]) => offsets.has(name)));
-  return { starts, offsets, snapshots };
+  return { starts, offsets, snapshots, attempt };
 }

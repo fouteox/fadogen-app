@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import type { AppError, ProcessView, Project, ManualProcess } from "@/bindings";
-import { projectFixture } from "@/test/project";
+import { buildFixture, projectFixture } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { withRouter } from "@/test/router";
 import { team } from "@/test/team";
@@ -119,7 +119,8 @@ test("a polled compiler error replaces progress without offering a second start"
     {
       name: "dev:server",
       status: { state: "starting" },
-      output: ["Compiling atelier", "Building [==>  ] 2/5: atelier"],
+      output: ["Compiling atelier"],
+      build: buildFixture({ activity: "atelier", progress: { done: 2, total: 5 } }),
     },
   ]);
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("2");
@@ -128,6 +129,11 @@ test("a polled compiler error replaces progress without offering a second start"
     {
       name: "dev:server",
       status: { state: "starting" },
+      build: buildFixture({
+        errors: 1,
+        problem: { message: "mismatched types", location: "src/main.rs:3:8" },
+        watching: true,
+      }),
       output: [
         "error[E0308]: mismatched types",
         " --> src/main.rs:3:8",
@@ -228,6 +234,7 @@ test("the project controls name the whole group while the journal targets only t
     {
       name: "dev:server",
       status: { state: "exited", reason: "exit 1" },
+      build: buildFixture({ errors: 1, problem: { message: "failed", location: null } }),
       output: ["error: failed"],
     },
     { name: "dev:queue", status: { state: "running" }, output: ["Ready"] },
@@ -242,7 +249,12 @@ test("the project controls name the whole group while the journal targets only t
 
 test("production preserves the selected process and the server progress summary", async () => {
   const { show, client } = await mount([
-    { name: "dev:server", status: { state: "starting" }, output: ["Building [===> ] 7/40: app"] },
+    {
+      name: "dev:server",
+      status: { state: "starting" },
+      output: [],
+      build: buildFixture({ activity: "app", progress: { done: 7, total: 40 } }),
+    },
     { name: "dev:queue", status: { state: "running" }, output: ["Job complete"] },
   ]);
   fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
