@@ -60,9 +60,18 @@ jobs:
       # may undergo. e2e/wdio.conf.ts refuses to start without it.
       FADOGEN_DISPOSABLE_E2E: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch the same public commit archive if Git is unavailable
+        if: steps.checkout.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 120 \
+            "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" -o "$RUNNER_TEMP/qa.tar.gz"
+          tar -xzf "$RUNNER_TEMP/qa.tar.gz" --strip-components=1
 
       # The packages release.yml builds the app with, then what a first launch
       # needs on a desktop: an X server for a runner that has no display, a
