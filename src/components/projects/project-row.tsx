@@ -102,7 +102,6 @@ function PodRow(props: ProjectRowProps) {
   );
 }
 
-const icons = { php: PhpIcon, "laravel-go": GoIcon, "laravel-rust": RustIcon, custom: CodeXml };
 const linkStyle =
   "rounded-md hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -117,7 +116,14 @@ interface RowProps extends ProjectRowProps {
 function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const { t } = useTranslation();
   const sharing = useTunnelState(project.id).status === "running";
-  const Icon = icons[project.server];
+  const [Icon, language] = (
+    {
+      php: [PhpIcon, "PHP"],
+      "laravel-rust": [RustIcon, "Rust"],
+      "laravel-go": [GoIcon, "Go"],
+      custom: [CodeXml, t("Custom")],
+    } as const
+  )[project.server];
   const params = { id: project.id };
   const development = useRef<HTMLAnchorElement>(null);
   function run(event: MouseEvent, action: () => void) {
@@ -134,7 +140,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const [indicator, label, tone] = (
     {
       running: ["running", t("Running"), "text-success"],
-      served: ["served", t("Served by PHP-FPM"), "text-muted-foreground hover:text-foreground"],
+      served: [null, null, "text-muted-foreground hover:text-foreground"],
       preparing: ["preparing", t("Preparing"), "text-info"],
       starting: ["starting", t("Starting"), "text-info"],
       stopped: ["stopped", t("Stopped"), "text-muted-foreground"],
@@ -158,9 +164,8 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
         to="/projects/$id"
         params={params}
         title={project.name}
-        className={cn(linkStyle, "group flex min-w-0 items-center gap-3 p-1")}
+        className={cn(linkStyle, "group flex min-w-0 items-center p-1")}
       >
-        <Icon className="size-5 shrink-0 text-muted-foreground" />
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere">
             {project.name}
@@ -179,16 +184,26 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           to="/projects/$id"
           params={params}
           ref={development}
+          title={`${t("Development")} · ${language}`}
           search={{ space: "development" }}
           className={cn(linkStyle, "flex min-h-6 items-center gap-1.5 px-1 text-[0.8125rem]", tone)}
         >
           <span className="sr-only">
             {project.name} · {t("Development")}
           </span>
-          <span aria-hidden>
-            <StateIcon state={indicator} />
-          </span>
-          <span className="truncate">{label}</span>
+          <Icon
+            role="img"
+            aria-label={language}
+            className="size-6 shrink-0 text-muted-foreground"
+          />
+          {indicator && (
+            <>
+              <span aria-hidden>
+                <StateIcon state={indicator} />
+              </span>
+              <span className="truncate">{label}</span>
+            </>
+          )}
           {(pending || state === "starting") && (
             <span
               aria-hidden
