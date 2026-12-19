@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,7 +8,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { Toaster, toast } from "sonner";
-import type { AppError } from "@/bindings";
+import { mockCommands, type AppError } from "@/bindings";
 // The translator `main.tsx` initializes, which the mutation callbacks read
 // outside the React tree.
 import "@/i18n";
@@ -41,20 +41,14 @@ afterEach(() => {
  * mocked IPC whose update is refused.
  */
 async function renderDatabases(empty = false) {
-  mockIPC((cmd) => {
-    switch (cmd) {
-      case "update_service":
-        throw GENERATION_REFUSAL;
-      case "list_databases":
-        return empty ? [] : [MARIADB];
-      case "list_caches":
-      case "get_available_services":
-        return [];
-      case "get_datastore_startup_errors":
-        return {};
-      default:
-        return null;
-    }
+  mockCommands({
+    updateService: () => {
+      throw GENERATION_REFUSAL;
+    },
+    listDatabases: () => (empty ? [] : [MARIADB]),
+    listCaches: () => [],
+    getAvailableServices: () => [],
+    getDatastoreStartupErrors: () => ({}),
   });
   const client = testQueryClient();
   client.setQueryData(datastoreKeys.databases(), empty ? [] : [MARIADB]);

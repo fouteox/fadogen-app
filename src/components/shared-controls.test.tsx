@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { z } from "zod/v4";
 import { renderWithProviders } from "@/test/render";
 import { chooseOption } from "@/test/select";
@@ -31,7 +32,7 @@ import {
 afterEach(() => clearMocks());
 const button = (name: string) => screen.getByRole("button", { name });
 test("shared dialog opens from its trigger and closes by both explicit controls", async () => {
-  mockIPC(() => null);
+  mockCommands();
   await renderWithProviders(
     <Dialog>
       <DialogTrigger>Open</DialogTrigger>
@@ -50,7 +51,7 @@ test("shared dialog opens from its trigger and closes by both explicit controls"
   }
 });
 test("shared switch and invalid select keep their descriptions through a form submission", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const saved: unknown[] = [];
   function Sample() {
     const form = useAppForm({
@@ -102,7 +103,7 @@ test("shared switch and invalid select keep their descriptions through a form su
   await waitFor(() => expect(saved).toEqual([{ choice: "demo", flag: true }]));
 });
 test("shared menu groups commit checkbox, radio and nested item changes", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const actions: unknown[] = [];
   await renderWithProviders(
     <DropdownMenu>

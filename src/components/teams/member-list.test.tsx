@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders } from "@/test/render";
 import type { TeamMember } from "@/types";
 import { MemberList } from "./member-list";
@@ -16,7 +17,7 @@ const member: TeamMember = {
 };
 
 test("member management identifies its target and waits for the current identity", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const removed: string[] = [];
   const list = (isAdmin: boolean, currentUserPublicKey?: string) => (
     <MemberList

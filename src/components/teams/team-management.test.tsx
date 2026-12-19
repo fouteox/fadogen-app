@@ -6,9 +6,10 @@ import {
   createRootRoute,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import type { AppError } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type AppError } from "@/bindings";
 import { member, team } from "@/test/team";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { TeamActionDialog } from "./team-action-dialog";
 import { MemberDialog } from "./member-dialog";
@@ -22,9 +23,12 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const change = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const denied: AppError = { kind: "notAdmin", message: "Denied", args: {} };
+const refuse = () => {
+  throw denied;
+};
 
 test.each(["Create", "Join"])("the team chooser closes before entering %s", async (action) => {
-  mockIPC(() => null);
+  mockCommands();
   const events: string[] = [];
   await renderWithProviders(
     <TeamActionDialog
@@ -39,14 +43,8 @@ test.each(["Create", "Join"])("the team chooser closes before entering %s", asyn
 });
 
 test("editing a member rejects a blank name, exposes role selection and reports revoked permissions", async () => {
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "update_member") {
-      calls.push(args);
-      throw denied;
-    }
-    return null;
-  });
+  const { calls } = mockCommands({ updateMember: refuse });
+  mockPlugins({ "plugin:log|log": () => {} });
   const closed: boolean[] = [];
   await renderWithProviders(
     <MemberDialog open member={member} teamId={team.id} onOpenChange={(v) => closed.push(v)} />,
@@ -64,7 +62,10 @@ test("editing a member rejects a blank name, exposes role selection and reports 
   fireEvent.click(button("Save"));
   await screen.findByText("You must be an admin to edit members.");
   expect(calls).toEqual([
-    { teamId: team.id, publicKey: member.publicKey, name: "Robin", role: "admin" },
+    {
+      command: "updateMember",
+      args: { teamId: team.id, publicKey: member.publicKey, name: "Robin", role: "admin" },
+    },
   ]);
   expect(closed).toEqual([]);
   fireEvent.click(button("Cancel"));
@@ -73,14 +74,8 @@ test("editing a member rejects a blank name, exposes role selection and reports 
 
 test("removal identifies the member, keeps a refusal visible and permits cancellation", async () => {
   const closed: boolean[] = [];
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "remove_member") {
-      calls.push(args);
-      throw denied;
-    }
-    return null;
-  });
+  const { calls } = mockCommands({ removeMember: refuse });
+  mockPlugins({ "plugin:log|log": () => {} });
   await renderWithProviders(
     <RemoveMemberDialog
       open
@@ -92,7 +87,9 @@ test("removal identifies the member, keeps a refusal visible and permits cancell
   expect(screen.getByRole("dialog").textContent).toContain(member.name);
   fireEvent.click(button("Remove"));
   await screen.findByText("You must be an admin to remove members.");
-  expect(calls).toEqual([{ teamId: team.id, publicKey: member.publicKey }]);
+  expect(calls).toEqual([
+    { command: "removeMember", args: { teamId: team.id, publicKey: member.publicKey } },
+  ]);
   expect(closed).toEqual([]);
   fireEvent.click(button("Cancel"));
   expect(closed).toEqual([false]);
@@ -100,15 +97,14 @@ test("removal identifies the member, keeps a refusal visible and permits cancell
 
 test("editing a team validates its trimmed name and preserves both values on failure", async () => {
   const closed: boolean[] = [];
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "update_team") {
-      calls.push(args);
-      if (calls.length === 1) throw new Error("Offline");
+  let saves = 0;
+  const { calls } = mockCommands({
+    updateTeam: () => {
+      if (++saves === 1) throw new Error("Offline");
       return { ...team, name: "Atlas", description: "Demo" };
-    }
-    return null;
+    },
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
   await renderWithProviders(
     <RouterContextProvider router={router}>
@@ -127,5 +123,10 @@ test("editing a team validates its trimmed name and preserves both values on fai
   expect(closed).toEqual([]);
   fireEvent.click(button("Save"));
   await waitFor(() => expect(closed).toEqual([false]));
-  expect(calls).toEqual(Array(2).fill({ id: team.id, name: "Atlas", description: "Demo" }));
+  expect(calls).toEqual(
+    Array(2).fill({
+      command: "updateTeam",
+      args: { id: team.id, name: "Atlas", description: "Demo" },
+    }),
+  );
 });

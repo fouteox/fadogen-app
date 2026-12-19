@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders } from "@/test/render";
 import { ConfirmDeleteDialog } from "./confirm-delete-dialog";
 afterEach(() => clearMocks());
 test("cancel gets focus before optional data removal and Escape waits for a pending operation", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const changes: boolean[] = [];
   let attempts = 0;
   const dialog = (isLoading: boolean, error?: string) => (

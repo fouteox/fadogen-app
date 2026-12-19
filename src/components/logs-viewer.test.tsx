@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders } from "@/test/render";
 import { LogsViewer } from "./logs-viewer";
 
 afterEach(() => clearMocks());
 
 test("a batch of lines follows the bottom until the reader scrolls up", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const viewer = (logs: string[]) => <LogsViewer logs={logs} onClear={() => {}} />;
   const { rerender } = await renderWithProviders(viewer([]));
   const region = screen.getByRole("region", { name: "Logs" });
@@ -26,7 +27,7 @@ test("a batch of lines follows the bottom until the reader scrolls up", async ()
 });
 
 test("returning to a process restores only its own reading offset", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const offsets = new Map<string, number>();
   const panel = (name: string, key = name) => (
     <LogsViewer key={key} position={{ name, offsets }} logs={["one", "two"]} />

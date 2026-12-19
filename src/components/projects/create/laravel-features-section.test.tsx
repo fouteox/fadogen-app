@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { NativeBuilds } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type NativeBuilds } from "@/bindings";
 import { useAppForm } from "@/hooks/form";
 import { modeKeys } from "@/lib/query-keys";
 import {
@@ -63,10 +63,11 @@ function Harness({ mode }: { mode: DevMode }) {
 
 /** `builds` is what the backend answers, or the error its read ends on. */
 async function renderSection(mode: DevMode, builds: NativeBuilds | Error, language = "en") {
-  mockIPC((cmd) => {
-    if (cmd !== "get_native_builds") return null;
-    if (builds instanceof Error) throw builds;
-    return builds;
+  mockCommands({
+    getNativeBuilds: () => {
+      if (builds instanceof Error) throw builds;
+      return builds;
+    },
   });
   const client = testQueryClient();
   if (!(builds instanceof Error)) client.setQueryData(modeKeys.nativeBuilds(), builds);
@@ -121,7 +122,7 @@ describe("what the creation form says of a service with no native build", () => 
   });
 
   test("facts read over IPC reach the cards once they land", async () => {
-    mockIPC((cmd) => (cmd === "get_native_builds" ? WINDOWS_BUILDS : null));
+    mockCommands({ getNativeBuilds: () => WINDOWS_BUILDS });
     await renderWithProviders(<Harness mode={Mode.container} />, { client: testQueryClient() });
     await waitFor(() => expect(screen.getByText(WAY_BACK.en[1])).toBeTruthy());
   });
@@ -130,7 +131,7 @@ describe("what the creation form says of a service with no native build", () => 
     // A probe the network failed answered "served", and that answer sits in
     // the cache, still fresh by the app's own 30 seconds. The form must not
     // read it as a fact: the plan of a way back probes at every menu.
-    mockIPC((cmd) => (cmd === "get_native_builds" ? WINDOWS_BUILDS : null));
+    mockCommands({ getNativeBuilds: () => WINDOWS_BUILDS });
     const client = new QueryClient({
       defaultOptions: { queries: { staleTime: 30_000, retry: false } },
     });

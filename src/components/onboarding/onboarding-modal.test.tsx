@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { team } from "@/test/team";
-import type { GeneratedIdentity } from "@/bindings";
+import { mockCommands, type GeneratedIdentity } from "@/bindings";
 import type { UserBlob } from "@/types";
 import { settingsKeys } from "@/lib/query-keys";
 import { SETTINGS } from "@/test/settings";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { OnboardingModal } from "./onboarding-modal";
 
@@ -35,23 +36,18 @@ async function open() {
 }
 test("a failed final save can be retried without creating the team or personal data twice", async () => {
   const finalSave = Promise.withResolvers<never>();
-  const calls: string[] = [];
   let saves = 0;
-  mockIPC((cmd, args) => {
-    if (cmd.startsWith("plugin:")) return null;
-    calls.push(cmd);
-    if (cmd === "generate_age_key") return identity;
-    if (cmd === "create_team") return team;
-    if (cmd === "update_settings") {
-      if (++saves === 1) {
-        expect(args).toEqual({ updates: { userName: "Camille" } });
-        return { ...initial, userName: "Camille" };
-      }
+  const { calls } = mockCommands({
+    generateAgeKey: () => identity,
+    createUserBlob: () => null,
+    createTeam: () => team,
+    updateSettings: () => {
+      if (++saves === 1) return { ...initial, userName: "Camille" };
       if (saves === 2) return finalSave.promise;
       return { ...initial, userName: "Camille", onboardingCompleted: true };
-    }
-    return null;
+    },
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   await open();
   fireEvent.click(button("No, I'm new"));
   const input = await screen.findByRole("textbox", { name: /Your name/ });
@@ -71,31 +67,29 @@ test("a failed final save can be retried without creating the team or personal d
   await screen.findByRole("alert");
   fireEvent.click(button("Retry"));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-  expect(calls).toEqual([
-    "generate_age_key",
-    "update_settings",
-    "create_user_blob",
-    "create_team",
-    "update_settings",
-    "update_settings",
+  expect(calls.map(({ command }) => command)).toEqual([
+    "generateAgeKey",
+    "updateSettings",
+    "createUserBlob",
+    "createTeam",
+    "updateSettings",
+    "updateSettings",
   ]);
+  expect(calls[1].args).toEqual({ updates: { userName: "Camille" } });
 });
 
 test("recovery keeps the selected file and phrase stable until the full import finishes", async () => {
-  const calls: Array<[string, unknown]> = [];
   const key = Promise.withResolvers<string>();
   let saves = 0;
   let picks = 0;
-  mockIPC((cmd, args) => {
-    calls.push([cmd, args]);
-    if (cmd === "pick_blob_file") return ++picks === 1 ? null : "C:\\Backups\\sample.fadogen";
-    if (cmd === "import_from_mnemonic") return key.promise;
-    if (cmd === "import_user_blob_from_file") return backup;
-    if (cmd === "update_settings") {
+  const { calls } = mockCommands({
+    pickBlobFile: () => (++picks === 1 ? null : "C:\\Backups\\sample.fadogen"),
+    importFromMnemonic: () => key.promise,
+    importUserBlobFromFile: () => backup,
+    updateSettings: () => {
       if (++saves === 1) throw new Error("Cannot finish");
       return { ...initial, onboardingCompleted: true };
-    }
-    return null;
+    },
   });
   await open();
   fireEvent.click(button("Yes, I have a key"));
@@ -113,24 +107,27 @@ test("recovery keeps the selected file and phrase stable until the full import f
   await screen.findByText("sample.fadogen");
   fireEvent.click(button("Import"));
   await waitFor(() => expect(calls.length).toBe(3));
-  expect(calls[2]).toEqual(["import_from_mnemonic", { mnemonic: identity.mnemonic }]);
+  expect(calls[2]).toEqual({
+    command: "importFromMnemonic",
+    args: { mnemonic: identity.mnemonic },
+  });
   for (const control of [phrase, pick, button("Back")])
     expect(control.hasAttribute("disabled")).toBe(true);
   await act(async () => key.resolve("example"));
   await screen.findByRole("alert");
   expect((phrase as HTMLTextAreaElement).value).toBe("");
-  expect(calls[3]).toEqual([
-    "import_user_blob_from_file",
-    { filePath: "C:\\Backups\\sample.fadogen" },
-  ]);
+  expect(calls[3]).toEqual({
+    command: "importUserBlobFromFile",
+    args: { filePath: "C:\\Backups\\sample.fadogen" },
+  });
   fireEvent.click(button("Retry"));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-  expect(calls.map(([cmd]) => cmd)).toEqual([
-    "pick_blob_file",
-    "pick_blob_file",
-    "import_from_mnemonic",
-    "import_user_blob_from_file",
-    "update_settings",
-    "update_settings",
+  expect(calls.map(({ command }) => command)).toEqual([
+    "pickBlobFile",
+    "pickBlobFile",
+    "importFromMnemonic",
+    "importUserBlobFromFile",
+    "updateSettings",
+    "updateSettings",
   ]);
 });

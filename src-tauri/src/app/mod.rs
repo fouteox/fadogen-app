@@ -31,6 +31,9 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         // A command that fails resolves to `{ status: "error", error }`, the
         // shape the frontend reads, where the default rejects the promise.
         .error_handling(tauri_specta::ErrorHandlingMode::Result)
+        // Adds `mockCommands`, which the frontend tests stub the backend with. The
+        // app never calls it, so the bundler leaves it out of the build.
+        .mocks()
         .commands(tauri_specta::collect_commands![
             // App commands
             crate::commands::app::consume_initial_minimize,

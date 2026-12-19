@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
+import { mockPlugins } from "@/test/plugins";
 import { chooseOption } from "@/test/select";
 import { serverKeys, integrationKeys } from "@/lib/query-keys";
 import { ProviderCard } from "./provider-card";
@@ -26,12 +28,8 @@ const integration: Integration = {
 };
 
 test("saving credentials keeps the editor open and prevents competing deletion", async () => {
-  const pending = Promise.withResolvers<null>();
-  const commands: string[] = [];
-  mockIPC((command) => {
-    commands.push(command);
-    return pending.promise;
-  });
+  const pending = Promise.withResolvers<Integration>();
+  const { calls } = mockCommands({ updateIntegration: () => pending.promise });
   const closed: boolean[] = [];
   await renderWithProviders(
     <IntegrationDialog
@@ -52,17 +50,13 @@ test("saving credentials keeps the editor open and prevents competing deletion",
   expect(key.closest("fieldset")?.disabled).toBe(true);
   fireEvent.keyDown(cancel, { key: "Escape" });
   expect(closed).toEqual([]);
-  expect(commands).toEqual(["update_integration"]);
-  await act(async () => pending.resolve(null));
+  expect(calls.map(({ command }) => command)).toEqual(["updateIntegration"]);
+  await act(async () => pending.resolve(integration));
   await waitFor(() => expect(closed).toEqual([false]));
 });
 
 test("a missing API key is described by the validation message without any call", async () => {
-  const calls: string[] = [];
-  mockIPC((command) => {
-    calls.push(command);
-    return null;
-  });
+  const { calls } = mockCommands();
   await renderWithProviders(
     <IntegrationDialog open provider={provider} integration={null} onOpenChange={() => {}} />,
     { language: "fr" },
@@ -77,14 +71,12 @@ test("a missing API key is described by the validation message without any call"
 });
 
 test("Scaleway defaults to Paris, masks both keys and submits the selected region", async () => {
-  const requests: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "add_integration") {
-      requests.push(args);
+  const { calls } = mockCommands({
+    addIntegration: () => {
       throw new Error("offline");
-    }
-    return null;
+    },
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   const scaleway: ProviderInfo = {
     type: "scaleway",
     displayName: "Scaleway",
@@ -111,29 +103,25 @@ test("Scaleway defaults to Paris, masks both keys and submits the selected regio
   }
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   await screen.findByRole("alert");
-  expect(requests).toEqual([
+  expect(calls).toEqual([
     {
-      provider: "scaleway",
-      credentials: {
-        type: "access_key_and_secret",
-        access_key: "sample",
-        secret_key: "example",
-        region: "pl-waw",
+      command: "addIntegration",
+      args: {
+        provider: "scaleway",
+        credentials: {
+          type: "access_key_and_secret",
+          access_key: "sample",
+          secret_key: "example",
+          region: "pl-waw",
+        },
       },
     },
   ]);
 });
 test("Cloudflare help uses the account console and a blank token never leaves the form", async () => {
-  const requests: unknown[] = [],
-    links: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:opener|open_url") links.push(args);
-    if (cmd === "add_integration") {
-      requests.push(args);
-      return integration;
-    }
-    return null;
-  });
+  const links: string[] = [];
+  const { calls } = mockCommands({ addIntegration: () => integration });
+  mockPlugins({ "plugin:opener|open_url": ({ url }) => void links.push(url) });
   let open = true;
   const cf: ProviderInfo = {
     type: "cloudflare",
@@ -152,7 +140,7 @@ test("Cloudflare help uses the account console and a blank token never leaves th
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Open Cloudflare dashboard" }));
-  expect(links[0]).toMatchObject({ url: "https://dash.cloudflare.com/?to=/:account/api-tokens" });
+  expect(links).toEqual(["https://dash.cloudflare.com/?to=/:account/api-tokens"]);
   const token = screen.getByLabelText("API Token") as HTMLInputElement;
   expect(token.type).toBe("password");
   const connect = screen.getByRole("button", { name: "Connect" });
@@ -160,24 +148,23 @@ test("Cloudflare help uses the account console and a blank token never leaves th
   await act(async () => {
     fireEvent.click(connect);
   });
-  expect(requests.length).toBe(0);
+  expect(calls.length).toBe(0);
   expect(token.getAttribute("aria-invalid")).toBe("true");
   fireEvent.change(token, { target: { value: "sample" } });
   fireEvent.click(connect);
   await waitFor(() => expect(open).toBe(false));
-  expect(requests).toEqual([
-    { provider: "cloudflare", credentials: { type: "bearer_token", token: "sample" } },
+  expect(calls).toEqual([
+    {
+      command: "addIntegration",
+      args: { provider: "cloudflare", credentials: { type: "bearer_token", token: "sample" } },
+    },
   ]);
 });
 test("provider card opens the editor and cancelling deletion keeps the editor", async () => {
   const client = testQueryClient();
   client.setQueryData(serverKeys.forIntegration(integration.id), []);
   client.setQueryData(integrationKeys.providerCapabilities(provider.type), provider.capabilities);
-  const calls: string[] = [];
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    return null;
-  });
+  const { calls } = mockCommands();
   let clicks = 0;
   const { rerender } = await renderWithProviders(
     <ProviderCard provider={provider} integration={integration} onClick={() => clicks++} />,
@@ -198,5 +185,5 @@ test("provider card opens the editor and cancelling deletion keeps the editor", 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByText("Delete integration") === null).toBe(true));
   expect(screen.getByLabelText("API Key").tagName).toBe("INPUT");
-  expect(calls.includes("delete_integration")).toBe(false);
+  expect(calls).toEqual([]);
 });

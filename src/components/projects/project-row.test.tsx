@@ -1,17 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { NativeOctaneState, ProjectPodState } from "@/bindings";
+import { mockCommands, type NativeOctaneState, type ProjectPodState } from "@/bindings";
 import type { PhpVersion, Project } from "@/types";
 import { ProjectRow } from "./project-row";
 import { modeKeys, phpKeys, projectKeys, tunnelKeys } from "@/lib/query-keys";
 import { projectLinks } from "@/lib/project-list";
+import { mockPlugins } from "@/test/plugins";
 import { project, projectFixture } from "@/test/project";
 import { linked } from "@/test/production";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -23,13 +24,11 @@ afterEach(() => {
 });
 
 async function mount(local: Project, setup: (client: ReturnType<typeof testQueryClient>) => void) {
-  const calls: string[] = [];
-  mockIPC((command) => {
-    calls.push(command);
-    if (command === "restart_native_octane_server")
-      return { state: "running", port: 17011 } satisfies NativeOctaneState;
-    if (command === "start_project_processes") throw new Error("Missing compiler");
-    return null;
+  const { calls } = mockCommands({
+    restartNativeOctaneServer: () => ({ state: "running", port: 17011 }),
+    startProjectProcesses: () => {
+      throw new Error("Missing compiler");
+    },
   });
   const client = testQueryClient();
   client.setQueryData(tunnelKeys.statuses(), {});
@@ -57,14 +56,16 @@ test("a native PHP site opens directly and never offers to start shared PHP-FPM"
     latest_patch: null,
     update_available: false,
   };
-  const { calls, client } = await mount(project, (c) => c.setQueryData(phpKeys.versions(), [php]));
+  const { client } = await mount(project, (c) => c.setQueryData(phpKeys.versions(), [php]));
+  const opened: string[] = [];
+  mockPlugins({ "plugin:opener|open_url": ({ url }) => void opened.push(url) });
   const service = screen.getByRole("link", { name: /Development.*Served by PHP-FPM/ });
   expect(service.classList.contains("text-muted-foreground")).toBe(true);
   expect(service.querySelector(".text-success") === null).toBe(true);
   expect(service.querySelector("svg.lucide-monitor") !== null).toBe(true);
   screen.getByText(linked.configuration.domain);
   fireEvent.click(screen.getByRole("button", { name: "Open site app" }));
-  await waitFor(() => expect(calls.includes("plugin:opener|open_url")).toBe(true));
+  await waitFor(() => expect(opened).toEqual(["https://app.dev.localhost"]));
   client.setQueryData(phpKeys.versions(), [{ ...php, fpm_status: "stopped" }]);
   await screen.findByRole("link", { name: /Development.*Stopped/ });
   expect(screen.queryByRole("button", { name: "Start app" }) === null).toBe(true);
@@ -79,8 +80,7 @@ test("a stopped Octane server uses the restart command instead of project proces
   await screen.findByRole("button", { name: "Open site app" });
   const running = screen.getByRole("link", { name: /Development.*Running/ });
   expect(running.classList.contains("text-success")).toBe(true);
-  expect(calls.includes("restart_native_octane_server")).toBe(true);
-  expect(calls.includes("start_project_processes")).toBe(false);
+  expect(calls).toEqual([{ command: "restartNativeOctaneServer", args: { id: project.id } }]);
 });
 
 test("a container awaiting data copy keeps the start gesture in the project", async () => {

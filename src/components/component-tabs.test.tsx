@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders } from "@/test/render";
 import type { VpPageComponent } from "@/lib/vp-catalog";
 import { ComponentTabs } from "./component-tabs";
@@ -17,7 +18,7 @@ function Sample() {
   );
 }
 test("JavaScript tabs have one tab stop and follow horizontal navigation", async () => {
-  mockIPC(() => null);
+  mockCommands();
   await renderWithProviders(<Sample />);
   const tabs = screen.getAllByRole("tab");
   expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1]);

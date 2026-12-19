@@ -1,15 +1,22 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { ServerRegion, ServerSize, CloudflareZone, SshAgentIdentity } from "@/bindings";
-import type { Integration } from "@/types";
+import {
+  mockCommands,
+  type ServerRegion,
+  type ServerSize,
+  type CloudflareZone,
+  type SshAgentIdentity,
+} from "@/bindings";
+import type { AddCustomServerParams, Integration } from "@/types";
 import { integrationKeys, serverKeys } from "@/lib/query-keys";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { server } from "@/test/server";
 import { chooseOption } from "@/test/select";
@@ -80,7 +87,7 @@ async function mount(client: ReturnType<typeof seed>, custom = false) {
   return () => closed;
 }
 test("SSH works without a VPS and each choice closes the menu before handing off", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const events: string[] = [];
   const menu = (enabled: boolean) => (
     <AddServerChoiceDialog
@@ -100,15 +107,15 @@ test("SSH works without a VPS and each choice closes the menu before handing off
 });
 test("SSH submission keeps passwords separate from agent credentials", async () => {
   const client = seed();
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "list_ssh_agent_identities") return keys;
-    if (cmd === "add_custom_server") {
-      calls.push(args);
+  const submitted: AddCustomServerParams[] = [];
+  mockCommands({
+    listSshAgentIdentities: () => keys,
+    addCustomServer: ({ params }) => {
+      submitted.push(params);
       throw new Error("SSH offline");
-    }
-    return null;
+    },
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   const closed = await mount(client, true);
   expect(screen.getByText("Loading agent keys...").textContent).toBeTruthy();
   await screen.findByRole("combobox", { name: "Agent key" });
@@ -120,15 +127,18 @@ test("SSH submission keeps passwords separate from agent credentials", async () 
   fill("Sudo password", "fake");
   fireEvent.click(button("Add server"));
   await screen.findByRole("alert");
-  expect(calls[0]).toMatchObject({
-    params: { name: "local", username: "demo", sudoPassword: "fake", password: "sample" },
+  expect(submitted[0]).toMatchObject({
+    name: "local",
+    username: "demo",
+    sudoPassword: "fake",
+    password: "sample",
   });
   fireEvent.click(button("SSH agent"));
   await chooseOption("Agent key", /Demo/);
   fireEvent.click(button("Add server"));
-  await waitFor(() => expect(calls.length).toBe(2));
-  expect(calls[1]).toMatchObject({ params: { agentPublicKey: "Demo-key", sudoPassword: "fake" } });
-  expect(JSON.stringify(calls[1])).not.toContain("sample");
+  await waitFor(() => expect(submitted.length).toBe(2));
+  expect(submitted[1]).toMatchObject({ agentPublicKey: "Demo-key", sudoPassword: "fake" });
+  expect(JSON.stringify(submitted[1])).not.toContain("sample");
   await screen.findByRole("alert");
   fireEvent.click(button("Cancel"));
   expect(closed()).toBe(true);
@@ -140,14 +150,12 @@ test("a region change filters plans and a provider change resets both selections
     client.setQueryData(serverKeys.sizes(id), sizes);
   }
   client.setQueryData(serverKeys.cloudflareZones("cloudflare-id"), zones);
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "add_provider_server") {
-      calls.push(args);
+  const { calls } = mockCommands({
+    addProviderServer: () => {
       throw new Error("offline");
-    }
-    return null;
+    },
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   const closed = await mount(client);
   fill("Server name", " demo ");
   await chooseOption("Provider", /hetzner/);
@@ -169,16 +177,19 @@ test("a region change filters plans and a provider change resets both selections
   await screen.findByRole("alert");
   expect(calls).toEqual([
     {
-      params: {
-        name: "demo",
-        regionSlug: "pa",
-        sizeSlug: "s",
-        integrationId: "vultr-id",
-        tunnel: {
-          integrationId: "cloudflare-id",
-          zoneId: "zone",
-          zoneName: "example.org",
-          sshSubdomain: "dev",
+      command: "addProviderServer",
+      args: {
+        params: {
+          name: "demo",
+          regionSlug: "pa",
+          sizeSlug: "s",
+          integrationId: "vultr-id",
+          tunnel: {
+            integrationId: "cloudflare-id",
+            zoneId: "zone",
+            zoneName: "example.org",
+            sshSubdomain: "dev",
+          },
         },
       },
     },
@@ -203,14 +214,12 @@ test("loading, failed and empty catalogues keep server creation unavailable", as
   const client = seed();
   client.setQueryData(integrationKeys.list(), [integrations[0], integrations[2]]);
   const response = Promise.withResolvers<never>();
-  const called = new Set<string>();
-  mockIPC((cmd) => {
-    if (["list_server_regions", "list_server_sizes", "list_cloudflare_zones"].includes(cmd)) {
-      if (called.has(cmd)) return [];
-      called.add(cmd);
-      return response.promise;
-    }
-    return null;
+  let offline = true;
+  const catalogue = () => (offline ? response.promise : []);
+  mockCommands({
+    listServerRegions: catalogue,
+    listServerSizes: catalogue,
+    listCloudflareZones: catalogue,
   });
   await mount(client);
   fireEvent.click(screen.getByRole("switch", { name: "Cloudflare tunnel" }));
@@ -219,6 +228,7 @@ test("loading, failed and empty catalogues keep server creation unavailable", as
   response.reject(new Error("offline"));
   await waitFor(() => expect(screen.queryAllByRole("alert").length).toBe(3));
   expect(button("Create server").hasAttribute("disabled")).toBe(true);
+  offline = false;
   for (const label of ["Region", "Size", "Domain"]) fireEvent.click(button("Retry " + label));
   await screen.findByText("No regions available.");
   await screen.findByText("No sizes available for this selection.");
@@ -233,13 +243,10 @@ test("loading, failed and empty catalogues keep server creation unavailable", as
   expect(toggle.getAttribute("aria-checked")).toBe("false");
 });
 test("rename rejects an unchanged or blank name and allows cancellation after an error", async () => {
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "rename_server") {
-      calls.push(args);
+  const { calls } = mockCommands({
+    renameServer: () => {
       throw new Error("offline");
-    }
-    return null;
+    },
   });
   let open = true;
   await renderWithProviders(
@@ -257,20 +264,18 @@ test("rename rejects an unchanged or blank name and allows cancellation after an
   fill("Server name", " edited ");
   fireEvent.click(button("Save"));
   await screen.findByRole("alert");
-  expect(calls).toEqual([{ serverId: server.id, name: "edited" }]);
+  expect(calls).toEqual([
+    { command: "renameServer", args: { serverId: server.id, name: "edited" } },
+  ]);
   expect(open).toBe(true);
   fireEvent.click(button("Cancel"));
   expect(open).toBe(false);
 });
 test("managed deletion warns, locks the dialog while pending and can be retried after refusal", async () => {
-  const calls: unknown[] = [];
+  let attempts = 0;
   const response = Promise.withResolvers<never>();
-  mockIPC((cmd, args) => {
-    if (cmd === "delete_server") {
-      calls.push(args);
-      if (calls.length === 1) return response.promise;
-    }
-    return null;
+  const { calls } = mockCommands({
+    deleteServer: () => (++attempts === 1 ? response.promise : null),
   });
   let open = true,
     done = 0;
@@ -298,7 +303,10 @@ test("managed deletion warns, locks the dialog while pending and can be retried 
   expect(client.getQueryData(serverKeys.list())).toEqual([server]);
   fireEvent.click(button("Delete"));
   await waitFor(() => expect(done).toBe(1));
-  expect(calls).toEqual([{ serverId: server.id }, { serverId: server.id }]);
+  expect(calls).toEqual([
+    { command: "deleteServer", args: { serverId: server.id } },
+    { command: "deleteServer", args: { serverId: server.id } },
+  ]);
   expect(open).toBe(false);
   expect(client.getQueryData(serverKeys.list())).toEqual([]);
 });

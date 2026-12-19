@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { deployed, linked, workflowFixture } from "@/test/production";
 import { project } from "@/test/project";
@@ -19,11 +20,7 @@ afterEach(() => {
 
 async function mount(workflow: ProductionWorkflow) {
   const calls: WorkflowAction[] = [];
-  const commands: string[] = [];
-  mockIPC((command) => {
-    commands.push(command);
-    return null;
-  });
+  const { calls: commands } = mockCommands();
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), {
     ...team,

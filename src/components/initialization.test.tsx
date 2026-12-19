@@ -1,15 +1,18 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { clearMocks, mockWindows } from "@tauri-apps/api/mocks";
 import {
   createRootRoute,
   createRouter,
   createMemoryHistory,
   RouterContextProvider,
 } from "@tanstack/react-router";
+import { mockCommands } from "@/bindings";
 import i18n from "@/i18n";
 import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
+import { sent } from "@/test/calls";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
 import { settingsKeys } from "@/lib/query-keys";
@@ -22,8 +25,17 @@ afterEach(async () => {
   clearMocks();
 });
 
+/** A startup with no tray to translate and no update to offer. */
+function mockStartupPlugins() {
+  mockPlugins({
+    "plugin:tray|get_by_id": () => null,
+    "plugin:window|show": () => {},
+    "plugin:updater|check": () => null,
+  });
+}
+
 test("a route error offers a reload that invalidates the router and resets the boundary", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
   const invalidate = spyOn(router, "invalidate").mockResolvedValue(undefined);
   let resets = 0;
@@ -45,15 +57,13 @@ test("a route error offers a reload that invalidates the router and resets the b
 
 test("a failed settings read shows the window and allows a reload", async () => {
   mockWindows("main");
-  const calls: string[] = [];
-  mockIPC(
-    (cmd) => {
-      calls.push(cmd);
-      if (cmd === "get_settings") throw new Error("unavailable");
-      return null;
+  let shows = 0;
+  mockCommands({
+    getSettings: () => {
+      throw new Error("unavailable");
     },
-    { shouldMockEvents: true },
-  );
+  });
+  mockPlugins({ "plugin:window|show": () => void shows++ });
   const reload = spyOn(window.location, "reload").mockImplementation(() => {});
   try {
     await act(async () => {
@@ -61,7 +71,7 @@ test("a failed settings read shows the window and allows a reload", async () => 
     });
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(calls.includes("plugin:window|show")).toBe(true);
+    expect(shows).toBeGreaterThan(0);
     expect(screen.queryByText("Home") === null).toBe(true);
   } finally {
     reload.mockRestore();
@@ -72,25 +82,20 @@ test("startup checks certificate trust even if settings report completion", asyn
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
-  const requests: string[] = [];
-  mockIPC(
-    (cmd) => {
-      requests.push(cmd);
-      if (cmd === "get_settings")
-        return { ...SETTINGS, onboardingCompleted: false, language: "en" };
-      if (cmd === "consume_initial_minimize") return false;
-      if (cmd === "get_pki_status") return { status: "NeedsInstallation" };
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
+  const backend = mockCommands({
+    getSettings: () => ({ ...SETTINGS, onboardingCompleted: false, language: "en" }),
+    consumeInitialMinimize: () => false,
+    getPkiStatus: () => ({ status: "NeedsInstallation" }),
+    setupPki: () => null,
+  });
+  mockStartupPlugins();
   try {
     await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
     const proceed = await screen.findByRole("button", { name: "Continue" });
     expect(screen.queryByText("Home") === null).toBe(true);
     fireEvent.click(proceed);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
-    expect(requests.filter((cmd) => cmd === "setup_pki")).toHaveLength(1);
+    expect(sent(backend.calls, "setupPki")).toHaveLength(1);
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -102,25 +107,21 @@ test("a completed profile starts with its saved settings and never replays the e
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
-  const requests: string[] = [];
-  mockIPC(
-    (cmd) => {
-      requests.push(cmd);
-      if (cmd === "get_settings") return { ...SETTINGS, theme: "dark", language: "fr" };
-      if (cmd === "has_age_key" || cmd === "has_user_blob") return true;
-      if (cmd === "consume_initial_minimize") return false;
-      if (cmd === "get_pki_status") return { status: "Ready" };
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
+  const backend = mockCommands({
+    getSettings: () => ({ ...SETTINGS, theme: "dark", language: "fr" }),
+    hasAgeKey: () => true,
+    hasUserBlob: () => true,
+    consumeInitialMinimize: () => false,
+    getPkiStatus: () => ({ status: "Ready" }),
+  });
+  mockStartupPlugins();
   try {
     await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
-    await waitFor(() => expect(requests.includes("get_pki_status")).toBe(true));
+    await waitFor(() => expect(sent(backend.calls, "getPkiStatus").length).toBeGreaterThan(0));
     // The backend starts the services of a completed profile by itself. A
     // second start would race its cleanup of the previous run's processes.
-    expect(requests.filter((cmd) => cmd === "post_onboarding_init")).toHaveLength(0);
+    expect(sent(backend.calls, "postOnboardingInit")).toHaveLength(0);
     expect(initialize.mock.calls).toEqual([["dark"]]);
     expect(i18n.language).toBe("fr");
   } finally {
@@ -134,20 +135,16 @@ test("finishing onboarding starts the backend services once", async () => {
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
-  const requests: string[] = [];
-  mockIPC(
-    (cmd) => {
-      requests.push(cmd);
-      if (cmd === "get_settings")
-        return { ...SETTINGS, onboardingCompleted: false, language: "en" };
-      if (cmd === "has_age_key" || cmd === "has_user_blob") return true;
-      if (cmd === "consume_initial_minimize") return false;
-      if (cmd === "get_pki_status") return { status: "Ready" };
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
-  const starts = () => requests.filter((cmd) => cmd === "post_onboarding_init").length;
+  const backend = mockCommands({
+    getSettings: () => ({ ...SETTINGS, onboardingCompleted: false, language: "en" }),
+    hasAgeKey: () => true,
+    hasUserBlob: () => true,
+    consumeInitialMinimize: () => false,
+    getPkiStatus: () => ({ status: "Ready" }),
+    postOnboardingInit: () => null,
+  });
+  mockStartupPlugins();
+  const starts = () => sent(backend.calls, "postOnboardingInit").length;
   try {
     const { client } = await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));

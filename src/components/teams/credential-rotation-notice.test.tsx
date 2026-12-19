@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { ProviderInfo } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type ProviderInfo } from "@/bindings";
 import type { Integration, Team } from "@/types";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { server } from "@/test/server";
 import { team } from "@/test/team";
@@ -21,11 +22,9 @@ const destinations = {
 };
 const button = (name: string) => screen.getByRole("button", { name });
 test("each named dashboard goes to its own provider and rotation opens the requested editor", async () => {
-  const opened: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:opener|open_url") opened.push(args);
-    return null;
-  });
+  const opened: string[] = [];
+  mockCommands();
+  mockPlugins({ "plugin:opener|open_url": ({ url }) => void opened.push(url) });
   const integrations: Integration[] = Object.keys(destinations).map((key) => ({
     id: key,
     provider: key as Integration["provider"],
@@ -48,7 +47,7 @@ test("each named dashboard goes to its own provider and rotation opens the reque
   );
   for (const [key, url] of Object.entries(destinations)) {
     fireEvent.click(button("Dashboard " + (key === "bunny" ? "Bunny" : key)));
-    expect(opened.at(-1)).toMatchObject({ url });
+    expect(opened.at(-1)).toBe(url);
   }
   expect(opened.length).toBe(8);
   fireEvent.click(button("Rotate token Bunny"));
@@ -57,14 +56,14 @@ test("each named dashboard goes to its own provider and rotation opens the reque
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
 });
 test("failed server rotation blocks acknowledgement, both failures remain dismissible", async () => {
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "acknowledge_credential_rotation" || cmd === "retry_server_rotation") {
-      calls.push(args);
-      throw new Error("offline");
-    }
-    return null;
+  const offline = () => {
+    throw new Error("offline");
+  };
+  const { calls } = mockCommands({
+    retryServerRotation: offline,
+    acknowledgeCredentialRotation: offline,
   });
+  mockPlugins({ "plugin:log|log": () => {} });
   const renderNotice = (rotation: "failed" | "done") => {
     const data: Team = { ...team, rotationRequired: true, servers: [{ ...server, rotation }] };
     return <CredentialRotationNotice team={data} providers={[]} />;
@@ -79,6 +78,9 @@ test("failed server rotation blocks acknowledgement, both failures remain dismis
   fireEvent.click(button("Mark rotation complete"));
   await screen.findByText("offline");
   fireEvent.click(button("Close"));
-  expect(calls).toEqual([{ serverId: server.id }, { teamId: team.id }]);
+  expect(calls).toEqual([
+    { command: "retryServerRotation", args: { serverId: server.id } },
+    { command: "acknowledgeCredentialRotation", args: { teamId: team.id } },
+  ]);
   await waitFor(() => expect(screen.queryByText("offline") === null).toBe(true));
 });

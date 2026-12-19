@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { integrationKeys } from "@/lib/query-keys";
 import { server } from "@/test/server";
@@ -16,10 +17,7 @@ test("certificate setup without certutil requires confirmation and retries once 
   const pending = Promise.withResolvers<never>();
   let calls = 0,
     completed = 0;
-  mockIPC((cmd) => {
-    if (cmd === "setup_pki" && ++calls === 1) return pending.promise;
-    return null;
-  });
+  mockCommands({ setupPki: () => (++calls === 1 ? pending.promise : null) });
   await renderWithProviders(
     <PkiSetupDialog
       status={{ status: "MissingCertutil", install_command: "demo" }}
@@ -43,7 +41,7 @@ test("certificate setup without certutil requires confirmation and retries once 
   expect(calls).toBe(2);
 });
 test("installation and tool progress follow successive events and release their controls", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const { rerender } = await renderWithProviders(
     <InstallProgress downloadProgress={null} isOperating />,
   );
@@ -76,7 +74,7 @@ test("installation and tool progress follow successive events and release their 
   expect(updates).toBe(1);
 });
 test("server provisioning switches from waiting to retry and cancel, with a read-only member view", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const client = testQueryClient();
   client.setQueryData(integrationKeys.providers(), []);
   let retries = 0,

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AvailableServiceVersion, PortValidation } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type AvailableServiceVersion } from "@/bindings";
 import { datastoreKeys } from "@/lib/query-keys";
 import { MARIADB } from "@/test/datastore";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -19,12 +19,14 @@ const available: AvailableServiceVersion[] = ["10", "11"].map((major) => ({
 }));
 const button = (name: string) => screen.getByRole("button", { name });
 async function renderDialog() {
-  const validation: PortValidation = {
-    status: "in_use_by_system",
-    processName: "example",
-    pid: 123,
-  };
-  mockIPC((cmd) => (cmd === "validate_service_port" ? validation : 3306));
+  mockCommands({
+    suggestServicePort: () => 3306,
+    validateServicePort: () => ({
+      status: "in_use_by_system",
+      processName: "example",
+      pid: 123,
+    }),
+  });
   const client = testQueryClient();
   client.setQueryData(datastoreKeys.databases(), []);
   client.setQueryData(datastoreKeys.caches(), []);

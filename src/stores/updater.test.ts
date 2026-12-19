@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
+import { mockPlugins, RELEASE, type DownloadChannel } from "@/test/plugins";
 import { useUpdaterStore } from "./updater";
 
 const state = useUpdaterStore.getState;
-const release = { rid: 7, version: "2.0.0", currentVersion: "1.0.0", rawJson: {} };
 
 afterEach(async () => {
   state().dismiss();
@@ -15,12 +16,15 @@ afterEach(async () => {
 test("a failed installation releases both resources before a fresh check", async () => {
   const closed: number[] = [];
   let checks = 0;
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:updater|check") return checks++ === 0 ? release : null;
-    if (cmd === "plugin:updater|download") return 12;
-    if (cmd === "plugin:updater|install") throw new Error("installation interrupted");
-    if (cmd === "plugin:resources|close") closed.push((args as { rid: number }).rid);
-    return null;
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => (checks++ === 0 ? RELEASE : null),
+    "plugin:updater|download": () => 12,
+    "plugin:updater|install": () => {
+      throw new Error("installation interrupted");
+    },
+    "plugin:resources|close": ({ rid }) => void closed.push(rid),
+    "plugin:log|log": () => {},
   });
   await state().checkForUpdates();
   await state().startDownload();
@@ -33,10 +37,14 @@ test("a failed installation releases both resources before a fresh check", async
 });
 
 test("failed logging cannot prevent recovery from an offline update server", async () => {
-  mockIPC((cmd) => {
-    if (cmd === "plugin:updater|check") throw new Error("offline");
-    if (cmd === "plugin:log|log") throw new Error("logging unavailable");
-    return null;
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => {
+      throw new Error("offline");
+    },
+    "plugin:log|log": () => {
+      throw new Error("logging unavailable");
+    },
   });
   await state().checkForUpdates();
   expect(state().status).toBe("error");
@@ -45,12 +53,16 @@ test("failed logging cannot prevent recovery from an offline update server", asy
 
 test("logging failures do not block installation or restart", async () => {
   let restarted = 0;
-  mockIPC((cmd) => {
-    if (cmd === "plugin:updater|check") return release;
-    if (cmd === "plugin:updater|download") return 12;
-    if (cmd === "plugin:log|log") throw new Error("logging unavailable");
-    if (cmd === "plugin:process|restart") restarted++;
-    return null;
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => RELEASE,
+    "plugin:updater|download": () => 12,
+    "plugin:updater|install": () => {},
+    "plugin:log|log": () => {
+      throw new Error("logging unavailable");
+    },
+    "plugin:resources|close": () => {},
+    "plugin:process|restart": () => void restarted++,
   });
   await state().checkForUpdates();
   await state().startDownload();
@@ -59,32 +71,34 @@ test("logging failures do not block installation or restart", async () => {
 });
 
 test("a dismissed check cannot reappear when its response arrives", async () => {
-  const result = Promise.withResolvers<typeof release>();
+  const result = Promise.withResolvers<typeof RELEASE>();
   const closed: number[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:updater|check") return result.promise;
-    if (cmd === "plugin:resources|close") closed.push((args as { rid: number }).rid);
-    return null;
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => result.promise,
+    "plugin:resources|close": ({ rid }) => void closed.push(rid),
   });
   const pending = state().checkForUpdates();
   state().dismiss();
-  result.resolve(release);
+  result.resolve(RELEASE);
   await pending;
   expect(state().status).toBe("idle");
   expect(closed).toEqual([7]);
 });
 
 test("late progress from an interrupted transfer cannot affect a retry", async () => {
-  const transfers: Array<{ onmessage: (event: unknown) => void }> = [];
+  const transfers: DownloadChannel[] = [];
   const retry = Promise.withResolvers<number>();
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:updater|check") return release;
-    if (cmd === "plugin:updater|download") {
-      transfers.push((args as { onEvent: (typeof transfers)[number] }).onEvent);
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => RELEASE,
+    "plugin:updater|download": ({ onEvent }) => {
+      transfers.push(onEvent);
       if (transfers.length === 1) throw new Error("offline");
       return retry.promise;
-    }
-    return null;
+    },
+    "plugin:resources|close": () => {},
+    "plugin:log|log": () => {},
   });
   await state().checkForUpdates();
   await state().startDownload();
@@ -108,11 +122,12 @@ test("late progress from an interrupted transfer cannot affect a retry", async (
 
 test("update diagnostics omit private URLs and local paths", async () => {
   const logs: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "plugin:updater|check")
+  mockCommands();
+  mockPlugins({
+    "plugin:updater|check": () => {
       throw new Error("https://example.invalid/?key=synthetic-secret /home/example/file");
-    if (cmd === "plugin:log|log") logs.push(args);
-    return null;
+    },
+    "plugin:log|log": (entry) => void logs.push(entry),
   });
   await state().checkForUpdates();
   expect(logs).toHaveLength(1);

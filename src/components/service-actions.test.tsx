@@ -2,11 +2,12 @@ import { useServiceOpsStore } from "@/stores/service-operations";
 import { withRouter } from "@/test/router";
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { toast } from "sonner";
 import type { GarageStatusResponse, ReverbStatusResponse, TypesenseStatusResponse } from "@/types";
-import type { ServiceCredentials } from "@/bindings";
+import { mockCommands, type ServiceCredentials } from "@/bindings";
 import { datastoreKeys, modeKeys, singletonServiceKeys } from "@/lib/query-keys";
+import { sent } from "@/test/calls";
 import { resetServiceOperations } from "@/test/datastore";
 import { MACOS_BUILDS } from "@/test/platform";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -47,13 +48,10 @@ for (const [id, Component, url] of pages) {
   test(id + " documentation opens separately and the install choice can be cancelled", async () => {
     const client = setup();
     client.setQueryData(singletonServiceKeys[id](), empty);
-    mockIPC((cmd) =>
-      cmd === "get_native_builds"
-        ? MACOS_BUILDS
-        : cmd === "validate_service_port"
-          ? { status: "available" }
-          : empty,
-    );
+    mockCommands({
+      getNativeBuilds: () => MACOS_BUILDS,
+      validateServicePort: () => ({ status: "available" }),
+    });
     await renderWithProviders(withRouter(<Component />), { client });
     const link = screen.getByRole("link", { name: "Learn more" }) as HTMLAnchorElement;
     expect(link.target).toBe("_blank");
@@ -104,22 +102,25 @@ async function garage(status: "running" | "stopped") {
   client.setQueryData(singletonServiceKeys.garage(), snapshot);
   client.setQueryData(singletonServiceKeys.logs("garage"), []);
   client.setQueryData(singletonServiceKeys.credentials("garage"), block);
-  const calls: unknown[] = [],
-    commands: string[] = [];
-  mockIPC((cmd, args) => {
-    commands.push(cmd);
-    if (cmd === "get_native_builds") return MACOS_BUILDS;
-    if (cmd === "get_garage_status") return snapshot;
-    if (cmd === "get_garage_logs") return [];
-    if (cmd === "create_garage_bucket") {
-      calls.push(args);
-      if (calls.length === 1) throw new Error("bucket refused");
-    }
-    if (cmd === "get_garage_credentials" || cmd === "update_garage") throw new Error("offline");
-    return null;
+  const offline = () => {
+    throw new Error("offline");
+  };
+  let buckets = 0;
+  const { calls } = mockCommands({
+    getNativeBuilds: () => MACOS_BUILDS,
+    getGarageStatus: () => snapshot,
+    createGarageBucket: () => {
+      if (++buckets === 1) throw new Error("bucket refused");
+      return null;
+    },
+    getGarageCredentials: offline,
+    checkGarageUpdate: () => snapshot.latestVersion,
+    updateGarage: offline,
+    clearGarageLogs: () => {},
+    startGarage: () => null,
   });
   await renderWithProviders(withRouter(<garagePage.Component />), { client });
-  return { calls, commands, client };
+  return { calls, client };
 }
 test("a bucket refuses blanks, retries after an error and resets when reopened", async () => {
   const { calls } = await garage("running");
@@ -134,7 +135,7 @@ test("a bucket refuses blanks, retries after an error and resets when reopened",
   await screen.findByText("bucket refused");
   fireEvent.click(button("Create"));
   await closed();
-  expect(calls).toEqual([{ name: "demo" }, { name: "demo" }]);
+  expect(sent(calls, "createGarageBucket")).toEqual([{ name: "demo" }, { name: "demo" }]);
   clickTitle("Create bucket");
   expect((screen.getByLabelText("Bucket name") as HTMLInputElement).value).toBe("");
   fireEvent.click(button("Cancel"));
@@ -156,7 +157,7 @@ test("a failed refresh removes stale variables and disables copying", async () =
   await closed();
 });
 test("stopped services expose settings, removal and update controls", async () => {
-  const { commands } = await garage("stopped");
+  const { calls } = await garage("stopped");
   for (const name of ["Configuration", "Remove"]) {
     clickTitle(name);
     await screen.findByRole("dialog");
@@ -165,19 +166,19 @@ test("stopped services expose settings, removal and update controls", async () =
     });
     await closed();
   }
-  expect(commands.includes("remove_garage")).toBe(false);
+  expect(sent(calls, "removeGarage")).toHaveLength(0);
   clickTitle("Check for updates");
-  await waitFor(() => expect(commands.includes("check_garage_update")).toBe(true));
+  await waitFor(() => expect(sent(calls, "checkGarageUpdate")).not.toHaveLength(0));
   await waitFor(() => expect(screen.getByTitle("Update").hasAttribute("disabled")).toBe(false));
   clickTitle("Update");
   await screen.findByText("offline");
-  expect(commands.includes("update_garage")).toBe(true);
+  expect(sent(calls, "updateGarage")).not.toHaveLength(0);
   fireEvent.click(button("Close"));
   await waitFor(() => expect(screen.queryByText("offline") === null).toBe(true));
 });
 
 test("Garage status, logs and progress respond to events and startup", async () => {
-  const { commands, client } = await garage("stopped");
+  const { calls, client } = await garage("stopped");
   const store = useServiceOpsStore.getState();
   await act(async () => {
     store.setDownloadProgress("garage", {
@@ -194,7 +195,7 @@ test("Garage status, logs and progress respond to events and startup", async () 
     store.clearDownloadProgress("garage");
   });
   fireEvent.click(button("Clear logs"));
-  await waitFor(() => expect(commands.includes("clear_garage_logs")).toBe(true));
+  await waitFor(() => expect(sent(calls, "clearGarageLogs")).not.toHaveLength(0));
   fireEvent.click(button("Start"));
-  await waitFor(() => expect(commands.includes("start_garage")).toBe(true));
+  await waitFor(() => expect(sent(calls, "startGarage")).not.toHaveLength(0));
 });

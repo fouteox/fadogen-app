@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { serverKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { Server } from "@/types";
@@ -63,11 +64,11 @@ async function openConfirmation(servers: Server[], language = "en") {
 
 test("a failed refresh blocks deletion even when an empty list had been cached", async () => {
   let failed = true;
-  const calls: string[] = [];
-  mockIPC((command) => {
-    calls.push(command);
-    if (failed) throw new Error("Offline");
-    return [server];
+  const { calls } = mockCommands({
+    getServersForIntegration: () => {
+      if (failed) throw new Error("Offline");
+      return [server];
+    },
   });
   const { client } = await openConfirmation([], "fr");
   await act(async () => {
@@ -78,7 +79,10 @@ test("a failed refresh blocks deletion even when an empty list had been cached",
   failed = false;
   fireEvent.click(screen.getByRole("button", { name: "Réessayer" }));
   expect(await screen.findByText(server.name)).toBeTruthy();
-  expect(calls).toEqual(["get_servers_for_integration", "get_servers_for_integration"]);
+  expect(calls).toEqual([
+    { command: "getServersForIntegration", args: { integrationId: "cloud" } },
+    { command: "getServersForIntegration", args: { integrationId: "cloud" } },
+  ]);
 });
 
 test.each([
@@ -86,12 +90,10 @@ test.each([
   ["Delete integration and servers", "delete"],
   ["Delete", "none"],
 ])("only sends the chosen strategy for %s", async (label, strategy) => {
-  const requests: unknown[] = [];
   const pending = Promise.withResolvers<null>();
-  mockIPC((command, args) => {
-    if (command !== "delete_integration") return [];
-    requests.push(args);
-    return pending.promise;
+  const { calls } = mockCommands({
+    deleteIntegration: () => pending.promise,
+    getServersForIntegration: () => [],
   });
   const { closed } = await openConfirmation(strategy === "none" ? [] : [server]);
   const cancel = screen.getByRole("button", { name: "Cancel" });
@@ -100,7 +102,9 @@ test.each([
   await waitFor(() => expect(cancel.hasAttribute("disabled")).toBe(true));
   fireEvent.keyDown(cancel, { key: "Escape" });
   expect(closed).toEqual([]);
-  expect(requests).toEqual([{ integrationId: "cloud", serverStrategy: strategy }]);
+  expect(calls).toEqual([
+    { command: "deleteIntegration", args: { integrationId: "cloud", serverStrategy: strategy } },
+  ]);
   await act(async () => pending.resolve(null));
   await waitFor(() => expect(closed).toEqual([false]));
 });

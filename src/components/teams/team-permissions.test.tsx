@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import type { Team } from "@/types";
 import { ProjectProduction } from "@/components/projects/project-production";
 import { ServerDetail } from "@/components/servers/server-detail";
@@ -25,13 +26,8 @@ const current: Team = { ...team, servers: [server] };
 
 async function mount(view: "project" | "server") {
   const client = testQueryClient();
-  const writes: string[] = [];
   let resolveTeam = async (): Promise<Team> => current;
-  mockIPC((command) => {
-    if (command === "resolve_current_team") return resolveTeam();
-    writes.push(command);
-    return null;
-  });
+  const { calls } = mockCommands({ resolveCurrentTeam: () => resolveTeam() });
   client.setQueryData(teamKeys.currentTeam(), current);
   client.setQueryData(serverKeys.list(), [server]);
   client.setQueryData(projectKeys.list(), [project]);
@@ -50,7 +46,7 @@ async function mount(view: "project" | "server") {
   const { container } = await renderWithProviders(withRouter(page), { client });
   return {
     container,
-    writes,
+    writes: () => calls.filter(({ command }) => command !== "resolveCurrentTeam"),
     async refresh(next: () => Promise<Team>) {
       resolveTeam = next;
       await client.invalidateQueries({ queryKey: teamKeys.currentTeam() });
@@ -78,7 +74,7 @@ test("a team read failure suspends the draft until the same admin recovers", asy
   await screen.findByText(errorMessage);
   expect(repository.closest("form")!.closest("fieldset")!.disabled).toBe(true);
   fireEvent.submit(container.querySelector("form")!);
-  expect(writes.length).toBe(0);
+  expect(writes().length).toBe(0);
   retry(current);
   await waitFor(() => expect(screen.queryByText(errorMessage) === null).toBe(true));
   expect(screen.getByLabelText<HTMLInputElement>("Domain").value).toBe("demo.example.com");
@@ -86,7 +82,7 @@ test("a team read failure suspends the draft until the same admin recovers", asy
     "ghcr.io/owner/demo",
   );
   expect(document.activeElement === repository).toBe(true);
-  expect(writes.length).toBe(0);
+  expect(writes().length).toBe(0);
 });
 
 test("a confirmed member role discards the previous admin draft", async () => {
@@ -102,7 +98,7 @@ test("a confirmed member role discards the previous admin draft", async () => {
   await refresh(async () => current);
   fireEvent.click(await screen.findByRole("button", { name: "Link to a server" }));
   expect(screen.getByLabelText<HTMLInputElement>("Domain").value).toBe("");
-  expect(writes.length).toBe(0);
+  expect(writes().length).toBe(0);
 });
 
 test("an ordinary server refresh keeps actions until a failed team read closes the dialog", async () => {
@@ -129,7 +125,7 @@ test("an ordinary server refresh keeps actions until a failed team read closes t
   await waitFor(() => expect(screen.queryByText(errorMessage) === null).toBe(true));
   expect(screen.queryByRole("button", { name: "Rename server" }) === null).toBe(true);
   expect(screen.queryByText("Prepare the production proxy") === null).toBe(true);
-  expect(writes.length).toBe(0);
+  expect(writes().length).toBe(0);
 });
 
 test("switching teams after a failed read releases the suspended draft", async () => {
@@ -141,5 +137,5 @@ test("switching teams after a failed read releases the suspended draft", async (
   retry({ ...current, id: "another-team" });
   fireEvent.click(await screen.findByRole("button", { name: "Link to a server" }));
   expect(screen.getByLabelText<HTMLInputElement>("Domain").value).toBe("");
-  expect(writes.length).toBe(0);
+  expect(writes().length).toBe(0);
 });

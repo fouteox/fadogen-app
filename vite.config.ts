@@ -8,6 +8,19 @@ import { FRONTEND_NOTICE } from "./scripts/bundled-licenses";
 
 const host = process.env.TAURI_DEV_HOST;
 
+const MOCK_IPC = {
+  name: "@tauri-apps/api/mocks",
+  importNames: ["mockIPC"],
+  message: "Use `mockCommands` from `@/bindings`, which types every command.",
+};
+const MOCK_COMMANDS = {
+  // Through the alias or a relative path.
+  regex: "/bindings$",
+  importNames: ["mockCommands"],
+  allowTypeImports: true,
+  message: "The backend mock is for tests only.",
+};
+
 // Typed up front: inferred inline, the three plugin return types make the
 // comparison with UserConfig exceed the checker's depth limit (TS2321).
 const plugins: PluginOption[] = [
@@ -27,12 +40,20 @@ export default defineConfig({
   lint: {
     rules: {
       "no-unused-vars": "error",
+      // The generated bindings carry a mock of the backend next to the commands.
+      // Only the tests may reach it, so that no build ever ships it.
+      "no-restricted-imports": ["error", { paths: [MOCK_IPC], patterns: [MOCK_COMMANDS] }],
     },
     overrides: [
+      {
+        files: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+        rules: { "no-restricted-imports": ["error", { paths: [MOCK_IPC] }] },
+      },
       {
         files: ["src/bindings.ts"],
         rules: {
           "no-unused-vars": "off",
+          "no-restricted-imports": "off",
         },
       },
     ],

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { TunnelState } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type TunnelState } from "@/bindings";
 import { tunnelKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { useStopTunnel, useTunnelState } from "./use-tunnels";
@@ -19,7 +19,7 @@ const active: TunnelState = { status: "running", url: "https://preview.example" 
 async function beginStop() {
   const client = testQueryClient();
   const stopped = Promise.withResolvers<null>();
-  mockIPC((cmd) => (cmd === "stop_quick_tunnel" ? stopped.promise : null));
+  mockCommands({ stopQuickTunnel: () => stopped.promise });
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     local: active,
     other: active,

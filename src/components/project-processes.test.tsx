@@ -1,10 +1,11 @@
 import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import type { AppError } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type AppError } from "@/bindings";
 import type { ManualProcess, ProcessView, Project } from "@/types";
 import { buildFixture, projectFixture } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { SETTINGS } from "@/test/settings";
 import { mockPlatform } from "@/test/platform";
 import { withRouter } from "@/test/router";
 import { team } from "@/test/team";
@@ -23,13 +24,14 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 const project: Project = { ...projectFixture(), id: "shop", server: "laravel-rust" };
+/** What a click sends, apart from the reads the page makes on its own. */
+const GESTURES = ["startProjectProcesses", "stopProjectProcesses", "restartNativeOctaneServer"];
 async function mount(
   views: ProcessView[],
   language = "en",
   failure?: AppError,
   save?: () => Promise<null>,
 ) {
-  const calls: unknown[] = [];
   let stored: ManualProcess[] = [];
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), team);
@@ -38,58 +40,56 @@ async function mount(
   client.setQueryData(projectKeys.nativeOctane(project.id), { state: "off" });
   client.setQueryData(phpKeys.versions(), []);
   client.setQueryData(tunnelKeys.statuses(), {});
-  mockIPC((cmd, args) => {
-    if (cmd === "project_processes") return views;
-    if (cmd === "manual_processes") return stored;
-    if (cmd === "save_project_process") {
+  const setState = (name: string, state: "running" | "stopped") => {
+    views = views.map((v) => (v.name === name ? { ...v, status: { state } } : v));
+  };
+  const backend = mockCommands({
+    getProject: ({ id }) => ({ ...project, id }),
+    projectProxyNotice: () => null,
+    detectInstalledIdes: () => [],
+    getSettings: () => SETTINGS,
+    hasGithubToken: () => false,
+    getNativeOctaneState: () => ({ state: "off" }),
+    projectProcesses: () => views,
+    manualProcesses: () => stored,
+    saveProjectProcess: ({ process }) => {
       if (save) return save();
-      stored = [(args as { process: ManualProcess }).process];
+      stored = [{ ...process, port: process.port ?? null }];
       return null;
-    }
-    if (cmd === "restart_native_octane_server") {
-      calls.push([cmd, args]);
-      return { state: "running", port: 17011 };
-    }
-    if (cmd === "detect_installed_ides") return [];
-    if (cmd === "start_project_processes" || cmd === "stop_project_processes") {
-      calls.push([cmd, args]);
+    },
+    restartNativeOctaneServer: () => ({ state: "running", port: 17011 }),
+    startProjectProcesses: (args) => {
       if (failure) throw failure;
-      const name = (args as { name: string | null }).name;
-      const start = cmd === "start_project_processes";
-      if (name)
-        views = views.map((v) =>
-          v.name === name ? { ...v, status: { state: start ? "running" : "stopped" } } : v,
-        );
+      if (args.name) setState(args.name, "running");
       else
-        views = start
-          ? [
-              {
-                name: "dev:server",
-                status: { state: "running" },
-                output: ["listening on loopback"],
-              },
-              {
-                name: "dev:queue",
-                status: { state: "exited", reason: "exit 7" },
-                output: ["queue crashed"],
-              },
-            ]
-          : [];
-    }
-    return null;
+        views = [
+          { name: "dev:server", status: { state: "running" }, output: ["listening on loopback"] },
+          {
+            name: "dev:queue",
+            status: { state: "exited", reason: "exit 7" },
+            output: ["queue crashed"],
+          },
+        ];
+      return null;
+    },
+    stopProjectProcesses: (args) => {
+      if (args.name) setState(args.name, "stopped");
+      else views = [];
+      return null;
+    },
   });
   const render = (p: Project, space?: "development" | "production") =>
     withRouter(<ProjectWorkspace key={p.id} project={p} space={space} onChange={() => {}} />);
   const { rerender } = await renderWithProviders(render(project), { client, language });
   return {
-    calls,
+    gestures: () => backend.calls.filter(({ command }) => GESTURES.includes(command)),
     client,
     show: (p: Project, space?: "development" | "production") => rerender(render(p, space)),
   };
 }
 
 test("a single start runs the stack and keeps process logs separate", async () => {
-  const { calls } = await mount([]);
+  const { gestures } = await mount([]);
   expect(screen.queryByRole("button", { name: "Start server" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
   await screen.findByText("listening on loopback");
@@ -100,14 +100,14 @@ test("a single start runs the stack and keeps process logs separate", async () =
   await waitFor(() =>
     expect(screen.queryByRole("tab", { name: /Queue worker/ }) === null).toBe(true),
   );
-  expect(calls).toEqual([
-    ["start_project_processes", { id: "shop", name: null }],
-    ["stop_project_processes", { id: "shop", name: null }],
+  expect(gestures()).toEqual([
+    { command: "startProjectProcesses", args: { id: "shop", name: null } },
+    { command: "stopProjectProcesses", args: { id: "shop", name: null } },
   ]);
 });
 
 test("stopping one process leaves a start button targeting only that process", async () => {
-  const { calls } = await mount(
+  const { gestures } = await mount(
     ["dev:server", "dev:queue"].map((name) => ({ name, status: { state: "running" }, output: [] })),
   );
   fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
@@ -115,9 +115,9 @@ test("stopping one process leaves a start button targeting only that process", a
   await screen.findByRole("button", { name: "Start all" });
   fireEvent.click(await screen.findByRole("button", { name: "Start Queue worker" }));
   await screen.findByRole("button", { name: "Stop Queue worker" });
-  expect(calls).toEqual([
-    ["stop_project_processes", { id: "shop", name: "dev:queue" }],
-    ["start_project_processes", { id: "shop", name: "dev:queue" }],
+  expect(gestures()).toEqual([
+    { command: "stopProjectProcesses", args: { id: "shop", name: "dev:queue" } },
+    { command: "startProjectProcesses", args: { id: "shop", name: "dev:queue" } },
   ]);
 });
 
@@ -289,7 +289,7 @@ test("Escape cannot hide a rejected save and the draft stays editable", async ()
 });
 
 test("the project controls name the whole group while the journal targets only the failed server", async () => {
-  const { calls } = await mount([
+  const { gestures } = await mount([
     {
       name: "dev:server",
       status: { state: "exited", reason: "exit 1" },
@@ -303,7 +303,9 @@ test("the project controls name the whole group while the journal targets only t
   expect(screen.getByText("Running processes will stay active.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Start server" }));
   await screen.findByRole("button", { name: "Stop server" });
-  expect(calls).toEqual([["start_project_processes", { id: "shop", name: "dev:server" }]]);
+  expect(gestures()).toEqual([
+    { command: "startProjectProcesses", args: { id: "shop", name: "dev:server" } },
+  ]);
 });
 
 test("production preserves the selected process and the server progress summary", async () => {
@@ -334,7 +336,7 @@ test("production preserves the selected process and the server progress summary"
 });
 
 test("an Octane exit exposes its output and retries only this project's server", async () => {
-  const { show, calls, client } = await mount([]);
+  const { show, gestures, client } = await mount([]);
   client.setQueryData(projectKeys.nativeOctane(project.id), {
     state: "exited",
     status: "exit 1",
@@ -346,7 +348,7 @@ test("an Octane exit exposes its output and retries only this project's server",
   expect(screen.getByRole("button", { name: "Copy logs" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Restart Octane" }));
   await screen.findByText("Running on port 17011");
-  expect(calls).toEqual([["restart_native_octane_server", { id: project.id }]]);
+  expect(gestures()).toEqual([{ command: "restartNativeOctaneServer", args: { id: project.id } }]);
   expect(screen.queryByText("Cannot bind to port 17011") === null).toBe(true);
   expect(screen.queryByRole("alert") === null).toBe(true);
 });
