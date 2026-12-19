@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { Toaster, toast } from "sonner";
 import { events, mockCommands, type AvailableServiceVersion } from "@/bindings";
+import * as api from "@/lib/api";
 import { MARIADB } from "@/test/datastore";
 import { chooseOption } from "@/test/select";
 import type { AppError, VpEnvList, WatchedDirectory } from "@/bindings";
@@ -72,7 +73,11 @@ afterEach(async () => {
  * toaster `main.tsx` mounts, with a router for its navigation hooks and a
  * mocked backend whose generation is refused.
  */
-async function renderCreationForm(language = "fr", pending?: Promise<never>) {
+async function renderCreationForm(
+  language = "fr",
+  pending?: Promise<never>,
+  phpVersions = [PHP_84],
+) {
   const destinations: unknown[] = [];
   restorePlatform = mockPlatform("macos");
   const nameCheck = Promise.withResolvers<boolean>();
@@ -95,7 +100,7 @@ async function renderCreationForm(language = "fr", pending?: Promise<never>) {
   ];
   const invoked = () => backend.calls.map(({ command }) => command);
   const client = testQueryClient();
-  client.setQueryData(phpKeys.versions(), [PHP_84]);
+  client.setQueryData(phpKeys.versions(), phpVersions);
   client.setQueryData(vpKeys.envList(), NO_VP_VERSIONS);
   client.setQueryData(watchedDirectoryKeys.list(), [SITES]);
   client.setQueryData(datastoreKeys.databases(), []);
@@ -400,3 +405,39 @@ test("the directory manager opens with or without watched folders", async () => 
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
   }
 });
+
+for (const language of ["rust", "go"] as const) {
+  test(`${language} submits without PHP or hidden Laravel options`, async () => {
+    const generate = spyOn(api, "createHttpProject").mockRejectedValue(SERVICE_CHANGE_REFUSAL);
+    try {
+      const { invoked, answerNameCheck } = await renderCreationForm("fr", undefined, []);
+      choose("database", "mariadb");
+      choose("starterKit", "custom");
+      choose("queueService", "horizon");
+      choose("framework", language);
+      expect(screen.getByText(language === "rust" ? "cargo run" : "go run .")).toBeTruthy();
+      for (const field of ["database", "mode", "starterKit", "queueService", "phpVersion"]) {
+        expect(document.querySelector(`[name="${field}"]`)).toBeNull();
+      }
+      await selectDirectory();
+      fireEvent.change(screen.getByPlaceholderText("my-awesome-project"), {
+        target: { value: "blog" },
+      });
+      await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
+      answerNameCheck(true);
+      const create = screen.getByTitle("Créer");
+      await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(create);
+      await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+      expect(generate.mock.calls[0]?.[0]).toEqual({
+        directory: SITES.id,
+        projectName: "blog",
+        language,
+      });
+      expect(invoked()).not.toContain("createLaravelProject");
+      expect(invoked()).not.toContain("createSymfonyProject");
+    } finally {
+      generate.mockRestore();
+    }
+  });
+}

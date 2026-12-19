@@ -17,6 +17,8 @@ import {
 } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import {
+  RustIcon,
+  GoIcon,
   LaravelIcon,
   SymfonyIcon,
   SQLiteIcon,
@@ -28,6 +30,7 @@ import { sanitizeProjectName } from "@/lib/sanitize-project-name";
 import { checkProjectNameAvailable } from "@/lib/api";
 import { useErrorTranslator } from "@/hooks/form";
 import {
+  isHttpLanguage,
   projectFormOpts,
   frameworkOptions,
   databaseOptions,
@@ -36,6 +39,8 @@ import {
 import type { PhpVersion, WatchedDirectory } from "@/types";
 
 const FRAMEWORK_ICONS: Record<string, React.ReactNode> = {
+  rust: <RustIcon className="size-5" />,
+  go: <GoIcon className="size-5" />,
   laravel: <LaravelIcon className="size-5" />,
   symfony: <SymfonyIcon className="size-5" />,
 };
@@ -233,73 +238,91 @@ export const GeneralSection = withForm({
             )}
           />
 
-          <form.Field
-            name="phpVersion"
-            children={(field) => {
-              const isInvalid = isFieldInvalid(field);
-              return (
-                <div className="flex flex-wrap items-center gap-3">
-                  <FieldLabel htmlFor={field.name}>{t("PHP Version")}</FieldLabel>
-                  {phpVersionOptions.length === 0 ? (
-                    <Link
-                      id={field.name}
-                      to="/php"
-                      aria-invalid={isInvalid}
-                      aria-describedby={isInvalid ? "php-version-error" : undefined}
-                      className="text-sm underline underline-offset-4"
-                    >
-                      {t("Install {{name}}", { name: "PHP" })}
-                    </Link>
-                  ) : (
-                    <Select
-                      name={field.name}
-                      value={field.state.value}
-                      onValueChange={(v) => v && field.handleChange(v)}
-                      items={phpVersionOptions}
-                    >
-                      <SelectTrigger
-                        id={field.name}
-                        aria-invalid={isInvalid}
-                        aria-describedby={isInvalid ? "php-version-error" : undefined}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="min-w-0">
-                        {phpVersionOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                  {isInvalid && (
-                    <FieldError
-                      id="php-version-error"
-                      errors={translateErrors(field.state.meta.errors)}
-                    />
-                  )}
-                </div>
-              );
-            }}
-          />
+          <form.Subscribe
+            selector={(s) => s.values.framework}
+            children={(framework) =>
+              isHttpLanguage(framework) ? (
+                <p className="text-muted-foreground text-sm">
+                  <code>{framework === "rust" ? "cargo run" : "go run ."}</code> ·
+                  http://localhost:8080
+                </p>
+              ) : (
+                <>
+                  <form.Field
+                    name="phpVersion"
+                    children={(field) => {
+                      const isInvalid = isFieldInvalid(field);
+                      return (
+                        <div className="flex flex-wrap items-center gap-3">
+                          <FieldLabel htmlFor={field.name}>{t("PHP Version")}</FieldLabel>
+                          {phpVersionOptions.length === 0 ? (
+                            <Link
+                              id={field.name}
+                              to="/php"
+                              aria-invalid={isInvalid}
+                              aria-describedby={isInvalid ? "php-version-error" : undefined}
+                              className="text-sm underline underline-offset-4"
+                            >
+                              {t("Install {{name}}", { name: "PHP" })}
+                            </Link>
+                          ) : (
+                            <Select
+                              name={field.name}
+                              value={field.state.value}
+                              onValueChange={(v) => v && field.handleChange(v)}
+                              items={phpVersionOptions}
+                            >
+                              <SelectTrigger
+                                id={field.name}
+                                aria-invalid={isInvalid}
+                                aria-describedby={isInvalid ? "php-version-error" : undefined}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="min-w-0">
+                                {phpVersionOptions.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          {isInvalid && (
+                            <FieldError
+                              id="php-version-error"
+                              errors={translateErrors(field.state.meta.errors)}
+                            />
+                          )}
+                        </div>
+                      );
+                    }}
+                  />
 
-          <form.AppField
-            name="mode"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Local mode")}
-                options={localModeOptions}
-                columns={2}
-              />
-            )}
-          />
+                  <form.AppField
+                    name="mode"
+                    children={(field) => (
+                      <field.OptionCardGroupField
+                        label={t("Local mode")}
+                        options={localModeOptions}
+                        columns={2}
+                      />
+                    )}
+                  />
 
-          <form.AppField
-            name="database"
-            children={(field) => (
-              <field.OptionCardGroupField label={t("Database")} options={dbOptions} columns={4} />
-            )}
+                  <form.AppField
+                    name="database"
+                    children={(field) => (
+                      <field.OptionCardGroupField
+                        label={t("Database")}
+                        options={dbOptions}
+                        columns={4}
+                      />
+                    )}
+                  />
+                </>
+              )
+            }
           />
         </FormSection>
         <WatchedDirectoriesDialog open={manageDirectories} onOpenChange={setManageDirectories} />

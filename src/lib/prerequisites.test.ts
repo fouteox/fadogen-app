@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { AvailableServiceVersion } from "@/bindings";
+import type { AvailableServiceVersion, ServiceType } from "@/bindings";
 import type { ServiceVersionInfo } from "@/types";
-import { findOutdatedDatastores } from "./prerequisites";
+import { projectFormOpts } from "@/lib/schemas/project-creation";
+import { getRequiredServiceTypes, findOutdatedDatastores } from "./prerequisites";
 
 function makeInstalled(serviceType: string, major: string, id?: string): ServiceVersionInfo {
   return {
@@ -93,5 +94,40 @@ describe("findOutdatedDatastores", () => {
     const result = findOutdatedDatastores(["mysql"], databases, [], available);
     expect(result).toHaveLength(1);
     expect(result[0].latestAvailable.major).toBe("10");
+  });
+});
+
+describe("native service checks follow the final project choice", () => {
+  for (const framework of ["laravel", "symfony", "rust", "go"] as const) {
+    test(`${framework} with a previously selected Laravel queue`, () => {
+      const values = {
+        ...projectFormOpts.defaultValues,
+        framework,
+        database: "postgresql",
+        queueService: "horizon",
+        queueBackend: "valkey",
+      } as const;
+      const expected: Record<typeof framework, ServiceType[]> = {
+        laravel: ["postgresql", "valkey"],
+        symfony: ["postgresql"],
+        rust: [],
+        go: [],
+      };
+      expect(getRequiredServiceTypes(values)).toEqual(expected[framework]);
+      expect(getRequiredServiceTypes({ ...values, mode: "container" })).toEqual([]);
+    });
+  }
+
+  test("database queues and inactive queues do not request a cache", () => {
+    for (const database of ["sqlite", "mysql", "mariadb", "postgresql"] as const) {
+      const values = { ...projectFormOpts.defaultValues, database };
+      const expected = database === "sqlite" ? [] : [database];
+      expect(
+        getRequiredServiceTypes({ ...values, queueService: "none", queueBackend: "redis" }),
+      ).toEqual(expected);
+      expect(
+        getRequiredServiceTypes({ ...values, queueService: "native", queueBackend: "database" }),
+      ).toEqual(expected);
+    }
   });
 });

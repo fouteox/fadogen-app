@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/bindings";
 import type { AppError, CompilerLanguage, RustAction, ServiceType, VpComponent } from "@/bindings";
 import type {
@@ -12,6 +13,7 @@ import type {
   IntegrationType,
   ManualProcess,
   PhpConfig,
+  Project,
   Result,
   ReverbStatusResponse,
   ServerStrategy,
@@ -192,6 +194,11 @@ export const setupPki = () => commands.setupPki().then(unwrap);
 export const postOnboardingInit = () => commands.postOnboardingInit().then(unwrap);
 
 // Projects
+export const createHttpProject = (request: {
+  directory: string;
+  projectName: string;
+  language: "rust" | "go";
+}) => invoke<Project>("create_http_project", request);
 export const createLaravelProject = (request: CreateLaravelProjectRequest) =>
   commands.createLaravelProject(request).then(unwrap);
 export const createSymfonyProject = (request: CreateSymfonyProjectRequest) =>
