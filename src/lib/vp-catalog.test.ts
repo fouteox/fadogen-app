@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { VpEnvList, VpEnvListRemote } from "@/bindings";
+import type { VpEnvList } from "@/bindings";
+import type { VpEnvListRemote } from "@/types";
 import { buildVpCatalog, VP_COMPONENTS } from "@/lib/vp-catalog";
 
 // Trimmed from `vp env list --json` and `vp env list-remote --json --sort desc`

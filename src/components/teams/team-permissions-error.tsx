@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { UseQueryResult } from "@tanstack/react-query";
-import type { Team } from "@/bindings";
+import type { Team } from "@/types";
 import { getErrorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 

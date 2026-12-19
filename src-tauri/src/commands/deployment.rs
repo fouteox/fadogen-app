@@ -68,7 +68,6 @@ async fn production(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn prepare_production_proxy(
     server_id: String,
     image: String,
@@ -86,7 +85,6 @@ pub async fn prepare_production_proxy(
 /// provider is derived from the NS records of the domain's zone, and the
 /// server must hold that provider's token for the zone.
 #[tauri::command]
-#[specta::specta]
 pub async fn link_http_site(
     server_id: String,
     site: SiteRequest,
@@ -133,7 +131,6 @@ pub async fn link_http_site(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn deploy_http_site(
     server_id: String,
     site_id: String,
@@ -155,7 +152,6 @@ pub async fn deploy_http_site(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn rollback_http_site(
     server_id: String,
     site_id: String,
@@ -168,7 +164,6 @@ pub async fn rollback_http_site(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn list_http_sites(
     server_id: String,
     state: State<'_, AppState>,
@@ -179,7 +174,6 @@ pub async fn list_http_sites(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn remove_http_site(
     server_id: String,
     site_id: String,
@@ -221,7 +215,6 @@ pub async fn remove_http_site(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn generate_site_workflow(
     server_id: String,
     site_id: String,
@@ -239,7 +232,6 @@ pub async fn generate_site_workflow(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn configure_site_deployment_key(
     server_id: String,
     site_id: String,
@@ -265,7 +257,6 @@ pub async fn configure_site_deployment_key(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn export_site_workflow(
     app: tauri::AppHandle,
     server_id: String,
@@ -287,7 +278,6 @@ pub async fn export_site_workflow(
 
 /// Internal preparation only; ordinary deployments still require a stateless image.
 #[tauri::command]
-#[specta::specta]
 pub async fn generate_site_app_secret(
     server_id: String,
     site_id: String,
@@ -302,7 +292,6 @@ pub async fn generate_site_app_secret(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn get_site_app_secret_status(
     server_id: String,
     site_id: String,
@@ -315,7 +304,6 @@ pub async fn get_site_app_secret_status(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn publish_site_app_secret(
     server_id: String,
     site_id: String,
@@ -333,7 +321,6 @@ pub async fn publish_site_app_secret(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn declare_site_secret_incident(
     scope: IncidentScope,
     kind: IncidentKind,

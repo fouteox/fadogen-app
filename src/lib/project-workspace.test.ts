@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { buildFixture, projectFixture } from "@/test/project";
-import type { ManualProcess, ProcessView } from "@/bindings";
+import type { ManualProcess, ProcessView } from "@/types";
 import {
   buildDetails,
   projectProcesses,

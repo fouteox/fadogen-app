@@ -16,7 +16,6 @@ fn integration_service(state: &AppState) -> Result<IntegrationService> {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn add_integration(
     provider: IntegrationType,
     credentials: IntegrationCredentials,
@@ -32,7 +31,6 @@ pub async fn add_integration(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn update_integration(
     integration_id: String,
     provider: IntegrationType,
@@ -49,7 +47,6 @@ pub async fn update_integration(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn delete_integration(
     integration_id: String,
     server_strategy: ServerStrategy,
@@ -65,7 +62,6 @@ pub async fn delete_integration(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn list_integrations(state: State<'_, AppState>) -> Result<Vec<Integration>> {
     let team_id = require_current_team_id(&state).await?;
     Ok(integration_service(&state)?
@@ -74,7 +70,6 @@ pub async fn list_integrations(state: State<'_, AppState>) -> Result<Vec<Integra
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn validate_integration_credentials(
     provider: IntegrationType,
     credentials: IntegrationCredentials,
@@ -84,13 +79,11 @@ pub async fn validate_integration_credentials(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn get_provider_capabilities(provider: IntegrationType) -> Vec<IntegrationCapability> {
     provider.capabilities()
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn get_providers() -> Vec<ProviderInfo> {
     IntegrationType::ALL
         .iter()
@@ -99,7 +92,6 @@ pub fn get_providers() -> Vec<ProviderInfo> {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn list_vps_provider_types() -> Vec<IntegrationType> {
     IntegrationType::ALL
         .iter()

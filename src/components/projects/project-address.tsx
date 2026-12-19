@@ -5,7 +5,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Eye, EyeOff, Globe, LoaderCircle, RefreshCw, Share } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
-import type { Project } from "@/bindings";
+import type { Project } from "@/types";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {

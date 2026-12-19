@@ -9,7 +9,6 @@ use tauri::State;
 
 /// Creates a new team with the given name and optional description.
 #[tauri::command]
-#[specta::specta]
 pub async fn create_team(
     name: String,
     description: Option<String>,
@@ -42,7 +41,6 @@ pub async fn create_team(
 
 /// Lists all teams.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_teams(state: State<'_, AppState>) -> Result<Vec<Team>> {
     let service = service_with_key(&state)?;
     Ok(service.list_teams().await?)
@@ -50,7 +48,6 @@ pub async fn list_teams(state: State<'_, AppState>) -> Result<Vec<Team>> {
 
 /// Gets a team by ID.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_team(id: String, state: State<'_, AppState>) -> Result<Team> {
     let service = service_with_key(&state)?;
     Ok(service.get_team(&id).await?)
@@ -58,7 +55,6 @@ pub async fn get_team(id: String, state: State<'_, AppState>) -> Result<Team> {
 
 /// Updates a team's name and description.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_team(
     id: String,
     name: String,
@@ -79,7 +75,6 @@ pub async fn update_team(
 /// Clears the team's credential-rotation flag after an admin has rotated the
 /// exposed tokens / keys (the counterpart to the flag raised on member removal).
 #[tauri::command]
-#[specta::specta]
 pub async fn acknowledge_credential_rotation(
     team_id: String,
     state: State<'_, AppState>,
@@ -92,7 +87,6 @@ pub async fn acknowledge_credential_rotation(
 
 /// Resolves the current team from persisted selection, with fallback to the first team.
 #[tauri::command]
-#[specta::specta]
 pub async fn resolve_current_team(state: State<'_, AppState>) -> Result<Option<Team>> {
     let service = service_with_key(&state)?;
     Ok(service.resolve_current_team().await?)
@@ -100,7 +94,6 @@ pub async fn resolve_current_team(state: State<'_, AppState>) -> Result<Option<T
 
 /// Persists the selected team ID.
 #[tauri::command]
-#[specta::specta]
 pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let service = TeamService::new(state.db.clone());
     Ok(service.select_team(&id).await?)
@@ -108,7 +101,6 @@ pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
 
 /// Deletes a team by ID.
 #[tauri::command]
-#[specta::specta]
 pub async fn delete_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let secret_key = crate::domain::identity::service::require_private_key()?;
     // The team leaves its topic only once deleted, since the topic announces the tombstones

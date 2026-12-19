@@ -1,4 +1,4 @@
-import type { Team, TeamMember } from "@/bindings";
+import type { Team, TeamMember } from "@/types";
 
 export const team: Team = {
   id: "demo",
@@ -22,4 +22,5 @@ export const member: TeamMember = {
   name: "Camille",
   role: "member",
   addedAt: "2026-01-01",
+  signingIdentity: "",
 };

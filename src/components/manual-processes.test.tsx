@@ -5,7 +5,7 @@ import { mockPlatform } from "@/test/platform";
 import { projectKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { ManualProcesses } from "./manual-processes";
-import type { ManualProcess, ProcessView } from "@/bindings";
+import type { ManualProcess, ProcessView } from "@/types";
 
 let restorePlatform: (() => void) | undefined;
 afterEach(() => {

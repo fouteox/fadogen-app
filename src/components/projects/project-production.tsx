@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Circle, CircleCheck } from "lucide-react";
-import type { DeploymentSite, Project, Server, Team } from "@/bindings";
+import type { DeploymentSite, Project, Server, Team } from "@/types";
 import { TEAM_ROLE } from "@/types";
 import { useGithubConnected } from "@/hooks/queries/use-profile";
 import {

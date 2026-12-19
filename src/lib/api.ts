@@ -1,12 +1,5 @@
 import { commands } from "@/bindings";
-import type {
-  AppError,
-  CompilerLanguage,
-  ManualProcess,
-  RustAction,
-  ServiceType,
-  VpComponent,
-} from "@/bindings";
+import type { AppError, CompilerLanguage, RustAction, ServiceType, VpComponent } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -17,6 +10,7 @@ import type {
   Ide,
   IntegrationCredentials,
   IntegrationType,
+  ManualProcess,
   PhpConfig,
   Result,
   ReverbStatusResponse,
@@ -391,7 +385,7 @@ export const prepareProductionProxy = (serverId: string, image: string) =>
   commands.prepareProductionProxy(serverId, image).then(unwrap);
 export const linkHttpSite = (
   serverId: string,
-  site: import("@/bindings").SiteRequest,
+  site: import("@/types").SiteRequest,
   environment: import("@/bindings").DeploymentEnvironment,
   dns01: boolean,
 ) => commands.linkHttpSite(serverId, site, environment, dns01).then(unwrap);

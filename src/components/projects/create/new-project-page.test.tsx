@@ -11,7 +11,8 @@ import { Toaster, toast } from "sonner";
 import { events, type AvailableServiceVersion } from "@/bindings";
 import { MARIADB } from "@/test/datastore";
 import { chooseOption } from "@/test/select";
-import type { AppError, PhpVersion, VpEnvList, WatchedDirectory } from "@/bindings";
+import type { AppError, VpEnvList, WatchedDirectory } from "@/bindings";
+import type { PhpVersion } from "@/types";
 // The translator `main.tsx` initializes, which the mutation callbacks read
 // outside the React tree.
 import i18n from "@/i18n";

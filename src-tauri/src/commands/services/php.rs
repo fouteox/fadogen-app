@@ -36,14 +36,12 @@ fn require_installed(version: &str) -> Result<()> {
 
 /// Sets the default PHP version.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
     mutation::switch(&state, &version).await
 }
 
 /// Starts PHP-FPM for a specific version.
 #[tauri::command]
-#[specta::specta]
 pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
     require_installed(&version)?;
     Ok(start_fpm_internal(&version, state.php.running_fpm.clone()).await?)
@@ -51,14 +49,12 @@ pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Resul
 
 /// Stops PHP-FPM for a specific version.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
     Ok(stop_fpm_internal(&version, state.php.running_fpm.clone()).await?)
 }
 
 /// Stops all running PHP-FPM processes.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_all_php_fpm(state: State<'_, AppState>) -> Result<()> {
     crate::domain::services::php::manager::stop_all_fpm_internal(state.php.running_fpm.clone())
         .await;
@@ -67,7 +63,6 @@ pub async fn stop_all_php_fpm(state: State<'_, AppState>) -> Result<()> {
 
 /// Gets the status of PHP-FPM for a specific version.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> Result<FpmStatus> {
     let short = paths::version_short(&version);
 
@@ -85,14 +80,12 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
 
 /// Removes an installed PHP version.
 #[tauri::command]
-#[specta::specta]
 pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
     remove_php_version_on(&state, version).await
 }
 
 /// Gets the PHP configuration for a version.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_php_config(
     version: String,
 ) -> Result<crate::domain::services::php::model::PhpConfig> {
@@ -105,7 +98,6 @@ pub async fn get_php_config(
 /// Updates the PHP configuration and restarts PHP-FPM if running, then the
 /// other processes on that version, which read it at their start.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_php_config(
     version: String,
     config: crate::domain::services::php::model::PhpConfig,
@@ -120,7 +112,6 @@ pub async fn update_php_config(
 /// other processes on that version, which keep the replaced runtime loaded
 /// until their next start. On Windows the replaced files go once they have.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
     state
         .php
@@ -177,7 +168,6 @@ async fn restart_version_dependents(state: &AppState, version: &str) -> Result<(
 
 /// Opens the PHP config directory in the system file explorer.
 #[tauri::command]
-#[specta::specta]
 pub async fn open_php_config_dir(version: String) -> Result<()> {
     require_installed(&version)?;
     let config_dir = crate::domain::services::php::config::get_config_dir_path(&version)?;

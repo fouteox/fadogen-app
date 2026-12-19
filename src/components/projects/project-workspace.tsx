@@ -4,7 +4,7 @@ import { useMutationState, useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Play, Settings2 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
-import type { Project } from "@/bindings";
+import type { Project } from "@/types";
 import {
   useManualProcesses,
   useNativeOctaneState,

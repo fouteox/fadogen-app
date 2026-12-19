@@ -23,5 +23,12 @@ export const server: Server = {
   adminPublicKey: null,
   tunnel: null,
   dnsProviders: [{ provider: "cloudflare", zone: "example.org" }],
+  rotatedGeneration: 0,
+  rotationInProgress: false,
+  rotationError: null,
+  previousInitialPublic: null,
+  previousManagedPublic: null,
+  previousAdminPublic: null,
+  rotation: null,
   createdAt: "2026-09-27T00:00:00Z",
 };

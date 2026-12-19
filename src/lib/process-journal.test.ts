@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProcessView, Project } from "@/bindings";
+import type { ProcessView, Project } from "@/types";
 import { buildFixture, projectFixture } from "@/test/project";
 import { projectProcesses } from "./project-workspace";
 import { observeJournal, processJournal } from "./process-journal";

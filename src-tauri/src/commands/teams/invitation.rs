@@ -31,7 +31,6 @@ pub struct CreatedInvitation {
 
 /// Creates a compact invitation code for a team (admin side).
 #[tauri::command]
-#[specta::specta]
 pub async fn create_invitation(
     team_id: String,
     state: State<'_, AppState>,
@@ -81,7 +80,6 @@ pub async fn create_invitation(
 /// Confirms an invitation after verifying the 6-digit SAS (admin side).
 /// On code mismatch, the invitation stays in the HashMap so the admin can retry.
 #[tauri::command]
-#[specta::specta]
 pub async fn confirm_invitation(
     invite_id: String,
     code: String,
@@ -173,7 +171,6 @@ pub async fn confirm_invitation(
 
 /// Cancels a pending invitation (admin side).
 #[tauri::command]
-#[specta::specta]
 pub async fn cancel_invitation(invite_id: String, state: State<'_, AppState>) -> Result<()> {
     let sync_guard = state.sync.read().await;
     let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
@@ -200,7 +197,6 @@ pub struct JoinTeamResult {
 /// This command is long-running: it connects to the admin, sends a join request,
 /// then waits for the admin's decision.
 #[tauri::command]
-#[specta::specta]
 pub async fn join_team(
     invite_code: String,
     display_name: String,

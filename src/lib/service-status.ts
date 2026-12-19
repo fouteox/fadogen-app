@@ -1,5 +1,6 @@
 import i18n, { type TFunction } from "i18next";
-import type { InstallPhase, Support } from "@/bindings";
+import type { InstallPhase } from "@/bindings";
+import type { Support } from "@/types";
 import { SERVICE_STATUS, type ServiceStatus } from "@/types";
 import { cn, formatCalendarDay } from "@/lib/utils";
 

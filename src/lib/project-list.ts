@@ -1,15 +1,7 @@
 import { membersOwedTheirData } from "./copy-due";
 import { isServedByPhp } from "./project-server";
-import type {
-  NativeOctaneState,
-  ProjectPodState,
-  ProjectActivity,
-  DeploymentSite,
-  PhpVersion,
-  Project,
-  Status,
-  UnitStatus,
-} from "@/bindings";
+import type { NativeOctaneState, ProjectPodState, Status } from "@/bindings";
+import type { DeploymentSite, PhpVersion, Project, ProjectActivity, UnitStatus } from "@/types";
 import { projectSites } from "@/lib/deployment-sites";
 import { projectUnitPanel, unitTone } from "@/lib/units";
 

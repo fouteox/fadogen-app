@@ -45,7 +45,6 @@ pub(crate) use version::persist_php_version;
 
 /// Opens a directory picker and watches the selected directory.
 #[tauri::command]
-#[specta::specta]
 pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -95,28 +94,24 @@ pub async fn pick_and_watch_directory(
 
 /// Lists all watched directories.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<WatchedDirectory>> {
     Ok(state.projects.service.list_watched_directories().await?)
 }
 
 /// Removes a watched directory and its projects.
 #[tauri::command]
-#[specta::specta]
 pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) -> Result<()> {
     deletion::remove_watched_directory(id, state).await
 }
 
 /// Lists all projects.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
     Ok(state.projects.service.list_projects().await?)
 }
 
 /// Gets a single project by ID.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Project> {
     Ok(state.projects.service.get_project(&id).await?)
 }
@@ -127,7 +122,6 @@ pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Proje
 /// the divergence of the two storages afterwards (ADR 0025). Silencing it
 /// for every project is a separate settings flag the same dialog offers.
 #[tauri::command]
-#[specta::specta]
 pub async fn acknowledge_project_mode_notice(
     id: String,
     state: State<'_, AppState>,
@@ -145,7 +139,6 @@ async fn native_project(state: &AppState, id: &str, server: ProjectServer) -> Re
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn prepare_laravel_cli(id: String, state: State<'_, AppState>) -> Result<()> {
     let project = state.projects.service.get_project(&id).await?;
     if project.mode != DevMode::Native
@@ -164,13 +157,11 @@ pub async fn prepare_laravel_cli(id: String, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn get_compiler(language: CompilerLanguage) -> Result<Option<CompilerInfo>> {
     Ok(toolchains::inventory::detect(language).await?)
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn prepare_project_go(id: String, state: State<'_, AppState>) -> Result<()> {
     native_project(&state, &id, ProjectServer::LaravelGo).await?;
     toolchains::go::prepare().await?;
@@ -178,7 +169,6 @@ pub async fn prepare_project_go(id: String, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn prepare_project_rust(
     id: String,
     action: RustAction,
@@ -189,7 +179,6 @@ pub async fn prepare_project_rust(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Result<Project> {
     let _mode = state.mode_switch_lock.lock().await;
     let previous = state.projects.service.get_project(&id).await?;
@@ -210,7 +199,6 @@ pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Re
 /// the classic image CMD). The watcher of ADR 0018 is reconciled in both
 /// modes. Before any deposit, the pod's flag waits for the next deposit.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_project_octane(
     id: String,
     octane: bool,
@@ -221,7 +209,6 @@ pub async fn set_project_octane(
 
 /// Updates a project's PHP version.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_project(
     id: String,
     php_version: Option<String>,
@@ -232,14 +219,12 @@ pub async fn update_project(
 
 /// Deletes a project.
 #[tauri::command]
-#[specta::specta]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
     deletion::delete_project(id, state).await
 }
 
 /// Checks if a project name is available in the given watched directory.
 #[tauri::command]
-#[specta::specta]
 pub async fn check_project_name_available(
     watched_directory_id: String,
     project_name: String,
@@ -254,7 +239,6 @@ pub async fn check_project_name_available(
 
 /// Creates a new Laravel project via composer create-project + full configuration pipeline.
 #[tauri::command]
-#[specta::specta]
 pub async fn create_laravel_project(
     request: CreateLaravelProjectRequest,
     state: State<'_, AppState>,
@@ -267,7 +251,6 @@ pub async fn create_laravel_project(
 
 /// Creates a new Symfony project via composer create-project + configuration pipeline.
 #[tauri::command]
-#[specta::specta]
 pub async fn create_symfony_project(
     request: CreateSymfonyProjectRequest,
     state: State<'_, AppState>,

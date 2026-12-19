@@ -7,7 +7,8 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { NativeOctaneState, PhpVersion, Project, ProjectPodState } from "@/bindings";
+import type { NativeOctaneState, ProjectPodState } from "@/bindings";
+import type { PhpVersion, Project } from "@/types";
 import { ProjectRow } from "./project-row";
 import { modeKeys, phpKeys, projectKeys, tunnelKeys } from "@/lib/query-keys";
 import { projectLinks } from "@/lib/project-list";

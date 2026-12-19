@@ -1,4 +1,4 @@
-import type { DeploymentSite, SiteDeployment } from "@/bindings";
+import type { DeploymentSite, SiteDeployment } from "@/types";
 import type { ProductionWorkflow, WorkflowRun } from "@/lib/production-workflow";
 import { project } from "./project";
 import { server } from "./server";
@@ -18,6 +18,7 @@ export const linked: DeploymentSite = {
     greenPort: 18081,
     healthPath: "/ready",
     dns01: { provider: "cloudflare", zone: "example.com", acmeEmail: "ops@example.com" },
+    tunneled: false,
   },
   removalRequested: false,
   removed: false,

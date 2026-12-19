@@ -1,4 +1,5 @@
-import type { Project, TunnelState } from "@/bindings";
+import type { TunnelState } from "@/bindings";
+import type { Project } from "@/types";
 import { hasProjectProcesses, isServedByPhp } from "./project-server";
 
 export function projectOptions(project: Project) {

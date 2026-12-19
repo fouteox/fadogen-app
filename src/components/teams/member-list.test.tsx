@@ -12,6 +12,7 @@ const member: TeamMember = {
   name: "Camille",
   role: "member",
   addedAt: "2026-01-01T10:00:00Z",
+  signingIdentity: "",
 };
 
 test("member management identifies its target and waits for the current identity", async () => {

@@ -31,7 +31,6 @@ pub(crate) use rotation::{
 /// hardens the server, then records the managed user. Progress and logs stream
 /// via `provisioning:progress` / `provisioning:log` events.
 #[tauri::command]
-#[specta::specta]
 pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let service = ServerService::new(service_with_key(&state)?);
@@ -123,7 +122,6 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
 /// zone replaces its file. Progress and logs stream over the provisioning
 /// events.
 #[tauri::command]
-#[specta::specta]
 pub async fn configure_server_dns_provider(
     server_id: String,
     provider: Dns01Provider,
@@ -189,7 +187,6 @@ pub async fn configure_server_dns_provider(
 /// `Ready` afterward (success or failure), re-provisioning never undoes the
 /// provisioned fact, so it never reverts to `Failed`.
 #[tauri::command]
-#[specta::specta]
 pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let service = ServerService::new(service_with_key(&state)?);
@@ -255,7 +252,6 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
 
 /// Cancels an in-flight provisioning run for `server_id`, if any.
 #[tauri::command]
-#[specta::specta]
 pub async fn cancel_provisioning(server_id: String, state: State<'_, AppState>) -> Result<()> {
     if let Some(run) = state.provisioning.lock().get(&server_id) {
         run.cancel.cancel();
@@ -275,7 +271,6 @@ fn log_unsynchronized(result: crate::error::Result<()>) {
 /// Retries the SSH-key rotation for a server that previously failed (or is still
 /// pending), the manual counterpart to the automatic post-removal trigger.
 #[tauri::command]
-#[specta::specta]
 pub async fn retry_server_rotation(
     server_id: String,
     app: AppHandle,

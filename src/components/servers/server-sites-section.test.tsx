@@ -2,7 +2,7 @@ import { SiteSecretsBlockedNotice } from "@/components/teams/site-secrets-blocke
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { Team } from "@/bindings";
+import type { Team } from "@/types";
 import { ServerSitesSection } from "./server-sites-section";
 import { projectKeys, teamKeys } from "@/lib/query-keys";
 import { siteQuery } from "@/lib/queries/deployment";

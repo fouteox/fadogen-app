@@ -1,8 +1,53 @@
 export type * from "@/bindings";
 
+// Serde reads an absent `Option` field and always writes one, so specta exports
+// one type per direction, and the plain name is their union. These names carry
+// the direction the frontend sees: what the backend sends is `_Serialize`, and
+// what a command takes is `_Deserialize`. Import them from here.
+export type {
+  CaddyStatusResponse_Serialize as CaddyStatusResponse,
+  CompanionToolInfo_Serialize as CompanionToolInfo,
+  CompilerInfo_Serialize as CompilerInfo,
+  DeploymentSite_Serialize as DeploymentSite,
+  DownloadProgress_Serialize as DownloadProgress,
+  Integration_Serialize as Integration,
+  ManualProcess_Serialize as ManualProcess,
+  ModeStatus_Serialize as ModeStatus,
+  NativePlanWarning_Serialize as NativePlanWarning,
+  NativeSwitchPlan_Serialize as NativeSwitchPlan,
+  PhpVersion_Serialize as PhpVersion,
+  PodmanStatus_Serialize as PodmanStatus,
+  ProcessView_Serialize as ProcessView,
+  Project_Serialize as Project,
+  ProjectActivity_Serialize as ProjectActivity,
+  ProjectBuild_Serialize as ProjectBuild,
+  Server_Serialize as Server,
+  ServerTunnel_Serialize as ServerTunnel,
+  ServiceStatusResponse_Serialize as ServiceStatusResponse,
+  ServiceVersionInfo_Serialize as ServiceVersionInfo,
+  Settings_Serialize as Settings,
+  ShellWarning_Serialize as ShellWarning,
+  SiteDeployment_Serialize as SiteDeployment,
+  Support_Serialize as Support,
+  Team_Serialize as Team,
+  TeamMember_Serialize as TeamMember,
+  UnitStatus_Serialize as UnitStatus,
+  UserBlob_Serialize as UserBlob,
+  VpEnvListRemote_Serialize as VpEnvListRemote,
+  VpRemoteVersion_Serialize as VpRemoteVersion,
+} from "@/bindings";
+export type {
+  AddCustomServerParams_Deserialize as AddCustomServerParams,
+  AddProviderServerParams_Deserialize as AddProviderServerParams,
+  CreateLaravelProjectRequest_Deserialize as CreateLaravelProjectRequest,
+  CreateSymfonyProjectRequest_Deserialize as CreateSymfonyProjectRequest,
+  SettingsUpdate_Deserialize as SettingsUpdate,
+  SiteRequest_Deserialize as SiteRequest,
+} from "@/bindings";
+
 import type {
   AppError,
-  ServiceStatusResponse,
+  ServiceStatusResponse_Serialize as ServiceStatusResponse,
   StandardSingletonConfig,
   GarageConfig,
   ServiceStatus,
@@ -17,10 +62,9 @@ import type {
 /**
  * Result envelope returned by every tauri-specta command.
  *
- * tauri-specta 2.0.0-rc.25 no longer exports a named `Result` type, it
- * inlines this union inside its generated `typedError` helper. We re-export
- * it under the historical name so the frontend signatures that consume
- * commands stay readable.
+ * tauri-specta exports no named `Result` type, it inlines this union inside its
+ * generated `typedError` helper. We re-export it under the historical name so
+ * the frontend signatures that consume commands stay readable.
  */
 export type Result<T, E> = { status: "ok"; data: T } | { status: "error"; error: E };
 

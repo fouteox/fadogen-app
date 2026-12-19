@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
-import type { DownloadProgress, InstallPhase } from "@/bindings";
+import type { InstallPhase } from "@/bindings";
+import type { DownloadProgress } from "@/types";
 
 interface ServiceOpsState {
   operatingServices: Set<string>;

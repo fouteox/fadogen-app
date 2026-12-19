@@ -28,6 +28,9 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use crate::shared::events as ev;
 
     tauri_specta::Builder::<tauri::Wry>::new()
+        // A command that fails resolves to `{ status: "error", error }`, the
+        // shape the frontend reads, where the default rejects the promise.
+        .error_handling(tauri_specta::ErrorHandlingMode::Result)
         .commands(tauri_specta::collect_commands![
             // App commands
             crate::commands::app::consume_initial_minimize,
@@ -379,7 +382,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     builder
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
-            specta_builder.mount_events(app);
+            specta_builder.mount_events(app)?;
             bootstrap::setup(app)
         })
         .on_window_event(|_window, _event| {

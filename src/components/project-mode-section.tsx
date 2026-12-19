@@ -19,7 +19,7 @@ import { EMPTY_NATIVE_PLAN, isNativePlanEmpty } from "@/lib/native-plan";
 import { announcesLinger, containerModeUnavailableReason } from "@/lib/podman";
 import { getErrorMessage } from "@/lib/utils";
 import { useDataCopyStore } from "@/stores/data-copy";
-import type { NativeSwitchPlan } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
 
 /**

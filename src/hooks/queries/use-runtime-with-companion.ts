@@ -1,6 +1,5 @@
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { CompanionToolInfo } from "@/bindings";
-import type { VersionedItem } from "@/types";
+import type { CompanionToolInfo, VersionedItem } from "@/types";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
 import { getFirstMutationError, toolOperationCallbacks } from "@/lib/mutation-utils";

@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { ManualProcess } from "@/bindings";
+import type { ManualProcess } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {

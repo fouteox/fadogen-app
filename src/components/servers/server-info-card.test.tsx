@@ -32,6 +32,13 @@ const server: Server = {
     { provider: "cloudflare", zone: "example.com" },
     { provider: "cloudflare", zone: "example.org" },
   ],
+  rotatedGeneration: 0,
+  rotationInProgress: false,
+  rotationError: null,
+  previousInitialPublic: null,
+  previousManagedPublic: null,
+  previousAdminPublic: null,
+  rotation: null,
   createdAt: "2026-09-26T00:00:00Z",
 };
 
@@ -66,6 +73,8 @@ describe("ServerInfoCard", () => {
         tunnelId: "t",
         tunnelToken: null,
         dnsRecordId: null,
+        previousTunnelId: null,
+        previousTunnelToken: null,
       },
     });
 
