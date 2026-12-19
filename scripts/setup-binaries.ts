@@ -8,13 +8,20 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import {
+  CADDY_REPO,
+  MAILPIT_REPO,
+  CLOUDFLARED_REPO,
+  PLATFORM_CONFIGS,
+  checksumFromDigest,
+  caddyChecksum,
+} from "./bundled-assets.js";
 import AdmZip from "adm-zip";
 import type {
   PlatformConfig,
   PhpMetadata,
   ComposerMetadata,
   GitHubRelease,
-  GitHubAsset,
   Checksum,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
@@ -44,55 +51,13 @@ const CLOUDFLARED_VERSION = BUNDLED_VERSIONS.cloudflared;
 const PHP_VERSION = BUNDLED_VERSIONS.php;
 
 const BINARIES_URL = "https://binaries.fadogen.app";
-const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
-const MAILPIT_REPO = "axllent/mailpit";
-const CLOUDFLARED_REPO = "cloudflare/cloudflared";
+const CADDY_URL = `https://github.com/${CADDY_REPO}/releases/download`;
 // cloudflared ships as a bare binary, so its license comes from the source
 // tree at the pinned tag.
 const CLOUDFLARED_LICENSE_URL = `https://raw.githubusercontent.com/${CLOUDFLARED_REPO}/${CLOUDFLARED_VERSION}/LICENSE`;
 const CACERT_URL = "https://curl.se/ca/cacert.pem";
 
 // === Platform Config ===
-
-const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
-  "darwin-arm64": {
-    targetTriple: "aarch64-apple-darwin",
-    phpSapi: "fpm",
-    caddyAsset: "mac_arm64.tar.gz",
-    mailpitAsset: "mailpit-darwin-arm64.tar.gz",
-    cloudflaredAsset: "cloudflared-darwin-arm64.tgz",
-  },
-  "win32-x64": {
-    targetTriple: "x86_64-pc-windows-msvc",
-    phpSapi: "cgi",
-    caddyAsset: "windows_amd64.zip",
-    mailpitAsset: "mailpit-windows-amd64.zip",
-    cloudflaredAsset: "cloudflared-windows-amd64.exe",
-  },
-  // cloudflared publishes no Windows Arm64 build: the x64 one runs there
-  // under the emulation of Windows on Arm.
-  "win32-arm64": {
-    targetTriple: "aarch64-pc-windows-msvc",
-    phpSapi: "cgi",
-    caddyAsset: "windows_arm64.zip",
-    mailpitAsset: "mailpit-windows-arm64.zip",
-    cloudflaredAsset: "cloudflared-windows-amd64.exe",
-  },
-  "linux-x64": {
-    targetTriple: "x86_64-unknown-linux-gnu",
-    phpSapi: "fpm",
-    caddyAsset: "linux_amd64.tar.gz",
-    mailpitAsset: "mailpit-linux-amd64.tar.gz",
-    cloudflaredAsset: "cloudflared-linux-amd64",
-  },
-  "linux-arm64": {
-    targetTriple: "aarch64-unknown-linux-gnu",
-    phpSapi: "fpm",
-    caddyAsset: "linux_arm64.tar.gz",
-    mailpitAsset: "mailpit-linux-arm64.tar.gz",
-    cloudflaredAsset: "cloudflared-linux-arm64",
-  },
-};
 
 function getPlatformConfig(): PlatformConfig | null {
   const key = `${process.platform}-${process.arch}`;
@@ -196,15 +161,6 @@ async function verifyChecksum(filePath: string, checksum: Checksum, label: strin
   }
 }
 
-/** Extracts the sha256 checksum from a GitHub release asset digest. */
-function checksumFromDigest(asset: GitHubAsset, label: string): Checksum {
-  const hex = asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1];
-  if (!hex) {
-    throw new Error(`${label}: no sha256 digest published for ${asset.name}`);
-  }
-  return { algorithm: "sha256", hex };
-}
-
 async function extractArchive(archivePath: string, destDir: string): Promise<void> {
   if (archivePath.endsWith(".zip")) {
     new AdmZip(archivePath).extractAllTo(destDir, true);
@@ -297,13 +253,7 @@ async function downloadFile(
 async function fetchCaddyChecksum(assetFileName: string): Promise<Checksum> {
   const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_checksums.txt`;
   const text = await (await fetchWithRetry(url)).text();
-  for (const line of text.split("\n")) {
-    const [hex, name] = line.trim().split(/\s+/);
-    if (name === assetFileName && hex && /^[0-9a-f]{128}$/.test(hex)) {
-      return { algorithm: "sha512", hex };
-    }
-  }
-  throw new Error(`Caddy: checksum not found for ${assetFileName}`);
+  return caddyChecksum(text, assetFileName);
 }
 
 /**

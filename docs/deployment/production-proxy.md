@@ -12,21 +12,42 @@ remain outside this slice.
 
 ## Publish prerequisite
 
-`Production proxy` is manual while hosted CI cost is deferred. An explicit run
-without `publish` builds and checks the custom image for amd64 and arm64 without
-registry write authority. After review and merge, a manual run on `main` with
+`Production proxy` checks the custom image for amd64 and arm64 on pull requests
+that change the bundled versions, the Containerfile or the workflow. A manual
+run without `publish` performs the same checks without registry write authority.
+After review and merge, a manual run on `main` with
 `publish` selected publishes
 `ghcr.io/<owner>/fadogen-caddy:sha-<full-commit-sha>`. Supply that exact reference in
 the app's proxy preparation action. The package must be publicly readable for
 this initial path; private registry credentials are not installed by it.
 No image is published merely by opening or merging a PR.
 
-The Containerfile pins the official Caddy 2.11.9 builder/runtime image indexes by
-digest and the Cloudflare and Hetzner DNS modules by commit. This retains the
-repository's Caddy release policy; it is not an automatic upgrade of the bundled
-proxy. The image build checks the executable version and both DNS modules. The modules remain inactive
+The Containerfile pins the official Caddy builder and runtime image indexes by
+digest and the Cloudflare and Hetzner DNS modules by commit. The image build
+checks the executable version and both DNS modules. The modules remain inactive
 until a site's DNS-01 policy names one with a token. Only Cloudflare serves
 DNS-01 today, a Hetzner token covering a whole project, as ADR 0021 records.
+
+## Review bundled updates
+
+[Bundled binaries](../../.github/workflows/bundled-binaries.yml) runs on
+`main` every Monday at 06:23 UTC and on manual dispatch. It opens or updates
+one pull request on `automation/bundled-binaries`. Keep that branch for the
+workflow. Run `node scripts/update-bundled-binaries.ts` with Node 24 to preview
+the proposal locally. Pass `--write` to apply it to the working tree.
+
+The updater waits 72 hours after publication and checks the release assets for
+all desktop targets. Caddy and Mailpit stay within their major versions.
+Cloudflared follows calendar versions. Its Linux amd64 download and SHA256
+in the deployment workflow move together. The server tunnel connector remains
+a separate provisioning decision. Caddy's desktop release and both production
+image tags move together. A rebuild of either image can also change just its
+digest. Both image indexes must be at least 72 hours old and cover Linux amd64
+and arm64.
+
+The repository allows GitHub Actions to create pull requests. Only the proposal
+job in this workflow receives write permissions. Review the diff and approve
+the CI runs on the bot's pull request. The workflow never approves or merges it.
 
 ## Runtime contract
 

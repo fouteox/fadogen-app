@@ -1,0 +1,83 @@
+name: Bundled binaries
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bundled-binaries
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'fouteox/fadogen-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      patch: ${{ steps.update.outputs.patch }}
+      notes: ${{ steps.update.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check release assets and image indexes
+        id: update
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node scripts/update-bundled-binaries.ts --write | tee "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+          git diff --check
+          {
+            printf 'patch='
+            git diff -- bundled-versions.json containers/caddy/Containerfile src-tauri/src/domain/servers/deployment/workflow-ssh.sh | base64 -w0
+            printf '\nnotes='
+            base64 -w0 "$RUNNER_TEMP/notes.md"
+            printf '\n'
+          } >> "$GITHUB_OUTPUT"
+
+  propose:
+    needs: check
+    if: needs.check.outputs.patch != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      # Never run the updater, download binaries or execute patched code here.
+      - name: Apply the checked changes to the same revision
+        env:
+          PATCH: ${{ needs.check.outputs.patch }}
+          NOTES: ${{ needs.check.outputs.notes }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s' "$PATCH" | base64 -d | git apply --whitespace=error \
+            --include=bundled-versions.json \
+            --include=containers/caddy/Containerfile \
+            --include=src-tauri/src/domain/servers/deployment/workflow-ssh.sh
+          printf '%s' "$NOTES" | base64 -d > "$RUNNER_TEMP/notes.md"
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          base: main
+          branch: automation/bundled-binaries
+          title: "chore(deps): bump bundled binaries"
+          commit-message: "chore(deps): bump bundled binaries"
+          body-path: ${{ runner.temp }}/notes.md
+          add-paths: |
+            bundled-versions.json
+            containers/caddy/Containerfile
+            src-tauri/src/domain/servers/deployment/workflow-ssh.sh
