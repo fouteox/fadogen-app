@@ -1,5 +1,7 @@
 import path from "node:path";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { get } from "node:https";
+import { json } from "node:stream/consumers";
 import { homedir, tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 
@@ -15,9 +17,7 @@ import { checkProcessKeyboard, checkProjectLayout } from "../project-interface.t
 // running the app. The selectors read the English interface, which the
 // runners' locale selects.
 
-function projectDatabase() {
-  // The native directory picker is outside WebDriver. Seed only the project
-  // in the disposable debug profile, then use the real form and commands.
+function appDataDirectory() {
   const data =
     process.platform === "win32"
       ? process.env.LOCALAPPDATA
@@ -25,9 +25,44 @@ function projectDatabase() {
         ? path.join(homedir(), "Library", "Application Support")
         : process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share");
   if (!data) throw new Error("Missing local data directory");
-  return new DatabaseSync(path.join(data, "app.fadogen.app.dev", "data", "fadogen.db"), {
+  return path.join(data, "app.fadogen.app.dev");
+}
+
+function projectDatabase() {
+  // The native directory picker is outside WebDriver. Seed only the project
+  // in the disposable debug profile, then use the real form and commands.
+  return new DatabaseSync(path.join(appDataDirectory(), "data", "fadogen.db"), {
     timeout: 5000,
   });
+}
+
+// Use the disposable profile's CA even where the OS needs a user to trust it.
+// Keep the browser's hostname for SNI, certificate verification and Caddy routing.
+async function checkMailpit() {
+  await $('button[aria-label="Open Mailpit"]').waitForEnabled();
+  const data = appDataDirectory();
+  expect(existsSync(path.join(data, "data", "mailpit", "mailpit.db"))).toBe(true);
+  const inbox = await new Promise<unknown>((resolve, reject) => {
+    get(
+      {
+        hostname: "127.0.0.1",
+        servername: "mail.dev.localhost",
+        headers: { Host: "mail.dev.localhost" },
+        path: "/api/v1/messages",
+        ca: readFileSync(path.join(data, "pki", "root.crt")),
+        signal: AbortSignal.timeout(10000),
+      },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          reject(new Error(`Mailpit returned HTTP ${response.statusCode}`));
+          return;
+        }
+        resolve(json(response));
+      },
+    ).on("error", reject);
+  });
+  expect(inbox).toHaveProperty("messages");
 }
 
 async function registerProject(db: DatabaseSync, id: string, server: string) {
@@ -253,6 +288,7 @@ describe("first launch", () => {
       });
       await settle(title);
       await showsContent(title, markers);
+      if (route === "/mail") await checkMailpit();
       await expect($('[role="dialog"]')).not.toBeExisting();
       await screenshot(title.toLowerCase());
     });

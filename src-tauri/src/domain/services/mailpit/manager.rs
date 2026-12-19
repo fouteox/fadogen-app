@@ -9,7 +9,6 @@ use crate::domain::services::core::process::{
     PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton,
 };
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths};
 use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
@@ -46,18 +45,13 @@ pub async fn start_mailpit_internal(
 
     std::fs::create_dir_all(&data_dir)?;
 
-    let db_path = data_dir.join("mailpit.db");
     let mut cmd = silent_cmd(&mailpit_binary);
-    cmd.args([
-        "--db-file",
-        db_path
-            .to_str()
-            .ok_or_else(|| InfraError::Path("Non-UTF8 Mailpit DB path".into()))?,
-        "--smtp",
-        &format!("127.0.0.1:{}", MAILPIT_SMTP_PORT),
-        "--listen",
-        &format!("127.0.0.1:{}", MAILPIT_UI_PORT),
-    ]);
+    cmd.arg("--database")
+        .arg(data_dir.join("mailpit.db"))
+        .arg("--smtp")
+        .arg(format!("127.0.0.1:{MAILPIT_SMTP_PORT}"))
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{MAILPIT_UI_PORT}"));
 
     spawn_singleton(
         SingletonProcess {
