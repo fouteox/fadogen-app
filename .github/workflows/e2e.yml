@@ -225,6 +225,11 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
 
+      - name: Read the same Keychain item after a macOS development rebuild
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: bash e2e/macos-dev-signing.sh
+
       # Windows asks the user to confirm with a Security Warning before an
       # authority joins the Root store of the current user. A background
       # watcher answers Yes, as the user would, to a Fadogen authority only.
