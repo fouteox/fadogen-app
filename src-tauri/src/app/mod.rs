@@ -330,6 +330,16 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new(tray::macos::ARG)) {
+            let show = args.next().ok_or("Missing Show label")?;
+            let quit = args.next().ok_or("Missing Quit label")?;
+            return tray::macos::run(show.to_string_lossy().into(), quit.to_string_lossy().into());
+        }
+    }
+    let _ = fix_path_env::fix();
     let specta_builder = build_specta_builder();
 
     #[cfg(debug_assertions)]
