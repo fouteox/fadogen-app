@@ -43,6 +43,10 @@ pub(super) async fn prepare(
             bun_version.ok_or_else(|| failed("The Bun version to pin was not resolved"))?;
         fields.insert("packageManager".into(), format!("bun@{version}").into());
         true
+    } else if manager == JsPackageManager::Yarn {
+        // Use the same modern Yarn for local lockfile creation and Corepack in CI.
+        fields.insert("packageManager".into(), "yarn@4.9.4".into());
+        true
     } else {
         fields.remove("packageManager").is_some()
     };
@@ -101,7 +105,12 @@ mod tests {
             if let Some(name) = expected {
                 assert_eq!(root.read_dir().unwrap().count(), 2);
                 assert!(fs::read(root.join(name)).unwrap().is_empty());
-                assert!(pkg.get("packageManager").is_none());
+                if manager == JsPackageManager::Yarn {
+                    // Corepack otherwise defaults to Classic, which lacks --immutable.
+                    assert_eq!(pkg["packageManager"], "yarn@4.9.4");
+                } else {
+                    assert!(pkg.get("packageManager").is_none());
+                }
             } else {
                 assert_eq!(root.read_dir().unwrap().count(), 1);
                 assert_eq!(pkg["packageManager"], "bun@1.4.2");

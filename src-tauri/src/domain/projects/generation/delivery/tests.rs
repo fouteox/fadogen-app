@@ -2,6 +2,36 @@ use super::*;
 use std::fs;
 
 #[test]
+fn laravel_recreates_storage_without_copying_uploads_or_cached_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = php(
+        "8.4",
+        PhpApp::Laravel {
+            assets: None,
+            octane: false,
+        },
+    )
+    .unwrap();
+    write(dir.path(), &recipe, "").unwrap();
+    let ignore = fs::read_to_string(dir.path().join(".dockerignore")).unwrap();
+    for pattern in ["storage/app/*", "storage/framework/cache/*"] {
+        assert!(ignore.lines().any(|line| line == pattern));
+    }
+    let before_install = recipe.split_once("RUN composer install").unwrap().0;
+    let mkdir = before_install
+        .lines()
+        .find(|line| line.starts_with("RUN mkdir -p "))
+        .unwrap();
+    for path in [
+        "storage/app/private",
+        "storage/app/public",
+        "storage/framework/cache/data",
+    ] {
+        assert!(mkdir.split_whitespace().any(|arg| arg == path));
+    }
+}
+
+#[test]
 fn each_asset_tool_uses_its_own_lock_and_keeps_node_out_of_production() {
     for (manager, install, build) in [
         (JsPackageManager::Npm, "npm ci", "npm run build"),

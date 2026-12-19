@@ -13,6 +13,8 @@ target
 var/cache
 var/log
 bootstrap/cache/*.php
+storage/app/*
+storage/framework/cache/*
 storage/logs/*
 storage/framework/sessions/*
 storage/framework/views/*.php

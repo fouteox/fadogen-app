@@ -47,6 +47,11 @@ COPY --chown=www-data:www-data . .
     if matches!(app, PhpApp::Symfony(_)) {
         // Symfony Runtime otherwise tries to open .env before handling any request.
         recipe.push_str("RUN composer config --json extra.runtime.disable_dotenv true\n");
+    } else {
+        // Restore the writable directories excluded from the build context.
+        recipe.push_str(
+            "RUN mkdir -p storage/app/private storage/app/public storage/framework/cache/data\n",
+        );
     }
     recipe.push_str("RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts\n");
     match app {
