@@ -6,7 +6,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/
 import { Circle, CircleCheck, CircleAlert, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
-import type { DeploymentSite, Server } from "@/bindings";
+import type { DeploymentSite, Server } from "@/types";
 import { CopyButton } from "./workspace-controls";
 import { useDeploymentKey, useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import * as api from "@/lib/api";

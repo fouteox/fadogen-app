@@ -23,7 +23,6 @@ fn server_service(state: &AppState) -> Result<ServerService> {
 /// the initial credential of a manual server. Returns an empty list when no
 /// agent is reachable (e.g. not running) so the UI can fall back to a password.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_ssh_agent_identities() -> Result<Vec<SshAgentIdentity>> {
     match ssh::list_agent_identities().await {
         Ok(identities) => Ok(identities),
@@ -35,14 +34,12 @@ pub async fn list_ssh_agent_identities() -> Result<Vec<SshAgentIdentity>> {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn list_servers(state: State<'_, AppState>) -> Result<Vec<Server>> {
     let team_id = require_current_team_id(&state).await?;
     Ok(server_service(&state)?.list_servers(&team_id).await?)
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn add_custom_server(
     params: AddCustomServerParams,
     state: State<'_, AppState>,
@@ -62,7 +59,6 @@ pub async fn add_custom_server(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn add_provider_server(
     params: AddProviderServerParams,
     state: State<'_, AppState>,
@@ -80,7 +76,6 @@ pub async fn add_provider_server(
 /// assigned. Returns the (possibly updated) server; the frontend calls this on
 /// an interval while the server is `WaitingForIp`.
 #[tauri::command]
-#[specta::specta]
 pub async fn refresh_server_ip(server_id: String, state: State<'_, AppState>) -> Result<Server> {
     let team_id = require_current_team_id(&state).await?;
     let (server, blob_update) = server_service(&state)?
@@ -96,7 +91,6 @@ pub async fn refresh_server_ip(server_id: String, state: State<'_, AppState>) ->
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let blob_update = server_service(&state)?
@@ -115,7 +109,6 @@ pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Res
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn rename_server(
     server_id: String,
     name: String,
@@ -131,7 +124,6 @@ pub async fn rename_server(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn list_server_regions(
     integration_id: String,
     state: State<'_, AppState>,
@@ -143,7 +135,6 @@ pub async fn list_server_regions(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn list_server_sizes(
     integration_id: String,
     state: State<'_, AppState>,
@@ -155,7 +146,6 @@ pub async fn list_server_sizes(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn get_servers_for_integration(
     integration_id: String,
     state: State<'_, AppState>,
@@ -169,7 +159,6 @@ pub async fn get_servers_for_integration(
 /// Lists the DNS zones of a Cloudflare integration, for choosing the SSH
 /// hostname's zone when enabling a tunnel.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_cloudflare_zones(
     integration_id: String,
     state: State<'_, AppState>,

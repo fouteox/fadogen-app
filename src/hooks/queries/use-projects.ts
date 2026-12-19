@@ -1,4 +1,4 @@
-import type { ManualProcess, RustAction } from "@/bindings";
+import type { RustAction } from "@/bindings";
 import {
   useIsMutating,
   useMutation,
@@ -12,7 +12,12 @@ import { modeKeys, projectKeys, tunnelKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
 import { setupKey, type Language } from "@/lib/toolchains";
 import { nativeOctanePollInterval } from "@/lib/native-octane";
-import type { CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Project } from "@/types";
+import type {
+  CreateLaravelProjectRequest,
+  CreateSymfonyProjectRequest,
+  ManualProcess,
+  Project,
+} from "@/types";
 
 export function useProjects() {
   return useQuery(projectQueries.list());

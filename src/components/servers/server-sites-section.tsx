@@ -9,7 +9,7 @@ import { siteQuery } from "@/lib/queries/deployment";
 import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import { prepareProductionProxy } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
-import type { Server } from "@/bindings";
+import type { Server } from "@/types";
 import { ProductionSite } from "@/components/projects/production-site";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";

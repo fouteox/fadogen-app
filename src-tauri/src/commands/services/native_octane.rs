@@ -132,7 +132,6 @@ pub(crate) async fn restart_native_octane(state: &AppState, project_id: &str) ->
 
 /// What the project page shows of a project's native Octane server.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_native_octane_state(
     id: String,
     state: State<'_, AppState>,
@@ -150,7 +149,6 @@ pub async fn get_native_octane_state(
 /// with the FrankenPHP of the version its row names under the lock
 /// installed outside it (ADR 0028).
 #[tauri::command]
-#[specta::specta]
 pub async fn restart_native_octane_server(
     id: String,
     state: State<'_, AppState>,

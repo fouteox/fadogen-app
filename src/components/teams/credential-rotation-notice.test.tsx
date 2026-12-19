@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { Integration, ProviderInfo, Team } from "@/bindings";
+import type { ProviderInfo } from "@/bindings";
+import type { Integration, Team } from "@/types";
 import { renderWithProviders } from "@/test/render";
 import { server } from "@/test/server";
 import { team } from "@/test/team";
@@ -30,6 +31,8 @@ test("each named dashboard goes to its own provider and rotation opens the reque
     provider: key as Integration["provider"],
     createdAt: team.createdAt,
     credentials: "",
+    rotatedGeneration: 0,
+    rotation: null,
   }));
   const provider: ProviderInfo = {
     type: "bunny",

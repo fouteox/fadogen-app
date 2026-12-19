@@ -1,4 +1,5 @@
-import type { ManualProcess, ProcessView, Project, Status } from "@/bindings";
+import type { Status } from "@/bindings";
+import type { ManualProcess, ProcessView, Project } from "@/types";
 import { hasProjectProcesses } from "./project-server";
 
 export type ProjectSpace = "development" | "production";

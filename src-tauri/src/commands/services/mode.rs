@@ -58,7 +58,6 @@ async fn observe_mode(state: &AppState) -> ModeStatus {
 
 /// Gets the current mode status.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     let mut status = observe_mode(&state).await;
     // The drive transport is read again when the Machine is seen coming up,
@@ -129,7 +128,6 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
 /// without a failure, it replaces the global switch, which was the only
 /// gesture that cleared `inventory_unread` (ADR 0025).
 #[tauri::command]
-#[specta::specta]
 pub async fn reconcile_containers(state: State<'_, AppState>) -> Result<()> {
     match crate::commands::lifecycle::reconcile_container_workloads(
         &state,
@@ -152,7 +150,6 @@ pub async fn reconcile_containers(state: State<'_, AppState>) -> Result<()> {
 /// every deposited project pod and its members: it ends up on a remote
 /// shell command line, nothing user-supplied may reach it.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
     let unit_paths = app_unit_paths()?;
     // Unreadable reference copies degrade to the static catalog, exactly
@@ -184,7 +181,6 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
 /// travels to the UI: a ghost's running service must not be presented as
 /// this project's pod (review of PR #63).
 #[tauri::command]
-#[specta::specta]
 pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
@@ -203,7 +199,6 @@ pub async fn get_project_container_state(
 /// Read-only: this is the preview the developer validates. The switch
 /// itself recomputes the plan and is the only thing that acts.
 #[tauri::command]
-#[specta::specta]
 pub async fn plan_native_switch(
     state: State<'_, AppState>,
     project_id: String,
@@ -216,7 +211,6 @@ pub async fn plan_native_switch(
 /// not come back native with (ADR 0025). A form has no project to plan for,
 /// so it reads the facts the plan itself warns from.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_native_builds(state: State<'_, AppState>) -> Result<NativeBuilds> {
     let probes = SharedUse {
         typesense: true,
@@ -236,7 +230,6 @@ pub async fn get_native_builds(state: State<'_, AppState>) -> Result<NativeBuild
 /// refused without it, before anything moves. A plan that asks for nothing
 /// never needs it.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_project_mode(
     state: State<'_, AppState>,
     project_id: String,
@@ -285,7 +278,6 @@ async fn set_mode(
 /// with the other gestures; the pull of a missing image runs before the
 /// lock, with progress events.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_project_container_state(
     state: State<'_, AppState>,
     project_id: String,

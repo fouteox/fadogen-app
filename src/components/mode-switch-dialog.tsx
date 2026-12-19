@@ -3,7 +3,8 @@ import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Download, FileCog } from "lucide-react";
-import type { NativePlanBlock, NativePlanWarning, NativeSwitchPlan } from "@/bindings";
+import type { NativePlanBlock } from "@/bindings";
+import type { NativePlanWarning, NativeSwitchPlan } from "@/types";
 import {
   Dialog,
   DialogContent,

@@ -1,4 +1,5 @@
-import type { Project, NativeOctaneState, PhpVersion, UnitStatus } from "@/bindings";
+import type { NativeOctaneState } from "@/bindings";
+import type { PhpVersion, Project, UnitStatus } from "@/types";
 import { phpRowState, podRowState, type ProjectLinks } from "./project-list";
 import { projectUnitPanel, unitTone, memberTone } from "./units";
 import { isServedByPhp } from "./project-server";

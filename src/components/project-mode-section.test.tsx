@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { NativeSwitchPlan, Settings } from "@/bindings";
+import type { NativeSwitchPlan, Settings } from "@/types";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";

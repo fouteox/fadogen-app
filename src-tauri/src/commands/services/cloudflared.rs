@@ -84,7 +84,6 @@ async fn apply_current_tunnel_config(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn local_vite_assets(project_id: String, state: State<'_, AppState>) -> Result<bool> {
     let project = state.projects.service.get_project(&project_id).await?;
     Ok(sharing::hot(Path::new(&project.path))
@@ -133,7 +132,6 @@ async fn build_assets(state: &AppState, project: &Project) -> Result<Option<shar
 /// Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
 /// URL.
 #[tauri::command]
-#[specta::specta]
 pub async fn start_quick_tunnel(
     project_id: String,
     build: bool,
@@ -203,7 +201,6 @@ pub async fn start_quick_tunnel(
 
 /// Stops a Quick Tunnel for a project.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<()> {
     manager::stop_tunnel_internal(&state.emitter, &project_id, state.tunnels.clone()).await;
 
@@ -217,7 +214,6 @@ pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -
 
 /// Gets the tunnel status for a specific project.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_tunnel_status(
     project_id: String,
     state: State<'_, AppState>,
@@ -237,7 +233,6 @@ pub async fn get_tunnel_status(
 
 /// Gets the tunnel status for all projects.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_all_tunnel_statuses(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, TunnelState>> {
@@ -258,7 +253,6 @@ pub async fn get_all_tunnel_statuses(
 
 /// Enables or disables sharing password for a project.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_sharing_password(
     project_id: String,
     enabled: bool,

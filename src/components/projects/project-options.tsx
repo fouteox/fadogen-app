@@ -4,7 +4,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Link } from "@tanstack/react-router";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
-import type { Project } from "@/bindings";
+import type { Project } from "@/types";
 import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectModeSection } from "@/components/project-mode-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";

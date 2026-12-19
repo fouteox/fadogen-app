@@ -1,4 +1,4 @@
-import type { ProcessView, Project } from "@/bindings";
+import type { ProcessView, Project } from "@/types";
 import { isServedByPhp } from "./project-server";
 import { type buildDetails, type ProcessState, serverIndicator } from "./project-workspace";
 

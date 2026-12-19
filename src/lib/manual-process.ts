@@ -1,4 +1,4 @@
-import type { ManualProcess, ProcessView } from "@/bindings";
+import type { ManualProcess, ProcessView } from "@/types";
 import { parsePort } from "./port-input";
 import { canStartProcess } from "./project-workspace";
 

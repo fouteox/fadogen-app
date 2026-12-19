@@ -31,7 +31,6 @@ pub struct StartupErrorMap(
 
 /// Lists all installed services with their status.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_services(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
@@ -57,7 +56,6 @@ pub async fn list_services(
 
 /// Lists databases only.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_databases(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
@@ -71,7 +69,6 @@ pub async fn list_databases(
 
 /// Lists caches only.
 #[tauri::command]
-#[specta::specta]
 pub async fn list_caches(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
@@ -85,7 +82,6 @@ pub async fn list_caches(
 
 /// Gets available service versions from the server.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_available_services(
     state: State<'_, AppState>,
 ) -> Result<Vec<AvailableServiceVersion>> {
@@ -99,7 +95,6 @@ pub async fn get_available_services(
 
 /// Refreshes services metadata from the server.
 #[tauri::command]
-#[specta::specta]
 pub async fn refresh_services_metadata(state: State<'_, AppState>) -> Result<ServicesMetadata> {
     info!("[Services] Refreshing metadata...");
     let metadata = state.datastore.service.refresh_metadata().await?;
@@ -112,7 +107,6 @@ pub async fn refresh_services_metadata(state: State<'_, AppState>) -> Result<Ser
 
 /// Downloads and installs a service version.
 #[tauri::command]
-#[specta::specta]
 pub async fn install_service(
     service_type: ServiceType,
     major: String,
@@ -151,7 +145,6 @@ async fn change_service<T>(
 
 /// Updates a service to the latest published version and archive.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_service(id: String, state: State<'_, AppState>) -> Result<ServiceVersionInfo> {
     update_service_inner(&id, &state).await
 }
@@ -169,7 +162,6 @@ async fn update_service_inner(id: &str, state: &AppState) -> Result<ServiceVersi
 
 /// Removes a service version.
 #[tauri::command]
-#[specta::specta]
 pub async fn remove_service(
     id: String,
     delete_data: bool,
@@ -191,7 +183,6 @@ async fn remove_service_inner(id: &str, delete_data: bool, state: &AppState) -> 
 
 /// Starts a service.
 #[tauri::command]
-#[specta::specta]
 pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<()> {
     Ok(state
         .datastore
@@ -202,7 +193,6 @@ pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<()>
 
 /// Stops a service.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> {
     stop_service_inner(&id, &state).await
 }
@@ -216,7 +206,6 @@ async fn stop_service_inner(id: &str, state: &AppState) -> Result<()> {
 
 /// Updates service configuration (port, auto_start).
 #[tauri::command]
-#[specta::specta]
 pub async fn update_service_config(
     id: String,
     port: u16,
@@ -244,7 +233,6 @@ async fn update_service_config_inner(
 
 /// Validates a port for a service.
 #[tauri::command]
-#[specta::specta]
 pub async fn validate_service_port(
     port: u16,
     exclude_service_id: Option<String>,
@@ -255,7 +243,6 @@ pub async fn validate_service_port(
 
 /// Suggests the next available port for a service type.
 #[tauri::command]
-#[specta::specta]
 pub async fn suggest_service_port(
     service_type: ServiceType,
     state: State<'_, AppState>,
@@ -265,21 +252,18 @@ pub async fn suggest_service_port(
 
 /// Gets logs for a service.
 #[tauri::command]
-#[specta::specta]
 pub fn get_service_logs(id: String, state: State<'_, AppState>) -> Vec<String> {
     state.datastore.service.get_logs(&id)
 }
 
 /// Clears logs for a service.
 #[tauri::command]
-#[specta::specta]
 pub fn clear_service_logs(id: String, state: State<'_, AppState>) {
     state.datastore.service.clear_logs(&id);
 }
 
 /// Gets startup errors for datastore services.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_datastore_startup_errors(state: State<'_, AppState>) -> Result<StartupErrorMap> {
     Ok(StartupErrorMap(
         state.datastore.startup_errors.read().await.clone(),
@@ -288,7 +272,6 @@ pub async fn get_datastore_startup_errors(state: State<'_, AppState>) -> Result<
 
 /// Clears startup error for a specific service.
 #[tauri::command]
-#[specta::specta]
 pub async fn clear_datastore_startup_error(id: String, state: State<'_, AppState>) -> Result<()> {
     state.datastore.startup_errors.write().await.remove(&id);
     Ok(())
@@ -296,7 +279,6 @@ pub async fn clear_datastore_startup_error(id: String, state: State<'_, AppState
 
 /// Returns default credentials for a service.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_service_credentials(
     id: String,
     state: State<'_, AppState>,

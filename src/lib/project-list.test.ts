@@ -1,6 +1,6 @@
 import { canStartPod, octaneRowState, rowActions } from "./project-list";
 import { expect, test } from "bun:test";
-import type { ProjectActivity, PhpVersion } from "@/bindings";
+import type { PhpVersion, ProjectActivity } from "@/types";
 import { linked as site } from "@/test/production";
 import { project } from "@/test/project";
 import { fullProject, IDENTITY, projectUnit } from "@/test/units";

@@ -1,4 +1,4 @@
-import type { ProjectBuild } from "@/bindings";
+import type { ProjectBuild } from "@/types";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
 
 export function projectFixture(mode: DevMode = DEV_MODE.NATIVE): Project {

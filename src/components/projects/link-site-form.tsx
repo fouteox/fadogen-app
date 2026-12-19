@@ -1,7 +1,8 @@
 import { type ComponentProps, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { DeploymentEnvironment, Project, Server, SiteRequest, Team } from "@/bindings";
+import type { DeploymentEnvironment } from "@/bindings";
+import type { Project, Server, SiteRequest, Team } from "@/types";
 import { linkHttpSite } from "@/lib/api";
 import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import { type SiteErrors, siteErrors, siteDefaults } from "@/lib/deployment-sites";

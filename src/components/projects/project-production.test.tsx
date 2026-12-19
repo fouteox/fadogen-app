@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError, DeploymentSite, ServerTunnel, Team, SiteDeployment } from "@/bindings";
+import type { AppError } from "@/bindings";
+import type { DeploymentSite, ServerTunnel, SiteDeployment, Team } from "@/types";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
 import i18n from "@/i18n";
@@ -188,6 +189,8 @@ const tunnel: ServerTunnel = {
   tunnelId: "tunnel",
   tunnelToken: null,
   dnsRecordId: "record",
+  previousTunnelId: null,
+  previousTunnelToken: null,
 };
 
 test("a tunneled server links its sites through its tunnel, without DNS-01", async () => {
@@ -531,7 +534,7 @@ test("a preview environment lists its previews and takes its key before any depl
       domain: "preview.example.com",
       bluePort: 19000,
       greenPort: 19019,
-      dns01: undefined,
+      dns01: null,
     },
   };
   const observed: SiteDeployment[] = [

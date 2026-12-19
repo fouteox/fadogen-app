@@ -1,13 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { CompilerInfo } from "@/bindings";
 import { projectKeys } from "@/lib/query-keys";
 import type { Language } from "@/lib/toolchains";
 import { project } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { withRouter } from "@/test/router";
-import type { Project } from "@/types";
+import type { CompilerInfo, Project } from "@/types";
 import { ToolchainPage } from "./toolchain-page";
 
 afterEach(() => clearMocks());

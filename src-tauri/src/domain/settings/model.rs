@@ -98,22 +98,13 @@ impl Settings {
 #[derive(Debug, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdate {
-    #[specta(optional)]
     pub onboarding_completed: Option<bool>,
-    #[specta(optional)]
     pub theme: Option<Theme>,
-    #[specta(optional)]
     pub user_name: Option<String>,
-    #[specta(optional)]
     pub language: Option<String>,
-    #[specta(optional)]
     pub preferred_ide: Option<String>,
-    #[specta(optional)]
     pub minimize_on_startup: Option<bool>,
-    #[specta(optional)]
     pub autostart: Option<bool>,
-    #[specta(optional)]
     pub acme_email: Option<String>,
-    #[specta(optional)]
     pub mode_data_notice_acknowledged: Option<bool>,
 }

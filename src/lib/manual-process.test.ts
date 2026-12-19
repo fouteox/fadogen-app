@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ManualProcess, ProcessView } from "@/bindings";
+import type { ManualProcess, ProcessView } from "@/types";
 import { manualProcessEdit } from "./manual-process";
 
 const original: ManualProcess = {

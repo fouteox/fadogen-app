@@ -6,7 +6,8 @@ import { renderWithProviders, testQueryClient } from "@/test/render";
 import { useProject } from "@/hooks/queries/use-projects";
 import { projectFixture } from "@/test/project";
 import { projectKeys, tunnelKeys } from "@/lib/query-keys";
-import type { Project, TunnelState } from "@/bindings";
+import type { TunnelState } from "@/bindings";
+import type { Project } from "@/types";
 import { ProjectAddress } from "./project-address";
 
 afterEach(() => clearMocks());

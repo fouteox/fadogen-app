@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { CaddyStatusResponse, PkiStatus } from "@/bindings";
+import type { PkiStatus } from "@/bindings";
+import type { CaddyStatusResponse } from "@/types";
 import { testQueryClient } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
 import { blobQueries } from "./blob";

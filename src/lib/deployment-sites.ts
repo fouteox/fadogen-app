@@ -1,10 +1,5 @@
-import type {
-  DeploymentEnvironment,
-  DeploymentSite,
-  Server,
-  SiteDeployment,
-  SiteRequest,
-} from "@/bindings";
+import type { DeploymentEnvironment } from "@/bindings";
+import type { DeploymentSite, Server, SiteDeployment, SiteRequest } from "@/types";
 
 /** A pull request's preview, as the server reports it. */
 export type PreviewDeployment = SiteDeployment & { number: number };

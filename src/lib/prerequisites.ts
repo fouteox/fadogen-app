@@ -1,9 +1,5 @@
-import type {
-  AvailableServiceVersion,
-  DatastoreAction,
-  ServiceType,
-  ServiceVersionInfo,
-} from "@/bindings";
+import type { AvailableServiceVersion, DatastoreAction, ServiceType } from "@/bindings";
+import type { ServiceVersionInfo } from "@/types";
 import type { ProjectCreationFormValues } from "@/lib/schemas/project-creation";
 
 // Re-export the backend types used by consumers

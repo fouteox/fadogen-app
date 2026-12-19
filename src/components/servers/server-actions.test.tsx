@@ -7,13 +7,8 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type {
-  Integration,
-  ServerRegion,
-  ServerSize,
-  CloudflareZone,
-  SshAgentIdentity,
-} from "@/bindings";
+import type { ServerRegion, ServerSize, CloudflareZone, SshAgentIdentity } from "@/bindings";
+import type { Integration } from "@/types";
 import { integrationKeys, serverKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { server } from "@/test/server";
@@ -31,7 +26,14 @@ function fill(name: string, value: string) {
   fireEvent.change(screen.getByLabelText(name), { target: { value } });
 }
 const integrations: Integration[] = (["hetzner", "vultr", "cloudflare"] as const).map(
-  (provider) => ({ provider, id: provider + "-id", credentials: "", createdAt: server.createdAt }),
+  (provider) => ({
+    provider,
+    id: provider + "-id",
+    credentials: "",
+    createdAt: server.createdAt,
+    rotatedGeneration: 0,
+    rotation: null,
+  }),
 );
 const regions: ServerRegion[] = [
   { slug: "pa", displayName: "Paris" },

@@ -34,24 +34,28 @@ import {
 import { chooseOption } from "@/test/select";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import type {
-  ShellWarning,
   PhpConfig,
-  PhpVersion,
   ProjectPodState,
-  Project,
-  Server,
-  ServiceVersionInfo,
   ServiceCredentials,
   IdeInfo,
   TunnelState,
-  Integration,
   ProviderInfo,
-  CaddyStatusResponse,
   VpEnvList,
-  VpEnvListRemote,
-  CompanionToolInfo,
 } from "@/bindings";
-import type { GarageStatusResponse, ReverbStatusResponse, TypesenseStatusResponse } from "@/types";
+import type {
+  CaddyStatusResponse,
+  CompanionToolInfo,
+  GarageStatusResponse,
+  Integration,
+  PhpVersion,
+  Project,
+  ReverbStatusResponse,
+  Server,
+  ServiceVersionInfo,
+  ShellWarning,
+  TypesenseStatusResponse,
+  VpEnvListRemote,
+} from "@/types";
 import { catalogUnit, fullProject, IDENTITY, modeStatus } from "@/test/units";
 import { MACOS_BUILDS, mockPlatform } from "@/test/platform";
 let restore = () => {};
@@ -471,6 +475,8 @@ test("a server can be reached from its row and all four dialogs cancel back to i
     provider: "hetzner",
     credentials: "",
     createdAt: server.createdAt,
+    rotatedGeneration: 0,
+    rotation: null,
   };
   await act(async () => {
     client.setQueryData(integrationKeys.list(), [vps]);

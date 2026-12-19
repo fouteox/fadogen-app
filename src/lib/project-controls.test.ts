@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProcessView, Project } from "@/bindings";
+import type { ProcessView, Project } from "@/types";
 import { buildFixture, projectFixture } from "@/test/project";
 import { fullProject, IDENTITY } from "@/test/units";
 import { nativeControls, podJournal, projectIndicator } from "./project-controls";

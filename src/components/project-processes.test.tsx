@@ -1,7 +1,8 @@
 import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import type { AppError, ProcessView, Project, ManualProcess } from "@/bindings";
+import type { AppError } from "@/bindings";
+import type { ManualProcess, ProcessView, Project } from "@/types";
 import { buildFixture, projectFixture } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { mockPlatform } from "@/test/platform";

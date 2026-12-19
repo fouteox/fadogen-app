@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { AvailableServiceVersion, ServiceVersionInfo } from "@/bindings";
+import type { AvailableServiceVersion } from "@/bindings";
+import type { ServiceVersionInfo } from "@/types";
 import { findOutdatedDatastores } from "./prerequisites";
 
 function makeInstalled(serviceType: string, major: string, id?: string): ServiceVersionInfo {

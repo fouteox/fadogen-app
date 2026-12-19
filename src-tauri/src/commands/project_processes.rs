@@ -20,13 +20,11 @@ use std::path::Path;
 use tauri::State;
 
 #[tauri::command]
-#[specta::specta]
 pub fn project_processes(id: String, state: State<'_, AppState>) -> Vec<ProcessView> {
     state.projects.processes.views(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_project_processes(
     id: String,
     name: Option<String>,
@@ -90,7 +88,6 @@ pub(super) fn npm() -> std::process::Command {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn start_project_processes(
     id: String,
     name: Option<String>,
@@ -165,7 +162,6 @@ pub async fn start_project_processes(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn project_activity(
     state: State<'_, AppState>,
 ) -> std::collections::BTreeMap<String, processes::ProjectActivity> {
@@ -173,7 +169,6 @@ pub fn project_activity(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn project_proxy_notice(
     id: String,
     state: State<'_, AppState>,
@@ -252,7 +247,6 @@ async fn start_manual(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn manual_processes(
     id: String,
     state: State<'_, AppState>,
@@ -263,7 +257,6 @@ pub async fn manual_processes(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn save_project_process(
     id: String,
     previous: Option<String>,
@@ -274,7 +267,6 @@ pub async fn save_project_process(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn remove_project_process(
     id: String,
     name: String,

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Support } from "@/bindings";
+import type { Support } from "@/types";
 import { testI18n } from "@/test/render";
 import { SupportNotice } from "./support-notice";
 

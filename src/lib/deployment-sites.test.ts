@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SiteDeployment } from "@/bindings";
+import type { SiteDeployment } from "@/types";
 import {
   availableSiteServers,
   deploymentSitesForServer,
@@ -69,6 +69,8 @@ test("linking only offers a ready deploy user and a configured tunnel", () => {
     tunnelId: "tid",
     tunnelToken: null,
     dnsRecordId: null,
+    previousTunnelId: null,
+    previousTunnelToken: null,
   };
   const tunneled = { ...server, tunnel };
   expect(
@@ -101,7 +103,7 @@ const previewEnvironment = {
     domain: "preview.example.com",
     bluePort: 18080,
     greenPort: 18099,
-    dns01: undefined,
+    dns01: null,
   },
 };
 

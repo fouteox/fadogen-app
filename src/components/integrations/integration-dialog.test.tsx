@@ -21,6 +21,8 @@ const integration: Integration = {
   provider: provider.type,
   credentials: "{}",
   createdAt: "2026-01-01T00:00:00Z",
+  rotatedGeneration: 0,
+  rotation: null,
 };
 
 test("saving credentials keeps the editor open and prevents competing deletion", async () => {
