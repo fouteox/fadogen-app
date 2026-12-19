@@ -147,13 +147,13 @@ async fn run_command_streaming(
 
     if !exit_status.success() {
         // Laravel CLI reports non-interactive errors as JSON on stdout.
-        if step == "laravel new"
+        if step_name == "laravel new"
             && stderr_text.is_empty()
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout_text)
             && let Some(message) = json["error"].as_str()
         {
             return Err(ProjectError::GenerationFailed {
-                step,
+                step: step_name.to_string(),
                 detail: message.to_owned(),
             });
         }

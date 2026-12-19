@@ -370,3 +370,23 @@ async fn skipping_local_node_keeps_production_builds_usable_with_and_without_a_l
         assert!(!root.join("node_modules").exists());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_interactive_installer_errors_reach_the_creation_form() {
+    use super::super::process::{CommandRunner, SpawningCommands};
+    use super::super::scripted_commands::silent_emitter;
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args([
+        "-c",
+        r#"echo '{"success":false,"error":"unknown kit"}'; exit 1"#,
+    ]);
+    let result = SpawningCommands
+        .run(command, "laravel new", Some(&silent_emitter()))
+        .await;
+    assert!(matches!(
+        result,
+        Err(ProjectError::GenerationFailed { step, detail })
+            if step == "laravel new" && detail == "unknown kit"
+    ));
+}
