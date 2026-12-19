@@ -1,4 +1,4 @@
-import type { RustAction } from "@/bindings";
+import type { ProjectListEntry_Serialize, RustAction } from "@/bindings";
 import {
   useIsMutating,
   useMutation,
@@ -30,9 +30,12 @@ export function useProject(id: string) {
 function useUpdateProjectCache() {
   const queryClient = useQueryClient();
   return (updated: Project) => {
-    queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-      old?.map((p) => (p.id === updated.id ? updated : p)),
+    // A detail response lacks the folder classification. Retain the last
+    // snapshot until the list can read any changed files or settings.
+    queryClient.setQueryData<ProjectListEntry_Serialize[]>(projectKeys.list(), (old) =>
+      old?.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
     );
+    void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
     queryClient.setQueryData(projectKeys.detail(updated.id), updated);
   };
 }

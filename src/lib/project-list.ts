@@ -1,9 +1,39 @@
 import { membersOwedTheirData } from "./copy-due";
 import { isServedByPhp } from "./project-server";
-import type { NativeOctaneState, ProjectPodState, Status } from "@/bindings";
+import type {
+  NativeOctaneState,
+  ProjectPodState,
+  ProjectListEntry_Serialize,
+  Status,
+} from "@/bindings";
 import type { DeploymentSite, PhpVersion, Project, ProjectActivity, UnitStatus } from "@/types";
 import { projectSites } from "@/lib/deployment-sites";
 import { projectUnitPanel, unitTone } from "@/lib/units";
+
+// Keep the choice on the list's history entry so Back can restore a revealed folder.
+export function projectListSearch(search: Record<string, unknown>): { folders?: boolean } {
+  return search.folders === true ? { folders: true } : {};
+}
+
+export function isUnrecognizedFolder(
+  entry: ProjectListEntry_Serialize,
+  sites?: readonly DeploymentSite[],
+) {
+  // A deployment link is also an explicit project choice, including previews.
+  return !!entry.unrecognized && projectSites(entry.id, sites).length === 0;
+}
+
+export function visibleProjects(
+  entries: readonly ProjectListEntry_Serialize[],
+  showFolders: boolean,
+  sites?: readonly DeploymentSite[],
+) {
+  const detected = entries.filter((entry) => !isUnrecognizedFolder(entry, sites));
+  return {
+    projects: showFolders ? entries : detected,
+    folderCount: entries.length - detected.length,
+  };
+}
 
 export interface ProjectLinks {
   state: "unknown" | "none" | "linked" | "removing";

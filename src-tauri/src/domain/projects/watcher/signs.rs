@@ -1,21 +1,16 @@
 //! Which filesystem events say something about a followed project.
 
+use super::super::recognition::MARKERS;
 use notify::{Event, EventKind, event::ModifyKind};
 use std::path::{Path, PathBuf};
 
-/// The files of a project the app reads: those that name its server, those
-/// its pages show, and those where it trusts the local proxy.
-const SIGNS: [&str; 9] = [
-    ".env",
-    "Cargo.toml",
-    "artisan",
-    "bootstrap/app.go",
-    "composer.json",
-    "go.mod",
-    "package.json",
-    "public/index.php",
-    "src/app.rs",
-];
+/// Files the app reads in addition to the markers used for its list.
+fn signs() -> impl Iterator<Item = &'static str> {
+    MARKERS
+        .iter()
+        .copied()
+        .chain([".env", "bootstrap/app.go", "src/app.rs"])
+}
 
 /// The folders of a project that hold a sign, its root included.
 pub(super) fn folders(project: &Path) -> impl Iterator<Item = PathBuf> {
@@ -56,7 +51,7 @@ pub(super) fn read(directory: &Path, event: Event) -> Option<Change> {
             if moved {
                 return Some(Change::Entry(event));
             }
-        } else if SIGNS.iter().any(|sign| {
+        } else if signs().any(|sign| {
             let sign = Path::new(sign);
             inner == sign || (moved && sign.parent() == Some(inner))
         }) {
@@ -82,14 +77,14 @@ mod tests {
     fn a_file_counts_only_where_the_app_reads_it() {
         let written = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
-        for sign in SIGNS {
+        for sign in signs() {
             assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
         }
         for other in [
             "shop",
             "shop/README.md",
             "shop/public",
-            "shop/index.php",
+            "shop/vendor/index.php",
             "shop/node_modules/pkg/package.json",
             "",
         ] {
@@ -109,7 +104,7 @@ mod tests {
     #[test]
     fn every_sign_lies_in_a_watched_folder() {
         let project = Path::new("shop");
-        for sign in SIGNS {
+        for sign in signs() {
             let parent = project.join(sign).parent().unwrap().to_path_buf();
             assert!(folders(project).any(|folder| folder == parent), "{sign}");
         }

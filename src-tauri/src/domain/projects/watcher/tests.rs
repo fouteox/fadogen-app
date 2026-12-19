@@ -275,3 +275,22 @@ async fn processes_set_by_hand_keep_the_project_custom(pool: SqlitePool) {
     assert_eq!(updated.server, ProjectServer::Custom);
     assert!(followed.changed.lock().is_empty());
 }
+
+#[sqlx::test]
+async fn root_php_index_changes_visibility_without_replacing_the_project(pool: SqlitePool) {
+    let mut followed = Followed::new(pool).await;
+    let project = followed.project("shop", &[]).await;
+    let path = PathBuf::from(&project.path);
+    let _watcher = followed.start();
+    followed.quiet().await;
+    assert!(followed.wiring.service.list_entries().await.unwrap()[0].unrecognized);
+    write(&path.join("index.php"), "<?php");
+    let updated = followed.next(events::PROJECT_UPDATED, &path).await;
+    assert_eq!(updated.server, ProjectServer::Php);
+    assert!(!followed.wiring.service.list_entries().await.unwrap()[0].unrecognized);
+    followed.quiet().await;
+    std::fs::remove_file(path.join("index.php")).unwrap();
+    let updated = followed.next(events::PROJECT_UPDATED, &path).await;
+    assert_eq!(updated.id, project.id);
+    assert!(followed.wiring.service.list_entries().await.unwrap()[0].unrecognized);
+}
