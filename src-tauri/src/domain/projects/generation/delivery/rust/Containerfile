@@ -1,0 +1,19 @@
+FROM node:24-bookworm-slim AS assets
+WORKDIR /app
+COPY . .
+RUN npm ci --ignore-scripts && npm run build
+
+FROM rust:1.99-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --locked --release && find target/release -maxdepth 1 -type f -executable -exec cp {} /web \; && test -x /web
+
+FROM debian:bookworm-slim
+WORKDIR /app
+RUN mkdir -p storage/app storage/framework/cache storage/framework/sessions storage/logs && chown -R 65532:65532 storage
+COPY --from=build /web ./web
+COPY --from=assets /app/public ./public
+ENV APP_ENV=production APP_DEBUG=false SERVER_HOST=0.0.0.0 SERVER_PORT=8080
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/app/web"]

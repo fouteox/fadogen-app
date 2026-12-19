@@ -4,6 +4,7 @@ use super::model::{
     QueueService, SymfonyProjectType,
 };
 use super::steps::env_config::laravel_database;
+use super::steps::git_init;
 use crate::domain::projects::error::{ProjectError, Result};
 use crate::domain::servers::deployment::workflow;
 use crate::domain::units::catalog::frankenphp_image;
@@ -90,11 +91,7 @@ COPY --chown=www-data:www-data . .
     Ok(recipe)
 }
 
-pub(super) fn laravel(
-    root: &Path,
-    request: &CreateLaravelProjectRequest,
-    bun_version: Option<&str>,
-) -> Result<()> {
+fn has_asset_build(root: &Path) -> Result<bool> {
     let assets = if root.join("package.json").try_exists()? {
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("package.json"))?)
@@ -105,6 +102,15 @@ pub(super) fn laravel(
     } else {
         false
     };
+    Ok(assets)
+}
+
+pub(super) fn laravel(
+    root: &Path,
+    request: &CreateLaravelProjectRequest,
+    bun_version: Option<&str>,
+) -> Result<()> {
+    let assets = has_asset_build(root)?;
     let (recipe, notes) = render_laravel(request, assets, bun_version)?;
     write(root, &recipe, &notes)
 }
@@ -234,6 +240,44 @@ fn write(root: &Path, recipe: &str, notes: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Add the same release channel to the official CLI's completed scaffold.
+pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<()> {
+    use super::laravel_cli::Language;
+    let (recipe, notes) = match request.language {
+        Language::Php => {
+            let options = request
+                .php
+                .as_ref()
+                .ok_or_else(|| ProjectError::InvalidInput("Missing PHP options".into()))?;
+            let assets = has_asset_build(root)?;
+            let mut recipe = php(
+                &options.version,
+                PhpApp::Laravel {
+                    assets: assets.then_some(JsPackageManager::Npm),
+                    octane: false,
+                },
+            )?;
+            // --no-node skips local npm and can leave no lock. Build the production assets in CI.
+            if assets && !root.join("package-lock.json").try_exists()? {
+                recipe = recipe.replace("npm ci &&", "npm install --ignore-scripts &&");
+            }
+            if options.database != "default" {
+                recipe.push_str(&format!("ENV DB_CONNECTION={}\n", options.database));
+            }
+            (
+                recipe,
+                "Configure APP_KEY and the database on the target.\n",
+            )
+        }
+        Language::Rust => (include_str!("rust/Containerfile").into(), NATIVE_NOTES),
+        Language::Go => (include_str!("go/Containerfile").into(), NATIVE_NOTES),
+    };
+    write(root, &recipe, notes)?;
+    git_init::git_init(root).await
+}
+
+const NATIVE_NOTES: &str = "Use laravel dev locally. Configure APP_KEY, APP_URL and DATABASE_URL on the target. Use /up for health checks.\n";
 
 #[cfg(test)]
 mod tests;

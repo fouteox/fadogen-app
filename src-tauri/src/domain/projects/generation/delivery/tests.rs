@@ -399,3 +399,58 @@ exit 42
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
     assert_eq!(temp.read_dir().unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn laravel_starters_commit_their_manifests_assets_and_workflows() {
+    use super::super::laravel_cli::{Language, Request};
+    for (language, manifest, content, command) in [
+        (
+            Language::Rust,
+            "Cargo.toml",
+            include_str!("../../fixtures/Cargo.toml"),
+            "cargo build --locked",
+        ),
+        (
+            Language::Go,
+            "go.mod",
+            include_str!("../../fixtures/go.mod"),
+            "go build -mod=readonly",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(manifest), content).unwrap();
+        let request = Request {
+            language,
+            project_name: "blog".into(),
+            directory: "sites".into(),
+            php: None,
+        };
+        cli(root, &request).await.unwrap();
+        let recipe = fs::read_to_string(root.join("Containerfile")).unwrap();
+        for part in [
+            command,
+            "npm run build",
+            "SERVER_HOST=0.0.0.0 SERVER_PORT=8080",
+            "USER 65532:65532",
+        ] {
+            assert!(recipe.contains(part), "{part}");
+        }
+        let repo = gix::open(root).unwrap();
+        let tree = repo.head_tree().unwrap();
+        for path in [
+            manifest,
+            "Containerfile",
+            ".dockerignore",
+            "renovate.json",
+            ".github/workflows/build.yml",
+            ".github/workflows/deploy.yml",
+            ".github/workflows/rollback.yml",
+        ] {
+            assert!(
+                tree.lookup_entry_by_path(path).unwrap().is_some(),
+                "missing {path}"
+            );
+        }
+    }
+}

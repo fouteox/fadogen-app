@@ -160,6 +160,16 @@ export function useRestartNativeOctane() {
   });
 }
 
+export function useCreateLaravelCliProject() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.createLaravelCliProject,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.all });
+    },
+  });
+}
+
 export function useCreateLaravelProject() {
   const queryClient = useQueryClient();
 

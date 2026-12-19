@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import {
+  projectFormOpts,
+  toLaravelCliRequest,
+  projectCreationRefinedSchema,
   Mode,
   modeOptions,
   starterKitOptions,
@@ -60,7 +63,7 @@ test.each(["en", "fr"])(
       queueBackendOptions("native", t),
       symfonyProjectTypeOptions(t),
     ];
-    expect(groups.map((group) => group.length)).toEqual([2, 2, 4, 5, 2, 2, 4, 3, 3, 3]);
+    expect(groups.map((group) => group.length)).toEqual([4, 2, 4, 5, 2, 2, 4, 3, 3, 3]);
     for (const group of groups) {
       expect(new Set(group.map((option) => option.value)).size).toBe(group.length);
       expect(new Set(group.map((option) => option.label)).size).toBe(group.length);
@@ -91,4 +94,125 @@ test("kit, authentication and queue control dependent fields", () => {
   expect(showsQueueBackend("none")).toBe(false);
   expect(showsQueueBackend("native")).toBe(true);
   expect(showsQueueBackend("horizon")).toBe(true);
+});
+
+describe("switching frameworks keeps only active validation constraints", () => {
+  const values = {
+    ...projectFormOpts.defaultValues,
+    directory: "sites",
+    projectName: "blog",
+    starterKit: "custom",
+    customStarterKitRepo: "   ",
+  } as const;
+  for (const framework of ["laravel", "symfony", "rust", "go"] as const) {
+    test(`${framework} with missing PHP and an empty custom kit`, () => {
+      const result = projectCreationRefinedSchema.safeParse({ ...values, framework });
+      const errors = result.error?.issues.map((issue) => issue.path.join(".")).sort() ?? [];
+      expect(errors).toEqual(
+        {
+          laravel: ["customStarterKitRepo", "phpVersion"],
+          symfony: ["phpVersion"],
+          rust: [],
+          go: [],
+        }[framework],
+      );
+      for (const key of ["directory", "projectName"]) {
+        expect(
+          projectCreationRefinedSchema.safeParse({
+            ...values,
+            phpVersion: "8.4",
+            customStarterKitRepo: "team/kit",
+            framework,
+            [key]: "",
+          }).success,
+        ).toBe(false);
+      }
+    });
+  }
+});
+
+test("Laravel CLI never inherits another language's flags or an inactive custom kit", () => {
+  const values = {
+    ...projectFormOpts.defaultValues,
+    projectName: "site",
+    directory: "sites",
+    phpVersion: "8.4",
+    generator: "cli",
+    cliStarter: "custom",
+    cliPackage: "   ",
+    cliAuthentication: "workos",
+    cliClassComponents: true,
+    cliForce: true,
+    cliTeams: true,
+  } as const;
+  expect(projectCreationRefinedSchema.safeParse(values).success).toBe(false);
+  const custom = { ...values, cliPackage: " acme/kit " };
+  expect(toLaravelCliRequest(custom).php).toMatchObject({
+    package: "acme/kit",
+    authentication: "native",
+    classComponents: false,
+    teams: false,
+    force: true,
+  });
+  for (const framework of ["rust", "go"] as const) {
+    const compiled = { ...values, phpVersion: "", framework };
+    expect(projectCreationRefinedSchema.safeParse(compiled).success).toBe(true);
+    expect(toLaravelCliRequest(compiled)).toEqual({
+      directory: "sites",
+      projectName: "site",
+      language: framework,
+    });
+  }
+});
+
+test("every PHP installer combination survives validation and form serialization", () => {
+  const values = {
+    ...projectFormOpts.defaultValues,
+    generator: "cli",
+    directory: "sites",
+    projectName: "demo",
+    phpVersion: "8.4",
+    cliPackage: "team/kit",
+  } as const;
+  const requests = new Set<string>();
+  for (const cliStarter of ["none", "react", "svelte", "vue", "livewire", "custom"] as const) {
+    for (const cliAuthentication of ["native", "workos", "none"] as const) {
+      for (const cliTeams of [false, true]) {
+        for (const cliClassComponents of [false, true]) {
+          for (const cliDatabase of [
+            "default",
+            "mysql",
+            "mariadb",
+            "pgsql",
+            "sqlite",
+            "sqlsrv",
+          ] as const) {
+            for (const cliTesting of ["default", "pest", "phpunit"] as const) {
+              for (const cliNode of ["default", "npm", "no-node"] as const) {
+                for (const cliBoost of ["default", "boost", "no-boost"] as const) {
+                  for (const cliForce of [false, true]) {
+                    const form = projectCreationRefinedSchema.parse({
+                      ...values,
+                      cliStarter,
+                      cliAuthentication,
+                      cliTeams,
+                      cliClassComponents,
+                      cliDatabase,
+                      cliTesting,
+                      cliNode,
+                      cliBoost,
+                      cliForce,
+                    });
+                    requests.add(JSON.stringify(toLaravelCliRequest(form)));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // Hidden authentication, team and Livewire state must collapse into the same request.
+  expect(requests.size).toBe(10368);
 });

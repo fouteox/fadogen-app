@@ -12,6 +12,7 @@ use crate::domain::projects::generation::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, LaravelPipeline, SymfonyPipeline,
     emit_generation_progress, resolve_env_service_ports,
 };
+use crate::domain::projects::generation::{delivery, laravel_cli};
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::domain::projects::server::ProjectServer;
@@ -235,6 +236,18 @@ pub async fn check_project_name_available(
         .service
         .check_project_name_available(&watched_directory_id, &project_name)
         .await?)
+}
+
+/// Creates a Laravel PHP, Rust or Go application with the official installer.
+#[tauri::command]
+pub async fn create_laravel_cli_project(
+    request: laravel_cli::Request,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    generate(&state, async || {
+        creation::cli::create(&state, &request).await
+    })
+    .await
 }
 
 /// Creates a new Laravel project via composer create-project + full configuration pipeline.
