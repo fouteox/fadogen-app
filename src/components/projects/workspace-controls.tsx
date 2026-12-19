@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Circle,
   CircleCheck,
+  Monitor,
   CircleAlert,
   CircleX,
   PauseCircle,
@@ -29,6 +30,7 @@ export function WorkspaceDialogTrigger(props: ComponentProps<typeof DialogTrigge
 
 export type IndicatorState =
   | ProcessState
+  | "served"
   | "linked"
   | "shared"
   | "unknown"
@@ -37,6 +39,7 @@ export type IndicatorState =
 export function StateIcon({ state }: { state: IndicatorState }) {
   const { t } = useTranslation();
   const icons = {
+    served: [Monitor, t("Served by PHP-FPM"), "text-muted-foreground"],
     running: [CircleCheck, t("Running"), "text-success"],
     stopped: [Circle, t("Stopped"), "text-muted-foreground"],
     paused: [PauseCircle, t("Paused while sharing"), "text-warning"],

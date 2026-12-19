@@ -133,7 +133,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const [indicator, label, tone] = (
     {
       running: ["running", t("Running"), "text-success"],
-      served: ["running", t("Served by PHP-FPM"), "text-success"],
+      served: ["served", t("Served by PHP-FPM"), "text-muted-foreground hover:text-foreground"],
       preparing: ["preparing", t("Preparing"), "text-info"],
       starting: ["starting", t("Starting"), "text-info"],
       stopped: ["stopped", t("Stopped"), "text-muted-foreground"],
