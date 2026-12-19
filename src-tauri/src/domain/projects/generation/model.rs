@@ -147,6 +147,13 @@ impl CreateLaravelProjectRequest {
     /// build filesystem paths or process arguments.
     pub fn validate(&self) -> crate::domain::projects::error::Result<()> {
         crate::domain::projects::model::validate_project_name(&self.project_name)?;
+        if self.queue_service == QueueService::Horizon
+            && self.queue_backend == QueueBackend::Database
+        {
+            return Err(crate::domain::projects::error::ProjectError::InvalidInput(
+                "Horizon requires Redis or Valkey".into(),
+            ));
+        }
         if self.starter_kit == StarterKit::Custom {
             crate::domain::projects::model::validate_custom_starter_kit_repo(
                 &self.custom_starter_kit_repo,
@@ -232,10 +239,9 @@ impl CreateSymfonyProjectRequest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixtures {
     use super::*;
-
-    fn base_request() -> CreateLaravelProjectRequest {
+    pub(crate) fn base_request() -> CreateLaravelProjectRequest {
         CreateLaravelProjectRequest {
             directory: "dir".into(),
             project_name: "test".into(),
@@ -247,7 +253,7 @@ mod tests {
             authentication: Authentication::Native,
             volt: false,
             testing_framework: TestingFramework::Pest,
-            js_package_manager: JsPackageManager::Npm,
+            js_package_manager: JsPackageManager::Bun,
             queue_service: QueueService::None,
             queue_backend: QueueBackend::Redis,
             task_scheduler: false,
@@ -257,6 +263,34 @@ mod tests {
             s3_storage: false,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),
         }
+    }
+
+    pub(crate) fn base_symfony_request() -> CreateSymfonyProjectRequest {
+        CreateSymfonyProjectRequest {
+            directory: "dir".into(),
+            project_name: "test".into(),
+            php_version: "8.4".into(),
+            mode: crate::domain::projects::DevMode::Native,
+            database: Database::Sqlite,
+            project_type: SymfonyProjectType::Webapp,
+            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{base_request, base_symfony_request};
+    use super::*;
+
+    #[test]
+    fn horizon_rejects_the_database_queue_even_when_the_form_is_bypassed() {
+        let mut req = base_request();
+        req.queue_backend = QueueBackend::Database;
+        req.queue_service = QueueService::Horizon;
+        assert!(req.validate().is_err());
+        req.queue_service = QueueService::Native;
+        assert!(req.validate().is_ok());
     }
 
     #[test]
@@ -383,18 +417,6 @@ mod tests {
         let mut req = base_request();
         req.s3_storage = true;
         assert!(req.has_optional_packages());
-    }
-
-    fn base_symfony_request() -> CreateSymfonyProjectRequest {
-        CreateSymfonyProjectRequest {
-            directory: "dir".into(),
-            project_name: "test".into(),
-            php_version: "8.4".into(),
-            mode: crate::domain::projects::DevMode::Native,
-            database: Database::Sqlite,
-            project_type: SymfonyProjectType::Webapp,
-            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
-        }
     }
 
     #[test]

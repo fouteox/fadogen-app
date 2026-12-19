@@ -251,7 +251,14 @@ impl<R: CommandRunner> LaravelPipeline<R> {
             }
             Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
             Step::SyncingEnv => env_sync::sync_env_example(project_path).await,
-            Step::InitializingGit => git_init::git_init(project_path).await,
+            Step::InitializingGit => {
+                super::super::delivery::laravel(
+                    project_path,
+                    &self.request,
+                    self.bun_version.as_deref(),
+                )?;
+                git_init::git_init(project_path).await
+            }
         }
     }
 }
