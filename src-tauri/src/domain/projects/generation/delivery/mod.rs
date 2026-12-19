@@ -244,7 +244,8 @@ fn write(root: &Path, recipe: &str, notes: &str) -> Result<()> {
 /// Add the same release channel to the official CLI's completed scaffold.
 pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<()> {
     use super::laravel_cli::Language;
-    let (recipe, notes) = match request.language {
+    request.args()?;
+    let (mut recipe, notes) = match request.language {
         Language::Php => {
             let options = request
                 .php
@@ -255,7 +256,7 @@ pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<(
                 &options.version,
                 PhpApp::Laravel {
                     assets: assets.then_some(JsPackageManager::Npm),
-                    octane: false,
+                    octane: request.extensions.as_ref().is_some_and(|e| e.octane),
                 },
             )?;
             // --no-node skips local npm and can leave no lock. Build the production assets in CI.
@@ -273,7 +274,11 @@ pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<(
         Language::Rust => (include_str!("rust/Containerfile").into(), NATIVE_NOTES),
         Language::Go => (include_str!("go/Containerfile").into(), NATIVE_NOTES),
     };
-    write(root, &recipe, notes)?;
+    let mut notes = notes.to_owned();
+    if let Some(extra) = &request.extensions {
+        extra.delivery(request.language, &mut recipe, &mut notes);
+    }
+    write(root, &recipe, &notes)?;
     git_init::git_init(root).await
 }
 

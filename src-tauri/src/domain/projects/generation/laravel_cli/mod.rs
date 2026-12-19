@@ -1,4 +1,5 @@
 //! Laravel CLI owns scaffold selection, dependency versions and installer defaults.
+pub mod extensions;
 use super::model::{Database, OutdatedDatastoreChoices};
 use crate::domain::projects::DevMode;
 use crate::domain::projects::{
@@ -85,6 +86,9 @@ impl Request {
 
     pub fn args(&self) -> Result<Vec<&str>> {
         validate_project_name(&self.project_name)?;
+        if let Some(extra) = &self.extensions {
+            extra.validate(self)?;
+        }
         let mut args = vec!["new", self.project_name.as_str()];
         match (self.language, &self.php) {
             (Language::Rust, None) => args.push("--rust"),

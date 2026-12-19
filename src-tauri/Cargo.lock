@@ -2341,6 +2341,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml 1.1.6+spec-1.1.0",
+ "toml_edit",
  "tray-icon",
  "url",
  "uuid",
@@ -10167,6 +10168,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

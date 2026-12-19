@@ -67,8 +67,95 @@ async fn compare_real_laravel_starters() {
         );
     }
     assert_eq!(server::detect(&actual).await.unwrap(), request.server());
+    // Apply real extensions to the same starter only after checking pristine CLI parity.
+    use crate::domain::projects::generation::{
+        pipeline::EnvServicePorts, process::GenerationTooling,
+    };
+    let mut request = request;
+    let php = request.language == Language::Php;
+    request.extensions = Some(
+        serde_json::from_value(serde_json::json!({
+            "database": if php {None} else {Some("sqlite")},
+            "mode":"native","cacheStore":"database","sessionDriver":"file",
+            "queueConnection":"sync","valkey":false,"scheduler":true,
+            "broadcast":"log","search":"default","disk":"local","mailer":"log",
+            "octane":false,"horizon":false,"ssr":false
+        }))
+        .unwrap(),
+    );
+    assert_eq!(request.args().unwrap(), flags);
+    let tooling = GenerationTooling {
+        php_cli: "php".into(),
+        php_config_dir: stage.path().to_owned(),
+        composer_phar: "composer".into(),
+        vp: None,
+        server_cert: stage.path().join("cert.pem"),
+        server_key: stage.path().join("key.pem"),
+    };
+    let ports = EnvServicePorts {
+        db_port: None,
+        db_server_version: None,
+        redis_port: None,
+        typesense_port: None,
+        garage_s3_port: None,
+        garage_in_pod: false,
+    };
+    laravel_cli::extensions::Installation {
+        request: &request,
+        root: &actual,
+        path: &path,
+        ports: &ports,
+        native: None,
+        tooling: php.then_some(&tooling),
+        url: "https://demo.dev.localhost",
+        emitter: &silent_emitter(),
+    }
+    .configure(&SpawningCommands)
+    .await
+    .unwrap();
+    let env = fs::read_to_string(actual.join(".env")).unwrap();
+    for line in [
+        "SESSION_DRIVER=file",
+        "CACHE_STORE=database",
+        "QUEUE_CONNECTION=sync",
+        "APP_URL=https://demo.dev.localhost",
+    ] {
+        assert!(env.lines().any(|v| v == line), "{line}");
+    }
+    let database = match request.language {
+        Language::Go => "storage/database.sqlite",
+        Language::Rust => "storage/app/database.sqlite",
+        Language::Php => "database/database.sqlite",
+    };
+    let mut command = match request.language {
+        Language::Php => {
+            let mut cmd = silent_cmd("php");
+            cmd.arg("artisan");
+            cmd
+        }
+        Language::Rust => {
+            let mut cmd = silent_cmd("cargo");
+            cmd.args(["run", "--quiet", "--"]);
+            cmd
+        }
+        Language::Go => silent_cmd(actual.join("app")),
+    };
+    let result = command
+        .current_dir(&actual)
+        .arg("migrate:status")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(fs::metadata(actual.join(database)).unwrap().len() > 0);
+    let scripts =
+        fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
+            .unwrap();
+    assert!(scripts.contains("schedule:work"));
+    assert!(php || !scripts.contains("dev:queue"));
+    delivery::cli(&actual, &request).await.unwrap();
     let repo = gix::open(&actual).unwrap();
     let tree = repo.head_tree().unwrap();
+    assert!(tree.lookup_entry_by_path(database).unwrap().is_none());
     assert!(tree.lookup_entry_by_path(".env").unwrap().is_none());
     for file in [
         "Containerfile",
