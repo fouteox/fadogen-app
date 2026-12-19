@@ -71,11 +71,21 @@ function upstream() {
     binary: "binary",
     sums: archives.map((name) => "b".repeat(128) + "  " + name).join("\n"),
     async get(url: string) {
-      if (url.includes("hub.docker.com/")) return Response.json(image);
-      if (url.endsWith("_checksums.txt")) return new Response(data.sums);
-      if (url.endsWith("/cloudflared-linux-amd64")) return new Response(data.binary);
-      for (const key of ["caddy", "cloudflared", "mailpit"] as const) {
-        if (url.includes(`/${key}/releases?`)) return Response.json(data[key]);
+      const { origin, pathname } = new URL(url);
+      if (
+        origin === "https://hub.docker.com" &&
+        pathname.startsWith("/v2/namespaces/library/repositories/caddy/tags/")
+      ) {
+        return Response.json(image);
+      }
+      if (origin === "https://github.com") {
+        if (pathname.endsWith("_checksums.txt")) return new Response(data.sums);
+        if (pathname.endsWith("/cloudflared-linux-amd64")) return new Response(data.binary);
+      }
+      if (origin === "https://api.github.com") {
+        for (const key of ["caddy", "cloudflared", "mailpit"] as const) {
+          if (pathname.endsWith(`/${key}/releases`)) return Response.json(data[key]);
+        }
       }
       throw new Error(url);
     },
