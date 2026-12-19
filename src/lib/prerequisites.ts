@@ -1,6 +1,10 @@
 import type { AvailableServiceVersion, DatastoreAction, ServiceType } from "@/bindings";
 import type { ServiceVersionInfo } from "@/types";
-import type { ProjectCreationFormValues } from "@/lib/schemas/project-creation";
+import {
+  usesPhpCli,
+  isCompiledLaravel,
+  type ProjectCreationFormValues,
+} from "@/lib/schemas/project-creation";
 
 // Re-export the backend types used by consumers
 export type { DatastoreAction };
@@ -17,6 +21,8 @@ export interface OutdatedDatastore {
 
 /** Determines which datastore service types are required by the form values. */
 export function getRequiredServiceTypes(values: ProjectCreationFormValues): ServiceType[] {
+  if (usesPhpCli(values) || isCompiledLaravel(values.framework) || values.mode === "container")
+    return [];
   const needed: ServiceType[] = [];
   if (values.database === "mysql") needed.push("mysql");
   if (values.database === "mariadb") needed.push("mariadb");

@@ -184,6 +184,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::acknowledge_project_mode_notice,
             crate::commands::projects::delete_project,
             crate::commands::projects::check_project_name_available,
+            crate::commands::projects::create_laravel_cli_project,
             crate::commands::projects::create_laravel_project,
             crate::commands::projects::create_symfony_project,
             // GitHub commands

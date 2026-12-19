@@ -1,3 +1,4 @@
+import { useStore } from "@tanstack/react-form";
 import { useEffect, useMemo, useState } from "react";
 import { FolderCog } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -17,6 +18,8 @@ import {
 } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import {
+  RustIcon,
+  GoIcon,
   LaravelIcon,
   SymfonyIcon,
   SQLiteIcon,
@@ -28,6 +31,8 @@ import { sanitizeProjectName } from "@/lib/sanitize-project-name";
 import { checkProjectNameAvailable } from "@/lib/api";
 import { useErrorTranslator } from "@/hooks/form";
 import {
+  usesPhpCli,
+  isCompiledLaravel,
   projectFormOpts,
   frameworkOptions,
   databaseOptions,
@@ -36,6 +41,8 @@ import {
 import type { PhpVersion, WatchedDirectory } from "@/types";
 
 const FRAMEWORK_ICONS: Record<string, React.ReactNode> = {
+  rust: <RustIcon className="size-5" />,
+  go: <GoIcon className="size-5" />,
   laravel: <LaravelIcon className="size-5" />,
   symfony: <SymfonyIcon className="size-5" />,
 };
@@ -65,6 +72,19 @@ export const GeneralSection = withForm({
     const { t } = useTranslation();
     const [manageDirectories, setManageDirectories] = useState(false);
     const translateErrors = useErrorTranslator();
+
+    const destination = useStore(form.store, (s) =>
+      JSON.stringify([
+        s.values.directory,
+        s.values.projectName,
+        s.values.framework,
+        s.values.generator,
+      ]),
+    );
+    // A replacement decision applies only to the project the user selected.
+    useEffect(() => {
+      if (form.getFieldValue("cliForce")) form.setFieldValue("cliForce", false);
+    }, [form, destination]);
 
     // A folder can disappear while the form is open in the directory manager.
     useEffect(() => {
@@ -121,10 +141,12 @@ export const GeneralSection = withForm({
                 name="projectName"
                 asyncDebounceMs={300}
                 validators={{
-                  onChangeListenTo: ["directory"],
+                  onChangeListenTo: ["directory", "cliForce"],
                   onChangeAsync: async ({ value, fieldApi }) => {
                     const directory = fieldApi.form.getFieldValue("directory");
                     if (!directory || !value) return undefined;
+                    const values = fieldApi.form.state.values;
+                    if (usesPhpCli(values) && values.cliForce) return undefined;
                     const available = await checkProjectNameAvailable(directory, value);
                     return available ? undefined : { message: "projectNameTaken" };
                   },
@@ -233,73 +255,117 @@ export const GeneralSection = withForm({
             )}
           />
 
-          <form.Field
-            name="phpVersion"
-            children={(field) => {
-              const isInvalid = isFieldInvalid(field);
-              return (
-                <div className="flex flex-wrap items-center gap-3">
-                  <FieldLabel htmlFor={field.name}>{t("PHP Version")}</FieldLabel>
-                  {phpVersionOptions.length === 0 ? (
-                    <Link
-                      id={field.name}
-                      to="/php"
-                      aria-invalid={isInvalid}
-                      aria-describedby={isInvalid ? "php-version-error" : undefined}
-                      className="text-sm underline underline-offset-4"
-                    >
-                      {t("Install {{name}}", { name: "PHP" })}
-                    </Link>
-                  ) : (
-                    <Select
-                      name={field.name}
-                      value={field.state.value}
-                      onValueChange={(v) => v && field.handleChange(v)}
-                      items={phpVersionOptions}
-                    >
-                      <SelectTrigger
-                        id={field.name}
-                        aria-invalid={isInvalid}
-                        aria-describedby={isInvalid ? "php-version-error" : undefined}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="min-w-0">
-                        {phpVersionOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                  {isInvalid && (
-                    <FieldError
-                      id="php-version-error"
-                      errors={translateErrors(field.state.meta.errors)}
+          <form.Subscribe
+            selector={(s) => [s.values.framework, usesPhpCli(s.values)] as const}
+            children={([framework, phpCli]) =>
+              isCompiledLaravel(framework) ? (
+                <p className="text-muted-foreground text-sm">
+                  <code>laravel new &lt;name&gt; --{framework}</code> · <code>laravel dev</code>
+                </p>
+              ) : (
+                <>
+                  {framework === "laravel" && (
+                    <form.AppField
+                      name="generator"
+                      children={(field) => (
+                        <field.OptionCardGroupField
+                          label={t("Project generator")}
+                          columns={2}
+                          options={[
+                            {
+                              value: "fadogen",
+                              label: "Fadogen",
+                              description: "Octane, Horizon, Reverb, Podman",
+                            },
+                            {
+                              value: "cli",
+                              label: "Laravel CLI",
+                              description: "laravel new --php",
+                            },
+                          ]}
+                        />
+                      )}
                     />
                   )}
-                </div>
-              );
-            }}
-          />
+                  <form.Field
+                    name="phpVersion"
+                    children={(field) => {
+                      const isInvalid = isFieldInvalid(field);
+                      return (
+                        <div className="flex flex-wrap items-center gap-3">
+                          <FieldLabel htmlFor={field.name}>{t("PHP Version")}</FieldLabel>
+                          {phpVersionOptions.length === 0 ? (
+                            <Link
+                              id={field.name}
+                              to="/php"
+                              aria-invalid={isInvalid}
+                              aria-describedby={isInvalid ? "php-version-error" : undefined}
+                              className="text-sm underline underline-offset-4"
+                            >
+                              {t("Install {{name}}", { name: "PHP" })}
+                            </Link>
+                          ) : (
+                            <Select
+                              name={field.name}
+                              value={field.state.value}
+                              onValueChange={(v) => v && field.handleChange(v)}
+                              items={phpVersionOptions}
+                            >
+                              <SelectTrigger
+                                id={field.name}
+                                aria-invalid={isInvalid}
+                                aria-describedby={isInvalid ? "php-version-error" : undefined}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="min-w-0">
+                                {phpVersionOptions.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          {isInvalid && (
+                            <FieldError
+                              id="php-version-error"
+                              errors={translateErrors(field.state.meta.errors)}
+                            />
+                          )}
+                        </div>
+                      );
+                    }}
+                  />
 
-          <form.AppField
-            name="mode"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Local mode")}
-                options={localModeOptions}
-                columns={2}
-              />
-            )}
-          />
+                  {!phpCli && (
+                    <>
+                      <form.AppField
+                        name="mode"
+                        children={(field) => (
+                          <field.OptionCardGroupField
+                            label={t("Local mode")}
+                            options={localModeOptions}
+                            columns={2}
+                          />
+                        )}
+                      />
 
-          <form.AppField
-            name="database"
-            children={(field) => (
-              <field.OptionCardGroupField label={t("Database")} options={dbOptions} columns={4} />
-            )}
+                      <form.AppField
+                        name="database"
+                        children={(field) => (
+                          <field.OptionCardGroupField
+                            label={t("Database")}
+                            options={dbOptions}
+                            columns={4}
+                          />
+                        )}
+                      />
+                    </>
+                  )}
+                </>
+              )
+            }
           />
         </FormSection>
         <WatchedDirectoriesDialog open={manageDirectories} onOpenChange={setManageDirectories} />

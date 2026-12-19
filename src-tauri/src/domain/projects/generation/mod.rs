@@ -1,6 +1,7 @@
 pub mod delivery;
 pub mod env_editor;
 pub mod gate;
+pub mod laravel_cli;
 pub mod model;
 pub mod pipeline;
 pub mod prerequisites;

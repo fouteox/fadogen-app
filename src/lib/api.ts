@@ -192,6 +192,9 @@ export const setupPki = () => commands.setupPki().then(unwrap);
 export const postOnboardingInit = () => commands.postOnboardingInit().then(unwrap);
 
 // Projects
+export const createLaravelCliProject = (
+  request: Parameters<typeof commands.createLaravelCliProject>[0],
+) => commands.createLaravelCliProject(request).then(unwrap);
 export const createLaravelProject = (request: CreateLaravelProjectRequest) =>
   commands.createLaravelProject(request).then(unwrap);
 export const createSymfonyProject = (request: CreateSymfonyProjectRequest) =>

@@ -72,10 +72,15 @@ afterEach(async () => {
  * toaster `main.tsx` mounts, with a router for its navigation hooks and a
  * mocked backend whose generation is refused.
  */
-async function renderCreationForm(language = "fr", pending?: Promise<never>) {
+async function renderCreationForm(
+  language = "fr",
+  pending?: Promise<never>,
+  phpVersions = [PHP_84],
+) {
   const destinations: unknown[] = [];
   restorePlatform = mockPlatform("macos");
   const nameCheck = Promise.withResolvers<boolean>();
+  const cliSubmitted = Promise.withResolvers<void>();
   const generate = () => {
     if (pending) return pending;
     throw SERVICE_CHANGE_REFUSAL;
@@ -87,6 +92,10 @@ async function renderCreationForm(language = "fr", pending?: Promise<never>) {
     getSettings: () => SETTINGS,
     createSymfonyProject: generate,
     createLaravelProject: generate,
+    createLaravelCliProject: () => {
+      cliSubmitted.resolve();
+      return generate();
+    },
   });
   mockPlugins({ "plugin:opener|open_url": (args) => void destinations.push(args) });
   const requests = () => [
@@ -95,7 +104,7 @@ async function renderCreationForm(language = "fr", pending?: Promise<never>) {
   ];
   const invoked = () => backend.calls.map(({ command }) => command);
   const client = testQueryClient();
-  client.setQueryData(phpKeys.versions(), [PHP_84]);
+  client.setQueryData(phpKeys.versions(), phpVersions);
   client.setQueryData(vpKeys.envList(), NO_VP_VERSIONS);
   client.setQueryData(watchedDirectoryKeys.list(), [SITES]);
   client.setQueryData(datastoreKeys.databases(), []);
@@ -110,7 +119,16 @@ async function renderCreationForm(language = "fr", pending?: Promise<never>) {
     </RouterContextProvider>,
     { client, language },
   );
-  return { client, invoked, requests, destinations, answerNameCheck: nameCheck.resolve };
+  const cliRequests = () => sent(backend.calls, "createLaravelCliProject");
+  return {
+    client,
+    invoked,
+    requests,
+    cliRequests,
+    cliSubmitted: cliSubmitted.promise,
+    destinations,
+    answerNameCheck: nameCheck.resolve,
+  };
 }
 
 async function selectDirectory() {
@@ -399,4 +417,142 @@ test("the directory manager opens with or without watched folders", async () => 
     });
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
   }
+});
+
+for (const language of ["rust", "go"] as const) {
+  test(`${language} submits without PHP or hidden Laravel options`, async () => {
+    const { invoked, cliRequests, answerNameCheck } = await renderCreationForm("fr", undefined, []);
+    choose("database", "mariadb");
+    choose("starterKit", "custom");
+    choose("queueService", "horizon");
+    choose("framework", language);
+    expect(screen.getByText(`laravel new <name> --${language}`)).toBeTruthy();
+    for (const field of ["database", "mode", "starterKit", "queueService", "phpVersion"]) {
+      expect(document.querySelector(`[name="${field}"]`)).toBeNull();
+    }
+    await selectDirectory();
+    fireEvent.change(screen.getByPlaceholderText("my-awesome-project"), {
+      target: { value: "blog" },
+    });
+    await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
+    answerNameCheck(true);
+    const create = screen.getByTitle("Créer");
+    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(cliRequests()).toHaveLength(1));
+    expect(cliRequests()[0]).toEqual({
+      request: {
+        directory: SITES.id,
+        projectName: "blog",
+        language,
+      },
+    });
+    expect(invoked()).not.toContain("createLaravelProject");
+    expect(invoked()).not.toContain("createSymfonyProject");
+  });
+}
+
+test("Laravel CLI exposes every PHP choice, clears hidden fields and submits the final selection", async () => {
+  const { invoked, cliRequests, answerNameCheck } = await renderCreationForm();
+  choose("database", "mysql");
+  choose("starterKit", "custom");
+  choose("generator", "cli");
+  expect(document.querySelector('[name="mode"]')).toBeNull();
+  for (const value of ["sqlite", "mysql", "mariadb", "pgsql", "default", "sqlsrv"])
+    choose("cliDatabase", value);
+  for (const value of ["react", "vue", "livewire", "svelte", "none", "custom"])
+    choose("cliStarter", value);
+  fireEvent.change(screen.getByPlaceholderText("vendor/package"), {
+    target: { value: "acme/kit" },
+  });
+  choose("cliStarter", "livewire");
+  fireEvent.click(screen.getByText("--livewire-class-components"));
+  choose("cliStarter", "svelte");
+  expect(screen.queryByText("--livewire-class-components")).toBeNull();
+  for (const value of ["workos", "native", "none"]) choose("cliAuthentication", value);
+  fireEvent.click(screen.getByText("--teams"));
+  for (const value of ["pest", "default", "phpunit"]) choose("cliTesting", value);
+  for (const value of ["npm", "default", "no-node"]) choose("cliNode", value);
+  for (const value of ["no-boost", "default", "boost"]) choose("cliBoost", value);
+  await selectDirectory();
+  fireEvent.change(screen.getByPlaceholderText("my-awesome-project"), {
+    target: { value: "shop" },
+  });
+  await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
+  answerNameCheck(true);
+  const create = screen.getByTitle("Créer");
+  await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(create);
+  await waitFor(() => expect(cliRequests()).toHaveLength(1));
+  expect(cliRequests()[0]).toEqual({
+    request: {
+      directory: SITES.id,
+      projectName: "shop",
+      language: "php",
+      php: {
+        version: "8.4",
+        database: "sqlsrv",
+        starter: "svelte",
+        package: "",
+        authentication: "none",
+        teams: true,
+        classComponents: false,
+        testing: "phpunit",
+        node: "no-node",
+        boost: "boost",
+        force: false,
+      },
+    },
+  });
+});
+
+test("the PHP force decision does not follow a new destination or language", async () => {
+  const { answerNameCheck } = await renderCreationForm("en");
+  choose("generator", "cli");
+  const force = () =>
+    screen.getByRole("checkbox", { name: /^Replace existing directory/ }) as HTMLInputElement;
+  fireEvent.click(force());
+  expect(force().checked).toBe(true);
+  fireEvent.change(screen.getByPlaceholderText("my-awesome-project"), {
+    target: { value: "another" },
+  });
+  await waitFor(() => expect(force().checked).toBe(false));
+  fireEvent.click(force());
+  choose("framework", "go");
+  expect(screen.queryByText("--force")).toBeNull();
+  choose("framework", "laravel");
+  expect(force().checked).toBe(false);
+  answerNameCheck(true);
+  await waitFor(() => expect(screen.getByTitle("Create").hasAttribute("disabled")).toBe(false));
+});
+
+test("an occupied PHP destination needs explicit replacement before submission", async () => {
+  const { invoked, cliRequests, cliSubmitted, answerNameCheck } = await renderCreationForm();
+  choose("generator", "cli");
+  await selectDirectory();
+  const name = screen.getByPlaceholderText("my-awesome-project");
+  fireEvent.change(name, { target: { value: "blog" } });
+  await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
+  await act(async () => answerNameCheck(false));
+  await waitFor(() => expect(name.getAttribute("aria-invalid")).toBe("true"));
+  expect(cliRequests()).toHaveLength(0);
+  await act(async () => {
+    fireEvent.click(screen.getByText("--force"));
+  });
+  await waitFor(() => expect(name.getAttribute("aria-invalid")).not.toBe("true"));
+  const create = screen.getByTitle("Créer");
+  await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+  await act(async () => {
+    fireEvent.click(create);
+    await cliSubmitted;
+  });
+  await screen.findByRole("alert");
+  expect(cliRequests()).toHaveLength(1);
+  expect(cliRequests()[0]).toMatchObject({
+    request: {
+      projectName: "blog",
+      language: "php",
+      php: { force: true },
+    },
+  });
 });

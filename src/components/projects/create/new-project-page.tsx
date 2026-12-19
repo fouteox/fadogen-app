@@ -1,3 +1,4 @@
+import { LaravelCliSection } from "./laravel-cli-section";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -19,7 +20,11 @@ import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
-import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/queries/use-projects";
+import {
+  useCreateLaravelCliProject,
+  useCreateLaravelProject,
+  useCreateSymfonyProject,
+} from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useVpNodeVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
@@ -29,6 +34,9 @@ import {
   projectFormOpts,
   projectCreationRefinedSchema,
   Framework,
+  isCompiledLaravel,
+  usesPhpCli,
+  toLaravelCliRequest,
   type ProjectCreationFormValues,
 } from "@/lib/schemas/project-creation";
 import {
@@ -131,6 +139,7 @@ interface PendingCreation {
 export function NewProjectPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const createCliMutation = useCreateLaravelCliProject();
   const createLaravelMutation = useCreateLaravelProject();
   const createSymfonyMutation = useCreateSymfonyProject();
 
@@ -209,7 +218,9 @@ export function NewProjectPage() {
           setCreationError(getErrorMessage(error, t("An error occurred. Please try again.")));
         },
       };
-      if (values.framework === Framework.symfony) {
+      if (isCompiledLaravel(values.framework) || usesPhpCli(values)) {
+        createCliMutation.mutate(toLaravelCliRequest(values), mutationCallbacks);
+      } else if (values.framework === Framework.symfony) {
         createSymfonyMutation.mutate(
           toCreateSymfonyRequest(values, outdatedChoices),
           mutationCallbacks,
@@ -221,7 +232,7 @@ export function NewProjectPage() {
         );
       }
     },
-    [createLaravelMutation, createSymfonyMutation, navigate, t],
+    [createCliMutation, createLaravelMutation, createSymfonyMutation, navigate, t],
   );
 
   const handleSubmit = useCallback(
@@ -395,10 +406,13 @@ export function NewProjectPage() {
             />
 
             <form.Subscribe
-              selector={(s) => s.values.framework}
-              children={(framework) => (
+              selector={(s) => [s.values.framework, s.values.generator] as const}
+              children={([framework, generator]) => (
                 <>
-                  {framework === Framework.laravel && (
+                  {framework === Framework.laravel && generator === "cli" && (
+                    <LaravelCliSection form={form} />
+                  )}
+                  {framework === Framework.laravel && generator === "fadogen" && (
                     <>
                       <LaravelStarterKitSection form={form} jsAvailability={jsAvailability} />
                       <LaravelFeaturesSection form={form} />

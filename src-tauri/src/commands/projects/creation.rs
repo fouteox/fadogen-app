@@ -1,6 +1,7 @@
 use super::*;
 
 use std::path::{Path, PathBuf};
+pub(super) mod cli;
 mod registration;
 mod services;
 #[cfg(test)]
@@ -37,14 +38,7 @@ fn reservation(
     }
 }
 
-async fn prepare_creation(
-    state: &AppState,
-    directory: &str,
-    name: &str,
-    mode: DevMode,
-    php_version: &str,
-    octane: bool,
-) -> Result<(PathBuf, CreateProjectRequest)> {
+async fn available_directory(state: &AppState, directory: &str, name: &str) -> Result<PathBuf> {
     let dirs = state.projects.service.list_watched_directories().await?;
     let parent = watched_path(&dirs, directory)?;
     if !state
@@ -55,6 +49,18 @@ async fn prepare_creation(
     {
         return Err(ProjectError::AlreadyExists(name.into()).into());
     }
+    Ok(parent)
+}
+
+async fn prepare_creation(
+    state: &AppState,
+    directory: &str,
+    name: &str,
+    mode: DevMode,
+    php_version: &str,
+    octane: bool,
+) -> Result<(PathBuf, CreateProjectRequest)> {
+    let parent = available_directory(state, directory, name).await?;
     if mode == DevMode::Container || octane {
         crate::domain::services::mode::images::require_frankenphp_image(name, php_version)?;
     }

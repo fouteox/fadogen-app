@@ -33,3 +33,14 @@ fn a_removed_directory_cannot_redirect_generation_to_another_tree() {
         Err(ProjectError::NotFound(_))
     ));
 }
+
+#[test]
+fn replacing_a_pinned_project_can_follow_the_default_again() {
+    use registration::version_change;
+    let default = Some("8.5");
+    assert_eq!(version_change("8.4", "8.5", default), Some(VERSION_DEFAULT));
+    assert_eq!(version_change(VERSION_DEFAULT, "8.5", default), None);
+    assert_eq!(version_change(VERSION_DEFAULT, "8.4", default), Some("8.4"));
+    assert_eq!(version_change("8.4", "8.4", default), None);
+    assert_eq!(version_change("8.4", "8.5", None), Some("8.5"));
+}
