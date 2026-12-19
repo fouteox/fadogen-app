@@ -13,6 +13,25 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 - Instructions agents et conventions : [AGENTS.md](AGENTS.md)
 - Travail en cours : [GitHub Issues](https://github.com/fouteox/fadogen-app/issues)
 
+## Développement sur macOS et trousseau
+
+Avec une signature ad hoc, macOS associe l’autorisation du trousseau à une seule compilation. Pour que le trousseau reconnaisse les versions successives de Fadogen Dev, utilisez une identité **Apple Development** stable.
+
+1. Lancez `security find-identity -v -p codesigning`. Si vous n’avez pas encore d’identité de développement, ajoutez votre compte Apple dans **Xcode > Settings > Accounts**. Sélectionnez votre équipe, puis **Manage Certificates > + > Apple Development**. Relancez la commande.
+2. Copiez les 40 chiffres hexadécimaux de la ligne **Apple Development** de votre équipe. Cette empreinte publique identifie le certificat. La clé privée reste dans le trousseau.
+3. Dans un terminal réservé à votre copie de confiance du dépôt, remplacez la valeur ci-dessous et lancez la commande habituelle.
+
+```sh
+export FADOGEN_DEV_SIGNING_IDENTITY="empreinte_de_40_caracteres"
+vp run tauri dev
+```
+
+Au premier lancement, vérifiez les demandes de macOS. L’outil Apple `codesign` peut demander à utiliser la clé de développement. Fadogen Dev peut aussi demander l’accès à l’entrée existante `app.fadogen.app.dev`. Pour mémoriser votre accord, choisissez **Toujours autoriser** uniquement pour les demandes vérifiées. Les recompilations suivantes utilisent la même identité tant que la variable est définie. Une nouvelle identité, un trousseau verrouillé ou une règle de confirmation systématique peuvent redéclencher une demande.
+
+La signature intervient entre la compilation et le lancement du binaire de débogage. Une empreinte incorrecte ou une signature refusée interrompt le lancement. `unset FADOGEN_DEV_SIGNING_IDENTITY` rétablit le lancement habituel. La signature de distribution et la confiance de l’autorité HTTPS locale restent indépendantes de ce réglage.
+
+Voir les notes Apple [TN3127 sur l’identité du code](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements) et [TN2206 sur les autorisations du trousseau](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+
 ## Logo et icônes
 
 Les ressources ont trois usages distincts :
