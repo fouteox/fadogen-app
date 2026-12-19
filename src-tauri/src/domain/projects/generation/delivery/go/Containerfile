@@ -1,0 +1,10 @@
+FROM golang:1.25.5-alpine3.22 AS build
+WORKDIR /app
+COPY . .
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /web .
+
+FROM scratch
+COPY --from=build /web /web
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/web"]

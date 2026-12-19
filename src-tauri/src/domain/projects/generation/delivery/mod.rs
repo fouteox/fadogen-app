@@ -4,6 +4,7 @@ use super::model::{
     QueueService, SymfonyProjectType,
 };
 use super::steps::env_config::laravel_database;
+use super::steps::git_init;
 use crate::domain::projects::error::{ProjectError, Result};
 use crate::domain::servers::deployment::workflow;
 use crate::domain::units::catalog::frankenphp_image;
@@ -228,6 +229,42 @@ fn write(root: &Path, recipe: &str, notes: &str) -> Result<()> {
         create(&root.join(name), content)?;
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize, specta::Type, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpLanguage {
+    Rust,
+    Go,
+}
+
+pub async fn http(root: &Path, language: HttpLanguage) -> Result<()> {
+    fs::create_dir(root)?;
+    let result = async {
+        let recipe = match language {
+            HttpLanguage::Rust => {
+                fs::create_dir(root.join("src"))?;
+                create(&root.join("src/main.rs"), include_str!("rust/src/main.rs"))?;
+                create(&root.join("Cargo.toml"), include_str!("rust/Cargo.toml"))?;
+                create(&root.join("Cargo.lock"), include_str!("rust/Cargo.lock"))?;
+                create(&root.join(".gitignore"), "/target\n")?;
+                include_str!("rust/Containerfile")
+            }
+            HttpLanguage::Go => {
+                create(&root.join("main.go"), include_str!("go/main.go"))?;
+                create(&root.join("go.mod"), include_str!("go/go.mod"))?;
+                create(&root.join(".gitignore"), "/web\n/web.exe\n")?;
+                include_str!("go/Containerfile")
+            }
+        };
+        write(root, recipe, "")?;
+        git_init::git_init(root).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_dir_all(root);
+    }
+    result
 }
 
 #[cfg(test)]

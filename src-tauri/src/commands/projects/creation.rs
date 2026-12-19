@@ -37,14 +37,7 @@ fn reservation(
     }
 }
 
-async fn prepare_creation(
-    state: &AppState,
-    directory: &str,
-    name: &str,
-    mode: DevMode,
-    php_version: &str,
-    octane: bool,
-) -> Result<(PathBuf, CreateProjectRequest)> {
+async fn available_directory(state: &AppState, directory: &str, name: &str) -> Result<PathBuf> {
     let dirs = state.projects.service.list_watched_directories().await?;
     let parent = watched_path(&dirs, directory)?;
     if !state
@@ -55,6 +48,36 @@ async fn prepare_creation(
     {
         return Err(ProjectError::AlreadyExists(name.into()).into());
     }
+    Ok(parent)
+}
+
+pub(super) async fn create_http_project_inner(
+    state: &AppState,
+    directory: &str,
+    name: &str,
+    language: HttpLanguage,
+) -> Result<Project> {
+    crate::domain::projects::model::validate_project_name(name)?;
+    let parent = available_directory(state, directory, name).await?;
+    let row = reservation(&parent, directory, name, DevMode::Native, false);
+    let project = state.projects.service.create_project(row).await?;
+    if let Err(e) = delivery::http(&parent.join(name), language).await {
+        registration::rollback_failed_generation(state, &project).await;
+        return Err(e.into());
+    }
+    registration::publish_project(state, &project).await;
+    Ok(project)
+}
+
+async fn prepare_creation(
+    state: &AppState,
+    directory: &str,
+    name: &str,
+    mode: DevMode,
+    php_version: &str,
+    octane: bool,
+) -> Result<(PathBuf, CreateProjectRequest)> {
+    let parent = available_directory(state, directory, name).await?;
     if mode == DevMode::Container || octane {
         crate::domain::services::mode::images::require_frankenphp_image(name, php_version)?;
     }

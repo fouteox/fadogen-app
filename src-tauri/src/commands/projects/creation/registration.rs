@@ -24,16 +24,20 @@ pub(super) async fn finish_generation(
         );
     }
 
+    publish_project(state, &project).await;
+    Ok(project)
+}
+
+pub(super) async fn publish_project(state: &AppState, project: &Project) {
     // Centralized side effects (FPM ensure + Caddy reconcile + event emission)
     on_project_registered(
         &state.db,
-        &project,
+        project,
         state.php.running_fpm.clone(),
         state.caddy.running.clone(),
         &state.emitter,
     )
     .await;
-    Ok(project)
 }
 
 /// Rolls back the provisional row after a failed pipeline.
@@ -44,7 +48,7 @@ pub(super) async fn finish_generation(
 /// only makes those Units orphans once the row is VERIFIABLY gone, so the
 /// sweep runs after a successful deletion only; a sweep failure lands in
 /// the cleanup slot like every deletion-driven sweep (review of PR #63).
-async fn rollback_failed_generation(state: &AppState, project: &Project) {
+pub(super) async fn rollback_failed_generation(state: &AppState, project: &Project) {
     match state.projects.service.delete_project(&project.id).await {
         Ok(()) => {
             // The files of the generation reached the pages that list the

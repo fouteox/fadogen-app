@@ -6,7 +6,7 @@ import { containerModeNote } from "@/lib/container-mode";
 
 // --- Enums ---
 
-const frameworkEnum = z.enum(["laravel", "symfony"]);
+const frameworkEnum = z.enum(["laravel", "symfony", "rust", "go"]);
 const databaseTypeEnum = z.enum(["sqlite", "mysql", "mariadb", "postgresql"]);
 const laravelStarterKitEnum = z.enum(["none", "react", "vue", "livewire", "custom"]);
 const authenticationEnum = z.enum(["native", "workos"]);
@@ -49,7 +49,7 @@ const projectCreationSchema = z.object({
   framework: frameworkEnum,
   directory: z.string().min(1, "required"),
   projectName: z.string().min(1, "required"),
-  phpVersion: z.string().min(1, "required"),
+  phpVersion: z.string(),
   // The project's own mode (ADR 0025): it decides nothing for the other
   // projects, and the form opens on the last one chosen here.
   mode: modeEnum,
@@ -73,7 +73,15 @@ const projectCreationSchema = z.object({
   symfonyProjectType: symfonyProjectTypeEnum,
 });
 
+export function isHttpLanguage(framework: Framework): framework is "rust" | "go" {
+  return framework === Framework.rust || framework === Framework.go;
+}
+
 export const projectCreationRefinedSchema = projectCreationSchema.check(
+  z.refine((data) => isHttpLanguage(data.framework) || data.phpVersion.length > 0, {
+    message: "required",
+    path: ["phpVersion"],
+  }),
   z.refine(
     (data) =>
       !(
@@ -176,6 +184,8 @@ export function frameworkOptions(): OptionCardOption[] {
       label: "Symfony",
       docUrl: "https://symfony.com/doc",
     },
+    { value: Framework.rust, label: "Rust", docUrl: "https://www.rust-lang.org/learn" },
+    { value: Framework.go, label: "Go", docUrl: "https://go.dev/doc/" },
   ];
 }
 

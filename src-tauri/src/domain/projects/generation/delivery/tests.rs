@@ -344,3 +344,34 @@ exit 42
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
     assert_eq!(temp.read_dir().unwrap().count(), 0);
 }
+#[tokio::test]
+async fn http_services_commit_the_sources_and_release_files() {
+    for (language, sources) in [
+        (
+            HttpLanguage::Rust,
+            &["src/main.rs", "Cargo.toml", "Cargo.lock"][..],
+        ),
+        (HttpLanguage::Go, &["main.go", "go.mod"][..]),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("service");
+        http(&root, language).await.unwrap();
+        let repo = gix::open(&root).unwrap();
+        let tree = repo.head_tree().unwrap();
+        for path in sources.iter().copied().chain([
+            "Containerfile",
+            ".dockerignore",
+            "renovate.json",
+            ".github/workflows/build.yml",
+            ".github/workflows/deploy.yml",
+            ".github/workflows/rollback.yml",
+        ]) {
+            assert!(
+                tree.lookup_entry_by_path(path).unwrap().is_some(),
+                "missing {path}"
+            );
+        }
+        assert!(http(&root, language).await.is_err());
+        assert!(root.join(sources[0]).exists());
+    }
+}

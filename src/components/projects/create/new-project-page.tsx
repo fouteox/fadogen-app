@@ -19,7 +19,11 @@ import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
-import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/queries/use-projects";
+import {
+  useCreateHttpProject,
+  useCreateLaravelProject,
+  useCreateSymfonyProject,
+} from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useVpNodeVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
@@ -29,6 +33,7 @@ import {
   projectFormOpts,
   projectCreationRefinedSchema,
   Framework,
+  isHttpLanguage,
   type ProjectCreationFormValues,
 } from "@/lib/schemas/project-creation";
 import {
@@ -131,6 +136,7 @@ interface PendingCreation {
 export function NewProjectPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const createHttpMutation = useCreateHttpProject();
   const createLaravelMutation = useCreateLaravelProject();
   const createSymfonyMutation = useCreateSymfonyProject();
 
@@ -209,7 +215,16 @@ export function NewProjectPage() {
           setCreationError(getErrorMessage(error, t("An error occurred. Please try again.")));
         },
       };
-      if (values.framework === Framework.symfony) {
+      if (isHttpLanguage(values.framework)) {
+        createHttpMutation.mutate(
+          {
+            directory: values.directory,
+            projectName: values.projectName,
+            language: values.framework,
+          },
+          mutationCallbacks,
+        );
+      } else if (values.framework === Framework.symfony) {
         createSymfonyMutation.mutate(
           toCreateSymfonyRequest(values, outdatedChoices),
           mutationCallbacks,
@@ -221,7 +236,7 @@ export function NewProjectPage() {
         );
       }
     },
-    [createLaravelMutation, createSymfonyMutation, navigate, t],
+    [createHttpMutation, createLaravelMutation, createSymfonyMutation, navigate, t],
   );
 
   const handleSubmit = useCallback(

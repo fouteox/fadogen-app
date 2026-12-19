@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import {
+  projectFormOpts,
+  projectCreationRefinedSchema,
   Mode,
   modeOptions,
   starterKitOptions,
@@ -60,7 +62,7 @@ test.each(["en", "fr"])(
       queueBackendOptions("native", t),
       symfonyProjectTypeOptions(t),
     ];
-    expect(groups.map((group) => group.length)).toEqual([2, 2, 4, 5, 2, 2, 4, 3, 3, 3]);
+    expect(groups.map((group) => group.length)).toEqual([4, 2, 4, 5, 2, 2, 4, 3, 3, 3]);
     for (const group of groups) {
       expect(new Set(group.map((option) => option.value)).size).toBe(group.length);
       expect(new Set(group.map((option) => option.label)).size).toBe(group.length);
@@ -91,4 +93,39 @@ test("kit, authentication and queue control dependent fields", () => {
   expect(showsQueueBackend("none")).toBe(false);
   expect(showsQueueBackend("native")).toBe(true);
   expect(showsQueueBackend("horizon")).toBe(true);
+});
+
+describe("switching frameworks keeps only active validation constraints", () => {
+  const values = {
+    ...projectFormOpts.defaultValues,
+    directory: "sites",
+    projectName: "blog",
+    starterKit: "custom",
+    customStarterKitRepo: "   ",
+  } as const;
+  for (const framework of ["laravel", "symfony", "rust", "go"] as const) {
+    test(`${framework} with missing PHP and an empty custom kit`, () => {
+      const result = projectCreationRefinedSchema.safeParse({ ...values, framework });
+      const errors = result.error?.issues.map((issue) => issue.path.join(".")).sort() ?? [];
+      expect(errors).toEqual(
+        {
+          laravel: ["customStarterKitRepo", "phpVersion"],
+          symfony: ["phpVersion"],
+          rust: [],
+          go: [],
+        }[framework],
+      );
+      for (const key of ["directory", "projectName"]) {
+        expect(
+          projectCreationRefinedSchema.safeParse({
+            ...values,
+            phpVersion: "8.4",
+            customStarterKitRepo: "team/kit",
+            framework,
+            [key]: "",
+          }).success,
+        ).toBe(false);
+      }
+    });
+  }
 });

@@ -3,6 +3,7 @@
 use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::projects::error::ProjectError;
+use crate::domain::projects::generation::delivery::{self, HttpLanguage};
 use crate::domain::projects::generation::gate::{GenerationRefusal, GenerationTicket};
 use crate::domain::projects::generation::prerequisites::{
     PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
@@ -235,6 +236,20 @@ pub async fn check_project_name_available(
         .service
         .check_project_name_available(&watched_directory_id, &project_name)
         .await?)
+}
+
+/// Creates a standalone HTTP service without PHP tooling.
+#[tauri::command]
+pub async fn create_http_project(
+    directory: String,
+    project_name: String,
+    language: HttpLanguage,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    generate(&state, async || {
+        creation::create_http_project_inner(&state, &directory, &project_name, language).await
+    })
+    .await
 }
 
 /// Creates a new Laravel project via composer create-project + full configuration pipeline.
