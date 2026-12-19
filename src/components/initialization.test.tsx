@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockWindows } from "@tauri-apps/api/mocks";
 import {
@@ -12,6 +12,7 @@ import i18n from "@/i18n";
 import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { sent } from "@/test/calls";
+import { mockPlatform } from "@/test/platform";
 import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
@@ -19,7 +20,13 @@ import { settingsKeys } from "@/lib/query-keys";
 import { ErrorFallback } from "./error-fallback";
 import { StoreInitializer } from "./store-initializer";
 
+let restorePlatform: () => void;
+beforeEach(() => {
+  restorePlatform = mockPlatform("windows");
+});
+
 afterEach(async () => {
+  restorePlatform();
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();

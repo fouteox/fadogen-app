@@ -1,4 +1,10 @@
 use super::{lifecycle::initiate_quit, window::show_main_window};
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::build_tray_icon;
+#[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(target_os = "macos")]
@@ -7,12 +13,10 @@ fn macos_tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(include_bytes!("../../icons/tray-icon.png"))
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn build_tray_icon(
     app: &mut tauri::App,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    #[cfg(target_os = "macos")]
-    let icon = macos_tray_icon()?;
-    #[cfg(not(target_os = "macos"))]
     let icon = app
         .default_window_icon()
         .ok_or("Default window icon must be set in tauri.conf.json")?

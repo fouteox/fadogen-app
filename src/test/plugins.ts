@@ -4,12 +4,16 @@ import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 type PluginHandlers = {
   "plugin:autostart|enable": () => void;
   "plugin:autostart|is_enabled": () => boolean;
+  "plugin:event|emit": (args: { event: string; payload: unknown }) => void;
+  "plugin:menu|new": (args: { kind: string; options: unknown }) => [number, string];
   "plugin:log|log": (args: { level: number; message: string }) => void;
   "plugin:opener|open_url": (args: { url: string }) => void;
   "plugin:opener|reveal_item_in_dir": (args: { paths: string[] }) => void;
   "plugin:process|restart": () => void;
   "plugin:resources|close": (args: { rid: number }) => void;
   "plugin:tray|get_by_id": (args: { id: string }) => number | null;
+  "plugin:tray|set_menu": (args: { rid: number; menu: [number, string] }) => void;
+  "plugin:tray|set_visible": (args: { rid: number; visible: boolean }) => void;
   "plugin:updater|check": () => UpdateMetadata | null;
   "plugin:updater|download": (args: { onEvent: DownloadChannel }) => number;
   "plugin:updater|install": () => void;
