@@ -28,6 +28,15 @@ pub fn database_name(app_url: &str) -> String {
     project_slug(app_url).replace('-', "_")
 }
 
+pub(crate) fn laravel_database(database: Database) -> (&'static str, Option<u16>) {
+    match database {
+        Database::Sqlite => ("sqlite", None),
+        Database::Mysql => ("mysql", Some(3306u16)),
+        Database::Mariadb => ("mariadb", Some(3306)),
+        Database::Postgresql => ("pgsql", Some(5432)),
+    }
+}
+
 /// Builds the env values for the project based on the request and resolved service ports.
 ///
 /// `app_url` is the project's resolved `local_url` (sanitized + deduplicated
@@ -45,13 +54,7 @@ pub fn build_env_values(
     values.push(("APP_URL", app_url.to_string()));
 
     // Database configuration
-    let (connection, default_port) = match request.database {
-        Database::Sqlite => ("sqlite", None),
-        Database::Mysql => ("mysql", Some(3306u16)),
-        Database::Mariadb => ("mariadb", Some(3306)),
-        Database::Postgresql => ("pgsql", Some(5432)),
-    };
-
+    let (connection, default_port) = laravel_database(request.database);
     values.push(("DB_CONNECTION", connection.into()));
 
     if let Some(default_port) = default_port {
