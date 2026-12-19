@@ -54,9 +54,9 @@ test("every installed editor has a distinct brand mark in the menu and the short
     const item = screen.getByRole("menuitem", { name: displayName });
     const mark = item.querySelector('svg[aria-hidden="true"]');
     expect(mark?.getAttribute("fill")).toBe(fill);
-    if (fill === "#000000" || fill === "#0B100F") {
-      expect(mark?.classList.contains("dark:bg-white")).toBe(true);
-    }
+    expect(mark?.classList.contains(id === "sublimetext" ? "bg-black" : "dark:bg-white")).toBe(
+      true,
+    );
     const path = mark?.querySelector("path")?.getAttribute("d");
     expect(path).toBeTruthy();
     if (path) marks.add(path);

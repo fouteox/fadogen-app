@@ -57,9 +57,11 @@ export function IdeIcon({ ide }: { ide: Ide }) {
       aria-hidden="true"
       focusable="false"
       className={cn(
-        "size-4 shrink-0",
-        (color === "#000000" || color === "#0B100F") &&
-          "dark:rounded-xs dark:bg-white dark:ring-1 dark:ring-white",
+        "size-4 shrink-0 rounded-xs",
+        // Preserve the brand fill even on the highlighted menu surface.
+        ide === "sublimetext"
+          ? "bg-black ring-1 ring-black dark:bg-transparent dark:ring-0"
+          : "dark:bg-white dark:ring-1 dark:ring-white",
       )}
       viewBox="0 0 24 24"
       fill={color}
