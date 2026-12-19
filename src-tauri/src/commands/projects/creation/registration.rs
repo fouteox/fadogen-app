@@ -90,12 +90,26 @@ pub(super) async fn rollback_failed_generation(state: &AppState, project: &Proje
     }
 }
 
-/// Sets the project-specific PHP version if not default. Revalidated under
+/// Replacing a project can retain a pin even when the new selection is the default.
+pub(super) fn version_change<'a>(
+    current: &str,
+    requested: &'a str,
+    default: Option<&str>,
+) -> Option<&'a str> {
+    let selected = if default == Some(requested) {
+        VERSION_DEFAULT
+    } else {
+        requested
+    };
+    (selected != current).then_some(selected)
+}
+
+/// Sets the project-specific PHP version, including a reset to the default. Revalidated under
 /// the mode switch lock: the pre-pipeline check ran before the LONG
 /// generation, and a switch to Container completing meanwhile would let
 /// an unsupported version persist here, poisoning every later bulk
-/// resolution. The creation stays committed on the default version the
-/// row was registered (and possibly already deposited) with; the
+/// resolution. The creation stays committed on the previous version if
+/// the selected version cannot be applied; the
 /// permanent failure lands in the dashboard's slot (review of PR #63).
 async fn apply_requested_php_version(
     state: &AppState,
@@ -105,9 +119,13 @@ async fn apply_requested_php_version(
     use crate::domain::services::php::repository as php_repo;
 
     let default_php = php_repo::get_default_php_version(&state.db).await.ok();
-    if default_php.as_deref() == Some(requested_php_version) {
+    let Some(selection) = version_change(
+        &project.php_version,
+        requested_php_version,
+        default_php.as_deref(),
+    ) else {
         return Ok(project);
-    }
+    };
 
     // Validation AND persistence under one lock acquisition: dropping
     // the guard in between would let a Container switch complete while
@@ -133,12 +151,12 @@ async fn apply_requested_php_version(
         Ok(()) => Ok(state
             .projects
             .service
-            .update_project_php_version(&project.id, requested_php_version)
+            .update_project_php_version(&project.id, selection)
             .await?),
         Err(e) => {
             let failure: crate::error::AppError = e.into();
             warn!(
-                "[Projects] Project '{}' keeps the default PHP version: {}",
+                "[Projects] Project '{}' keeps its previous PHP version: {}",
                 project.name, failure
             );
             // PhpRepair-scoped: the requested version was NOT applied,
