@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { GoIcon, RustIcon } from "@/components/icons";
+import { useTextOverflow } from "@/hooks/use-text-overflow";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useUpdateProject, useProjectProxyNotice } from "@/hooks/queries/use-projects";
 import { projectOptions } from "@/lib/project-sharing";
@@ -114,6 +115,7 @@ function PhpChoice({ project }: { project: Project }) {
 export function ProjectOptions({ project }: { project: Project }) {
   const { t } = useTranslation();
   const { rust, native, php, compiled } = projectOptions(project);
+  const { ref: path, clipped } = useTextOverflow<HTMLSpanElement>(project.path);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px]">
       {php && <PhpChoice project={project} />}
@@ -174,31 +176,34 @@ export function ProjectOptions({ project }: { project: Project }) {
         </Dialog>
       )}
       {compiled && <ProxyHint id={project.id} />}
-      <div className="ml-auto flex min-w-0 flex-[1_1_21rem] flex-wrap items-center justify-end gap-1.5">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                title={project.path}
-                aria-label={t("Show folder")}
-                aria-description={project.path}
-                className="flex h-8 min-w-0 flex-[1_1_8rem] items-center justify-end gap-1.5 rounded-md px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                onClick={() =>
-                  void revealItemInDir(project.path).catch((error) =>
-                    toast.error(getErrorMessage(error, t("Failed to open folder"))),
-                  )
-                }
-              >
-                <Folder className="size-4 shrink-0" />
-                <span dir="rtl" className="truncate">
-                  <bdi>{project.path}</bdi>
-                </span>
-              </button>
-            }
-          />
-          <TooltipContent className="wrap-anywhere">{project.path}</TooltipContent>
-        </Tooltip>
-        <div className="flex h-8 w-52 max-w-full items-center justify-end">
+      <div className="flex min-w-0 flex-[1_1_21rem] flex-wrap items-center gap-1.5">
+        <div className="min-w-0 flex-[1_1_8rem]">
+          <Tooltip disabled={!clipped}>
+            <TooltipTrigger
+              render={
+                <button
+                  aria-label={t("Show folder")}
+                  aria-description={project.path}
+                  className="flex h-8 max-w-full items-center gap-1.5 rounded-md px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={() =>
+                    void revealItemInDir(project.path).catch((error) =>
+                      toast.error(getErrorMessage(error, t("Failed to open folder"))),
+                    )
+                  }
+                >
+                  <Folder className="size-4 shrink-0" />
+                  <span ref={path} dir="rtl" className="truncate">
+                    <bdi>{project.path}</bdi>
+                  </span>
+                </button>
+              }
+            />
+            <TooltipContent side="bottom" align="start" className="wrap-anywhere">
+              {project.path}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+        <div className="ml-auto flex h-8 w-52 max-w-full items-center justify-end">
           <OpenInIdeButton projectPath={project.path} />
         </div>
       </div>

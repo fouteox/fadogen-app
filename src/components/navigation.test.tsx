@@ -161,34 +161,44 @@ async function mount(
   await renderWithProviders(<RouterProvider router={router} />, { client });
   return { router, client, calls };
 }
-test("only clipped project titles enter the tab order and reveal their full text on focus", async () => {
-  const { router, client } = await mount();
-  const local = { ...project, name: "Shop for professional customers in western Europe" };
-  client.setQueryData(projectKeys.list(), [local]);
-  client.setQueryData(projectKeys.detail(local.id), local);
-  // Supply the layout changes that happy-dom cannot observe.
+// Supply the layout changes that happy-dom cannot observe.
+function mockTextWidths() {
   const Original = globalThis.ResizeObserver;
-  let resize: ((width: number) => void) | undefined;
+  const callbacks = new WeakMap<Element, () => void>();
   globalThis.ResizeObserver = class extends Original {
     constructor(private callback: ResizeObserverCallback) {
       super(callback);
     }
     override observe(target: Element, options?: ResizeObserverOptions) {
-      if (resize || target.tagName !== "H1") return super.observe(target, options);
-      Object.defineProperty(target, "scrollWidth", { value: 360 });
-      resize = (width) => {
-        Object.defineProperty(target, "clientWidth", { value: width, configurable: true });
-        this.callback([], this);
-      };
+      if (!callbacks.has(target)) callbacks.set(target, () => this.callback([], this));
+      super.observe(target, options);
     }
   };
+  return {
+    resize(target: Element, width: number) {
+      Object.defineProperty(target, "scrollWidth", { value: 360, configurable: true });
+      Object.defineProperty(target, "clientWidth", { value: width, configurable: true });
+      callbacks.get(target)!();
+    },
+    restore() {
+      globalThis.ResizeObserver = Original;
+    },
+  };
+}
+
+test("only clipped project titles enter the tab order and reveal their full text on focus", async () => {
+  const { router, client } = await mount();
+  const local = { ...project, name: "Shop for professional customers in western Europe" };
+  client.setQueryData(projectKeys.list(), [local]);
+  client.setQueryData(projectKeys.detail(local.id), local);
+  const layout = mockTextWidths();
   try {
     await act(async () => {
       await router.navigate({ to: "/projects/$id", params: { id: local.id } });
     });
     const heading = await screen.findByRole("heading", { level: 1, name: local.name });
     expect(heading.hasAttribute("tabindex")).toBe(false);
-    await act(async () => resize!(150));
+    await act(async () => layout.resize(heading, 150));
     expect(heading.tabIndex).toBe(0);
     fireEvent.keyDown(document.body, { key: "Tab" });
     await act(async () => heading.focus());
@@ -196,13 +206,43 @@ test("only clipped project titles enter the tab order and reveal their full text
     const popup = () => document.querySelector('[data-slot="tooltip-content"][data-open]');
     await waitFor(() => expect(popup()?.textContent).toBe(local.name));
     await act(async () => heading.blur());
-    await act(async () => resize!(360));
+    await act(async () => layout.resize(heading, 360));
     expect(heading.hasAttribute("tabindex")).toBe(false);
     await waitFor(() => expect(popup() === null).toBe(true));
   } finally {
-    globalThis.ResizeObserver = Original;
+    layout.restore();
   }
 });
+test("the folder tooltip follows clipping without losing keyboard focus", async () => {
+  const { router, client } = await mount();
+  client.setQueryData(projectKeys.list(), [project]);
+  client.setQueryData(projectKeys.detail(project.id), project);
+  const layout = mockTextWidths();
+  try {
+    await act(async () => {
+      await router.navigate({ to: "/projects/$id", params: { id: project.id } });
+    });
+    const folder = await screen.findByRole("button", { name: "Show folder" });
+    const path = within(folder).getByText(project.path).parentElement!;
+    const popup = () => document.querySelector('[data-slot="tooltip-content"][data-open]');
+    await act(async () => layout.resize(path, 360));
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    await act(async () => folder.focus());
+    expect(document.activeElement === folder).toBe(true);
+    expect(popup() === null).toBe(true);
+    await act(async () => folder.blur());
+    await act(async () => layout.resize(path, 359));
+    await act(async () => folder.focus());
+    await waitFor(() => expect(popup()?.textContent).toBe(project.path));
+    await act(async () => layout.resize(path, 360));
+    await waitFor(() => expect(popup() === null).toBe(true));
+    expect(document.activeElement === folder).toBe(true);
+    expect(folder.hasAttribute("title")).toBe(false);
+  } finally {
+    layout.restore();
+  }
+});
+
 test("Back from a direct project entry opens the list and focuses its row", async () => {
   const { router, client } = await mount();
   const local = { ...project, path: "C:\\work\\north\\client-app", name: "North client app" };
@@ -214,7 +254,7 @@ test("Back from a direct project entry opens the list and focuses its row", asyn
   expect(router.history.canGoBack()).toBe(false);
   const reveal = await screen.findByRole("button", { name: "Show folder" });
   expect(reveal.getAttribute("aria-description")).toBe(local.path);
-  expect(reveal.title).toBe(local.path);
+  expect(reveal.hasAttribute("title")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   const entry = await screen.findByRole("link", { name: /North client app · Development/ });
   await waitFor(() => expect(document.activeElement === entry).toBe(true));
@@ -822,7 +862,7 @@ test("a local project opens from its row and exposes only the current tunnel lin
   await screen.findByText(local.local_url);
   await go(/app.dev.localhost/, local.name);
   expect(router.state.location.pathname).toBe("/projects/project");
-  fireEvent.click(screen.getByTitle(local.path));
+  fireEvent.click(button("Show folder"));
   fireEvent.click(screen.getByTitle(local.local_url));
   expect(requests).toContainEqual(["plugin:opener|reveal_item_in_dir", { paths: [local.path] }]);
   expect(requests).toContainEqual([
