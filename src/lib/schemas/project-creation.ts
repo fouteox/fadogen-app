@@ -1,3 +1,5 @@
+import type { OutdatedDatastoreChoices, Request_Deserialize } from "@/bindings";
+import { extensionDefaults, extensionSchema, laravelExtensions } from "./laravel-extensions";
 import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TFunction } from "i18next";
@@ -47,6 +49,7 @@ export const Mode = modeEnum.enum;
 
 const projectCreationSchema = z.object({
   framework: frameworkEnum,
+  extra: extensionSchema,
   generator: z.enum(["fadogen", "cli"]),
   cliDatabase: z.enum(["default", "sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"]),
   cliStarter: z.enum(["none", "react", "vue", "svelte", "livewire", "custom"]),
@@ -92,9 +95,15 @@ export function usesPhpCli(values: Pick<ProjectCreationFormValues, "framework" |
   return values.framework === Framework.laravel && values.generator === "cli";
 }
 
-export function toLaravelCliRequest(values: ProjectCreationFormValues) {
+export function toLaravelCliRequest(
+  values: ProjectCreationFormValues,
+  choices?: OutdatedDatastoreChoices,
+): Request_Deserialize {
+  const extensions = laravelExtensions(values, choices);
+  const optional = extensions ? { extensions } : {};
   const { directory, projectName, framework } = values;
-  if (isCompiledLaravel(framework)) return { directory, projectName, language: framework };
+  if (isCompiledLaravel(framework))
+    return { directory, projectName, language: framework, ...optional };
   if (!usesPhpCli(values)) throw new Error("Expected a Laravel CLI project");
   const starter = values.cliStarter;
   const official = starter !== "none" && starter !== "custom";
@@ -102,6 +111,7 @@ export function toLaravelCliRequest(values: ProjectCreationFormValues) {
     directory,
     projectName,
     language: "php" as const,
+    ...optional,
     php: {
       version: values.phpVersion,
       database: values.cliDatabase,
@@ -154,6 +164,7 @@ export type ProjectCreationFormValues = z.infer<typeof projectCreationSchema>;
 
 const defaultProjectCreationValues: ProjectCreationFormValues = {
   framework: Framework.laravel,
+  extra: extensionDefaults,
   generator: "fadogen",
   cliDatabase: "default",
   cliStarter: "none",

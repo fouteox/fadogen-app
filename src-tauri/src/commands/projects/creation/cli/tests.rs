@@ -67,8 +67,90 @@ async fn compare_real_laravel_starters() {
         );
     }
     assert_eq!(server::detect(&actual).await.unwrap(), request.server());
+    // Apply real extensions to the same starter only after checking pristine CLI parity.
+    use crate::domain::projects::generation::{
+        pipeline::EnvServicePorts, process::GenerationTooling,
+    };
+    let mut request = request;
+    let php = request.language == Language::Php;
+    request.extensions = Some(
+        serde_json::from_value(serde_json::json!({
+            "database": if php {None} else {Some("sqlite")},
+            "mode":"native","cacheStore":"database","sessionDriver":"file",
+            "queueConnection":"sync","valkey":false,"scheduler":true,
+            "broadcast":"log","search":"default","disk":"local","mailer":"log",
+            "octane":false,"horizon":false,"ssr":!php,"encryptSessions":true,"logChannel":"stderr"
+        }))
+        .unwrap(),
+    );
+    assert_eq!(request.args().unwrap(), flags);
+    let tooling = GenerationTooling {
+        php_cli: "php".into(),
+        php_config_dir: stage.path().to_owned(),
+        composer_phar: "composer".into(),
+        vp: None,
+        server_cert: stage.path().join("cert.pem"),
+        server_key: stage.path().join("key.pem"),
+    };
+    let ports = EnvServicePorts {
+        db_port: None,
+        db_server_version: None,
+        redis_port: None,
+        typesense_port: None,
+        garage_s3_port: None,
+        garage_in_pod: false,
+    };
+    laravel_cli::extensions::Installation {
+        request: &request,
+        root: &actual,
+        path: &path,
+        ports: &ports,
+        native: None,
+        tooling: php.then_some(&tooling),
+        url: "https://demo.dev.localhost",
+        emitter: &silent_emitter(),
+    }
+    .configure(&SpawningCommands)
+    .await
+    .unwrap();
+    let env = fs::read_to_string(actual.join(".env")).unwrap();
+    for line in [
+        "SESSION_DRIVER=file",
+        "CACHE_STORE=database",
+        "QUEUE_CONNECTION=sync",
+        "APP_URL=https://demo.dev.localhost",
+    ] {
+        assert!(env.lines().any(|v| v == line), "{line}");
+    }
+    let database = match request.language {
+        Language::Go => "storage/database.sqlite",
+        Language::Rust => "storage/app/database.sqlite",
+        Language::Php => "database/database.sqlite",
+    };
+    for task in ["migrate:status", "schedule:list", "cache:clear"] {
+        check_command(&actual, request.language, &[task]);
+    }
+    check_health(&actual, request.language).await;
+    if !php {
+        let mut npm = silent_cmd(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        let result = npm
+            .current_dir(&actual)
+            .args(["run", "build:ssr"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "SSR build failed: {result:?}");
+        assert!(actual.join("bootstrap/ssr/app.js").is_file());
+    }
+    assert!(fs::metadata(actual.join(database)).unwrap().len() > 0);
+    let scripts =
+        fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
+            .unwrap();
+    assert!(scripts.contains("schedule:work"));
+    assert!(php || !scripts.contains("dev:queue"));
+    delivery::cli(&actual, &request).await.unwrap();
     let repo = gix::open(&actual).unwrap();
     let tree = repo.head_tree().unwrap();
+    assert!(tree.lookup_entry_by_path(database).unwrap().is_none());
     assert!(tree.lookup_entry_by_path(".env").unwrap().is_none());
     for file in [
         "Containerfile",
@@ -79,4 +161,146 @@ async fn compare_real_laravel_starters() {
     ] {
         assert!(tree.lookup_entry_by_path(file).unwrap().is_some(), "{file}");
     }
+
+    if std::env::var("LARAVEL_TEST_SERVICES").as_deref() == Ok("1") {
+        for (engine, port) in [("postgresql", 15432), ("mysql", 13306), ("mariadb", 13307)] {
+            eprintln!("Verifying {language} with {engine}, Redis and a real worker");
+            if let Some(options) = request.php.as_mut() {
+                options.database = if engine == "postgresql" {
+                    "pgsql"
+                } else {
+                    engine
+                }
+                .into();
+            }
+            // Each driver starts from the original dependencies. In particular
+            // go mod tidy drops PostgreSQL when the SQLite starter is built.
+            let reset: &[&str] = match request.language {
+                Language::Go => &["bootstrap/app.go", "go.mod", "go.sum", "package.json"],
+                Language::Rust => &["Cargo.toml", "Cargo.lock", "package.json"],
+                Language::Php => &["composer.json", "bootstrap/app.php"],
+            };
+            for file in reset.iter().copied().chain([".env"]) {
+                fs::copy(expected.join(file), actual.join(file)).unwrap();
+            }
+            let extra = request.extensions.as_mut().unwrap();
+            if !php {
+                extra.database = Some(serde_json::from_value(serde_json::json!(engine)).unwrap());
+            }
+            extra.queue_connection = "redis".into();
+            if !php {
+                extra.runtime = Some("direct".into());
+                extra.sms = Some("log".into());
+            }
+            extra.session_driver = "redis".into();
+            extra.cache_store = "redis".into();
+            let ports = EnvServicePorts {
+                db_port: Some(port),
+                redis_port: Some(16379),
+                db_server_version: None,
+                typesense_port: None,
+                garage_s3_port: None,
+                garage_in_pod: false,
+            };
+            laravel_cli::extensions::Installation {
+                request: &request,
+                root: &actual,
+                path: &path,
+                ports: &ports,
+                native: None,
+                tooling: php.then_some(&tooling),
+                url: "https://demo.dev.localhost",
+                emitter: &silent_emitter(),
+            }
+            .configure(&SpawningCommands)
+            .await
+            .unwrap();
+            if php {
+                check_command(&actual, request.language, &["migrate", "--force"]);
+            }
+            check_health(&actual, request.language).await;
+            check_command(&actual, request.language, &["migrate:status"]);
+            check_command(&actual, request.language, &["cache:clear"]);
+            check_command(
+                &actual,
+                request.language,
+                &["queue:work", "--stop-when-empty"],
+            );
+        }
+    }
+}
+
+fn check_command(root: &Path, language: Language, args: &[&str]) {
+    let mut command = match language {
+        Language::Php => {
+            let mut cmd = silent_cmd("php");
+            cmd.arg("artisan");
+            cmd
+        }
+        Language::Rust => {
+            let mut cmd = silent_cmd("cargo");
+            cmd.args(["run", "--quiet", "--"]);
+            cmd
+        }
+        Language::Go => silent_cmd(root.join(if cfg!(windows) { "app.exe" } else { "app" })),
+    };
+    let result = command.current_dir(root).args(args).output().unwrap();
+    assert!(result.status.success(), "{language:?} {args:?}: {result:?}");
+}
+
+async fn check_health(root: &Path, language: Language) {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    let mut command = match language {
+        Language::Php => {
+            let mut command = silent_cmd("php");
+            command
+                .arg("-S")
+                .arg(address.to_string())
+                .arg("public/index.php");
+            command
+        }
+        Language::Go => silent_cmd(root.join(if cfg!(windows) { "app.exe" } else { "app" })),
+        Language::Rust => silent_cmd(root.join("target/debug").join(if cfg!(windows) {
+            "demo.exe"
+        } else {
+            "demo"
+        })),
+    };
+    command
+        .current_dir(root)
+        .env("SERVER_HOST", "127.0.0.1")
+        .env("SERVER_PORT", address.port().to_string());
+    drop(socket);
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let response = silent_cmd("curl")
+        .args([
+            "--noproxy",
+            "*",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--retry-connrefused",
+            "--retry",
+            "5",
+            "--retry-delay",
+            "1",
+            "--max-time",
+            "5",
+            "--write-out",
+            "%{http_code}",
+            "--output",
+            "-",
+        ])
+        .arg(format!("http://{address}/up"))
+        .output()
+        .unwrap();
+    let _ = child.kill().await;
+    assert!(
+        response.status.success() && response.stdout.ends_with(b"200"),
+        "{language:?} /up: {response:?}"
+    );
 }

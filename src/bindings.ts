@@ -1334,6 +1334,66 @@ export type JsPackageManager = "npm" | "pnpm" | "yarn" | "bun";
 export type Language = "php" | "rust" | "go";
 
 /**
+ *  Only the installer fields above become CLI arguments. This separate,
+ *  optional selection is applied to a completed application in staging.
+ */
+export type LaravelExtensions = LaravelExtensions_Serialize | LaravelExtensions_Deserialize;
+
+/**
+ *  Only the installer fields above become CLI arguments. This separate,
+ *  optional selection is applied to a completed application in staging.
+ */
+export type LaravelExtensions_Deserialize = {
+	mode: DevMode,
+	database?: Database | null,
+	cacheStore: string,
+	sessionDriver: string,
+	queueConnection: string,
+	valkey: boolean,
+	scheduler: boolean,
+	broadcast: string,
+	search: string,
+	disk: string,
+	mailer: string,
+	octane: boolean,
+	horizon: boolean,
+	ssr: boolean,
+	runtime?: string | null,
+	logChannel?: string | null,
+	sms?: string | null,
+	encryptSessions?: boolean | null,
+	queueSearch?: boolean | null,
+	outdatedDatastoreChoices?: OutdatedDatastoreChoices,
+};
+
+/**
+ *  Only the installer fields above become CLI arguments. This separate,
+ *  optional selection is applied to a completed application in staging.
+ */
+export type LaravelExtensions_Serialize = {
+	mode: DevMode,
+	database: Database | null,
+	cacheStore: string,
+	sessionDriver: string,
+	queueConnection: string,
+	valkey: boolean,
+	scheduler: boolean,
+	broadcast: string,
+	search: string,
+	disk: string,
+	mailer: string,
+	octane: boolean,
+	horizon: boolean,
+	ssr: boolean,
+	runtime: string | null,
+	logChannel: string | null,
+	sms: string | null,
+	encryptSessions: boolean | null,
+	queueSearch: boolean | null,
+	outdatedDatastoreChoices: OutdatedDatastoreChoices,
+};
+
+/**
  *  Backup of a local team for inclusion in the user blob.
  *  Preserves the raw encrypted blob (no re-encryption) so P2P sync
  *  continues to work after import on a new device.
@@ -2184,6 +2244,7 @@ export type Request_Deserialize = {
 	projectName: string,
 	language: Language,
 	php?: PhpOptions | null,
+	extensions?: LaravelExtensions_Deserialize | null,
 };
 
 export type Request_Serialize = {
@@ -2191,6 +2252,7 @@ export type Request_Serialize = {
 	projectName: string,
 	language: Language,
 	php: PhpOptions | null,
+	extensions: LaravelExtensions_Serialize | null,
 };
 
 /**

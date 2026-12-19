@@ -20,7 +20,7 @@ use std::path::Path;
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 /// Updates the project .env file, wrapping IO errors into GenerationFailed.
-async fn update_project_env(
+pub(crate) async fn update_project_env(
     project_path: &Path,
     values: &[(&'static str, String)],
     step: &str,
@@ -75,7 +75,7 @@ pub async fn install_packages(
     Ok(())
 }
 
-async fn install_horizon(
+pub(crate) async fn install_horizon(
     runner: &impl CommandRunner,
     tooling: &GenerationTooling,
     project_path: &Path,
@@ -127,7 +127,7 @@ async fn install_reverb(
     Ok(())
 }
 
-async fn install_octane(
+pub(crate) async fn install_octane(
     runner: &impl CommandRunner,
     tooling: &GenerationTooling,
     project_path: &Path,
@@ -209,7 +209,7 @@ pub fn garage_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, Strin
 /// Caddyfile mounts its block with, so the two cannot name different hosts.
 /// Vite runs on the host and reads this `.env`, so `VITE_REVERB_*` follow it
 /// by interpolation (ADR 0018).
-pub(super) fn reverb_env_values() -> Vec<(&'static str, String)> {
+pub(crate) fn reverb_env_values() -> Vec<(&'static str, String)> {
     vec![
         ("REVERB_APP_ID", REVERB_APP_ID.into()),
         ("REVERB_APP_KEY", REVERB_APP_KEY.into()),
@@ -311,6 +311,14 @@ async fn install_s3_storage(
     );
     runner.run(cmd, "packages:s3", Some(emitter)).await?;
 
+    configure_garage(ports, project_path, app_url).await
+}
+
+pub(crate) async fn configure_garage(
+    ports: &EnvServicePorts,
+    project_path: &Path,
+    app_url: &str,
+) -> Result<()> {
     // The project's storage exists before its .env points at it. The native
     // Garage is installed and started by the pre-pipeline plan, and the key
     // it imports is allowed to create buckets.

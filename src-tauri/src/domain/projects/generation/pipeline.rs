@@ -57,7 +57,7 @@ pub struct EnvServicePorts {
 /// [`super::prerequisites::build_pre_pipeline_plan`] starts. A plain
 /// first-match would pick the oldest installed major and point the `.env`
 /// at a service the plan never started.
-fn select_database_service<'a>(
+pub(crate) fn select_database_service<'a>(
     services: &'a [crate::domain::services::datastore::model::ServiceVersion],
     service_type: crate::domain::services::datastore::model::ServiceType,
     choices: &super::model::OutdatedDatastoreChoices,

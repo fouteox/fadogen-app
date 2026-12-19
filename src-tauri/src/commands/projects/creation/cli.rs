@@ -1,4 +1,5 @@
 use super::*;
+mod services;
 use crate::domain::projects::generation::process::CommandRunner;
 use crate::domain::projects::{server, versions_file};
 use crate::infra::{command::silent_cmd, paths};
@@ -65,6 +66,14 @@ pub(in crate::commands::projects) async fn create(
     } else {
         available_directory(state, directory, name).await?
     };
+    let extensions = request.extensions.as_ref();
+    let mode = extensions.map_or(DevMode::Native, |e| e.mode);
+    let octane = extensions.is_some_and(|e| e.octane);
+    if let Some(php) = &request.php
+        && (mode == DevMode::Container || octane)
+    {
+        crate::domain::services::mode::images::require_frankenphp_image(name, &php.version)?;
+    }
     let target = parent.join(name);
     let stage = tempfile::Builder::new()
         .prefix(".fadogen-new-")
@@ -82,6 +91,7 @@ pub(in crate::commands::projects) async fn create(
         Some(project)
             if request.force()
                 && project.mode == DevMode::Native
+                && mode == DevMode::Native
                 && !project.octane
                 && matches!(project.server, ProjectServer::Php | ProjectServer::Custom)
                 && state.projects.processes.views(&project.id).is_empty() =>
@@ -90,19 +100,74 @@ pub(in crate::commands::projects) async fn create(
         }
         Some(_) => return Err(ProjectError::AlreadyExists(name.clone()).into()),
         None => {
-            let row = reservation(&parent, directory, name, DevMode::Native, false);
-            service.create_project(row).await?
+            let row = reservation(&parent, directory, name, mode, octane);
+            if request.php.is_some() {
+                service.reserve_php_project(row).await?
+            } else {
+                service.create_project(row).await?
+            }
         }
     };
-    if let Err(e) = laravel_cli::publish(&root, &target, request.force()) {
-        if reserved {
-            registration::rollback_failed_generation(state, &project).await;
+    let configured = async {
+        let mut birth = None;
+        if let Some(extra) = extensions {
+            let prepared = services::prepare(state, request, extra).await?;
+            let tooling = request
+                .php
+                .as_ref()
+                .map(|options| {
+                    resolve_generation_tooling(
+                        &options.version,
+                        crate::domain::services::vp::service::vp_executable(),
+                    )
+                })
+                .transpose()?;
+            laravel_cli::extensions::Installation {
+                request,
+                root: &root,
+                path: &path,
+                ports: &prepared.ports,
+                native: prepared.native.as_ref(),
+                tooling: tooling.as_ref(),
+                url: &project.local_url,
+                emitter: &state.emitter,
+            }
+            .configure(&SpawningCommands)
+            .await?;
+            birth = ProjectTarget::at_birth(mode, extra.cache_engine(), prepared.builds);
         }
-        return Err(e.into());
+        delivery::cli(&root, request).await?;
+        laravel_cli::publish(&root, &target, request.force())?;
+        Ok::<_, crate::error::AppError>(birth)
+    }
+    .await;
+    let birth = match configured {
+        Err(e) => {
+            if reserved {
+                registration::rollback_failed_generation(state, &project).await;
+            }
+            return Err(e);
+        }
+        Ok(birth) => birth,
+    };
+    if !reserved && octane {
+        service.set_octane(&project.id, true).await?;
     }
     let project = service.detect_server(&project.id).await?;
     if let Some(php) = &request.php {
-        return finish_generation(state, project, &php.version, Ok(target)).await;
+        let project = finish_generation(state, project, &php.version, Ok(target)).await?;
+        if crate::commands::services::native_octane::wants_native_octane(&project) {
+            crate::commands::services::native_octane::launch_native_octane(
+                state,
+                &project,
+                crate::commands::services::native_octane::FailedStart::TurnsOctaneOff,
+            )
+            .await;
+        }
+        if let Some(birth) = birth {
+            finalize_birth(state, &project, birth).await;
+        }
+        return Ok(project);
     }
     registration::publish_project(state, &project).await;
     Ok(project)
@@ -131,7 +196,6 @@ async fn scaffold(
         )
         .into());
     }
-    delivery::cli(&root, request).await?;
 
     Ok(root)
 }
