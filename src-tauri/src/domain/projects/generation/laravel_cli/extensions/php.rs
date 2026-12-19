@@ -20,7 +20,14 @@ impl LaravelExtensions {
         if matches!(self.disk.as_str(), "garage" | "s3") {
             dependencies.push("league/flysystem-aws-s3-v3:^3.0");
         }
-        if self.queue_connection == "sqs" || matches!(self.mailer.as_str(), "ses" | "roundrobin") {
+        if self.queue_connection == "beanstalkd" {
+            dependencies.push("pda/pheanstalk");
+        }
+        if self.cache_store == "dynamodb"
+            || self.session_driver == "dynamodb"
+            || self.queue_connection == "sqs"
+            || matches!(self.mailer.as_str(), "ses" | "roundrobin")
+        {
             dependencies.push("aws/aws-sdk-php");
         }
         match self.mailer.as_str() {
@@ -56,7 +63,7 @@ impl Installation<'_> {
                 ("DB_PASSWORD", String::new()),
             ]);
         }
-        if extra.mailer == "smtp" {
+        if matches!(extra.mailer.as_str(), "smtp" | "failover") {
             values.extend([
                 ("MAIL_HOST", "127.0.0.1".into()),
                 ("MAIL_PORT", "1025".into()),

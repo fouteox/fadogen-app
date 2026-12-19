@@ -1,3 +1,4 @@
+import { extensionDefaults } from "@/lib/schemas/laravel-extensions";
 import { useStore } from "@tanstack/react-form";
 import { useEffect, useMemo, useState } from "react";
 import { FolderCog } from "lucide-react";
@@ -129,6 +130,7 @@ export const GeneralSection = withForm({
         <FormSection title={t("Project Setup")}>
           <form.AppField
             name="framework"
+            listeners={{ onChange: () => form.setFieldValue("extra", extensionDefaults) }}
             children={(field) => (
               <field.OptionCardGroupField label={t("Framework")} options={fwOptions} columns={2} />
             )}

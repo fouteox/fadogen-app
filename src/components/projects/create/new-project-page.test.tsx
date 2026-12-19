@@ -556,3 +556,104 @@ test("an occupied PHP destination needs explicit replacement before submission",
     },
   });
 });
+
+for (const language of ["rust", "go", "php"] as const) {
+  test(`${language} combines the official installer with Fadogen services`, async () => {
+    const php = language === "php";
+    const { invoked, cliRequests, cliSubmitted, answerNameCheck } = await renderCreationForm(
+      "fr",
+      undefined,
+      php ? [PHP_84] : [],
+    );
+    if (php) {
+      choose("generator", "cli");
+      choose("cliStarter", "react");
+      choose("cliDatabase", "pgsql");
+      choose("cliTesting", "pest");
+    } else choose("framework", language);
+    const enable = () => fireEvent.click(screen.getByText("Configurer les services avec Fadogen"));
+    enable();
+    if (php) {
+      choose("extra.mode", "container");
+      fireEvent.click(screen.getByText("Octane"));
+      choose("extra.cacheStore", "octane");
+    } else {
+      expect(document.querySelector('[name="extra.mode"]')).toBeNull();
+      for (const value of ["mysql", "sqlite", "postgresql", "mariadb"])
+        choose("extra.database", value);
+      fireEvent.click(screen.getByText("Inertia SSR"));
+      choose("extra.cacheStore", "memory");
+    }
+    choose("extra.queueConnection", "redis");
+    if (php) fireEvent.click(screen.getByText("Horizon"));
+    fireEvent.click(screen.getByText("Valkey"));
+    fireEvent.click(screen.getByText("Task Scheduler"));
+    choose("extra.broadcast", "reverb");
+    choose("extra.disk", "garage");
+    choose("extra.search", "typesense");
+    choose("extra.sessionDriver", "file");
+    choose("extra.mailer", "log");
+    enable();
+    expect(document.querySelector('[name="extra.queueConnection"]')).toBeNull();
+    enable();
+    await selectDirectory();
+    fireEvent.change(screen.getByPlaceholderText("my-awesome-project"), {
+      target: { value: "shop" },
+    });
+    await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
+    answerNameCheck(true);
+    const create = screen.getByTitle("Créer");
+    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+    await act(async () => {
+      fireEvent.click(create);
+      await cliSubmitted;
+    });
+    expect(cliRequests()).toEqual([
+      {
+        request: {
+          directory: SITES.id,
+          projectName: "shop",
+          language,
+          ...(php
+            ? {
+                php: expect.objectContaining({
+                  database: "pgsql",
+                  starter: "react",
+                  testing: "pest",
+                }),
+              }
+            : {}),
+          extensions: {
+            mode: php ? "container" : "native",
+            ...(php ? {} : { database: "mariadb" }),
+            queueConnection: "redis",
+            valkey: true,
+            horizon: php,
+            octane: php,
+            ssr: !php,
+            scheduler: true,
+            broadcast: "reverb",
+            search: "typesense",
+            disk: "garage",
+            mailer: "log",
+            sessionDriver: "file",
+            cacheStore: php ? "octane" : "memory",
+          },
+        },
+      },
+    ]);
+  });
+}
+
+test("changing languages clears enabled extensions and hidden service selections", async () => {
+  await renderCreationForm("en");
+  choose("framework", "rust");
+  fireEvent.click(screen.getByText("Configure services with Fadogen"));
+  choose("extra.queueConnection", "cloud");
+  choose("framework", "go");
+  expect(document.querySelector('[name="extra.queueConnection"]')).toBeNull();
+  fireEvent.click(screen.getByText("Configure services with Fadogen"));
+  expect(
+    document.querySelector<HTMLInputElement>('[name="extra.queueConnection"]:checked')?.value,
+  ).toBe("default");
+});

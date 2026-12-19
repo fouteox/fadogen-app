@@ -127,25 +127,9 @@ async fn compare_real_laravel_starters() {
         Language::Rust => "storage/app/database.sqlite",
         Language::Php => "database/database.sqlite",
     };
-    let mut command = match request.language {
-        Language::Php => {
-            let mut cmd = silent_cmd("php");
-            cmd.arg("artisan");
-            cmd
-        }
-        Language::Rust => {
-            let mut cmd = silent_cmd("cargo");
-            cmd.args(["run", "--quiet", "--"]);
-            cmd
-        }
-        Language::Go => silent_cmd(actual.join("app")),
-    };
-    let result = command
-        .current_dir(&actual)
-        .arg("migrate:status")
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
+    for task in ["migrate:status", "schedule:list", "cache:clear"] {
+        check_command(&actual, request.language, &[task]);
+    }
     assert!(fs::metadata(actual.join(database)).unwrap().len() > 0);
     let scripts =
         fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
@@ -166,4 +150,86 @@ async fn compare_real_laravel_starters() {
     ] {
         assert!(tree.lookup_entry_by_path(file).unwrap().is_some(), "{file}");
     }
+
+    if std::env::var("LARAVEL_TEST_SERVICES").as_deref() == Ok("1") {
+        for (engine, port) in [("postgresql", 15432), ("mysql", 13306), ("mariadb", 13307)] {
+            eprintln!("Verifying {language} with {engine}, Redis and a real worker");
+            if let Some(options) = request.php.as_mut() {
+                options.database = if engine == "postgresql" {
+                    "pgsql"
+                } else {
+                    engine
+                }
+                .into();
+            } else {
+                let file = if request.language == Language::Go {
+                    "bootstrap/app.go"
+                } else {
+                    "Cargo.toml"
+                };
+                fs::copy(expected.join(file), actual.join(file)).unwrap();
+                fs::copy(expected.join("package.json"), actual.join("package.json")).unwrap();
+            }
+            fs::copy(expected.join(".env"), actual.join(".env")).unwrap();
+            if php {
+                fs::copy(expected.join("composer.json"), actual.join("composer.json")).unwrap();
+            }
+            let extra = request.extensions.as_mut().unwrap();
+            if !php {
+                extra.database = Some(serde_json::from_value(serde_json::json!(engine)).unwrap());
+            }
+            extra.queue_connection = "redis".into();
+            extra.session_driver = "redis".into();
+            extra.cache_store = "redis".into();
+            let ports = EnvServicePorts {
+                db_port: Some(port),
+                redis_port: Some(16379),
+                db_server_version: None,
+                typesense_port: None,
+                garage_s3_port: None,
+                garage_in_pod: false,
+            };
+            laravel_cli::extensions::Installation {
+                request: &request,
+                root: &actual,
+                path: &path,
+                ports: &ports,
+                native: None,
+                tooling: php.then_some(&tooling),
+                url: "https://demo.dev.localhost",
+                emitter: &silent_emitter(),
+            }
+            .configure(&SpawningCommands)
+            .await
+            .unwrap();
+            if php {
+                check_command(&actual, request.language, &["migrate", "--force"]);
+            }
+            check_command(&actual, request.language, &["migrate:status"]);
+            check_command(&actual, request.language, &["cache:clear"]);
+            check_command(
+                &actual,
+                request.language,
+                &["queue:work", "--stop-when-empty"],
+            );
+        }
+    }
+}
+
+fn check_command(root: &Path, language: Language, args: &[&str]) {
+    let mut command = match language {
+        Language::Php => {
+            let mut cmd = silent_cmd("php");
+            cmd.arg("artisan");
+            cmd
+        }
+        Language::Rust => {
+            let mut cmd = silent_cmd("cargo");
+            cmd.args(["run", "--quiet", "--"]);
+            cmd
+        }
+        Language::Go => silent_cmd(root.join(if cfg!(windows) { "app.exe" } else { "app" })),
+    };
+    let result = command.current_dir(root).args(args).output().unwrap();
+    assert!(result.status.success(), "{language:?} {args:?}: {result:?}");
 }

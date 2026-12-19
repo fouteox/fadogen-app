@@ -33,6 +33,9 @@ impl LaravelExtensions {
                 "The bundled Inertia SSR script requires Laravel Rust or Go",
             ));
         }
+        if cfg!(windows) && self.horizon && self.mode == DevMode::Native {
+            return Err(invalid("Horizon requires pcntl in native mode"));
+        }
         if self.horizon && self.queue_connection != "redis" {
             return Err(invalid("Horizon requires Redis or Valkey"));
         }
@@ -55,19 +58,26 @@ impl LaravelExtensions {
         if !check(
             &self.cache_store,
             &["database", "redis", "failover"],
-            &["file", "array", "octane"],
+            &[
+                "file",
+                "storage",
+                "array",
+                "octane",
+                "memcached",
+                "dynamodb",
+            ],
             &["memory", "discard"],
         ) || (self.cache_store == "octane" && !self.octane)
             || !check(
                 &self.session_driver,
                 &["database", "redis", "file", "cookie"],
-                &["array"],
+                &["array", "memcached", "dynamodb"],
                 &["memory"],
             )
             || !check(
                 &self.queue_connection,
                 &["database", "redis", "sync", "sqs"],
-                &["deferred", "background", "failover"],
+                &["beanstalkd", "deferred", "background", "failover"],
                 &["cloud", "discard"],
             )
             || !check(&self.broadcast, &["log", "reverb"], &["null"], &["discard"])
@@ -93,7 +103,7 @@ impl LaravelExtensions {
     pub fn needs_redis(&self) -> bool {
         self.cache_store == "redis"
             || self.session_driver == "redis"
-            || matches!(self.queue_connection.as_str(), "redis" | "failover")
+            || self.queue_connection == "redis"
     }
 
     pub fn cache_engine(&self) -> Option<CacheEngine> {
@@ -306,6 +316,12 @@ impl LaravelExtensions {
         }
         if self.needs_redis() {
             notes.push_str("Set REDIS_URL for the target Redis or Valkey instance. Use a separate queue and cache prefix for each application.\n");
+        }
+        if self.cache_store == "memcached" || self.session_driver == "memcached" {
+            notes.push_str("Enable the PHP memcached extension and configure MEMCACHED_HOST.\n");
+        }
+        if self.queue_connection == "beanstalkd" {
+            notes.push_str("Configure BEANSTALKD_QUEUE_HOST on the worker and web server.\n");
         }
         if self.scheduler {
             notes.push_str(&format!("Run {bin} schedule:run every minute.\n"));

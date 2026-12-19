@@ -1,3 +1,4 @@
+import { LaravelExtensionsSection } from "./laravel-extensions-section";
 import { LaravelCliSection } from "./laravel-cli-section";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -219,7 +220,10 @@ export function NewProjectPage() {
         },
       };
       if (isCompiledLaravel(values.framework) || usesPhpCli(values)) {
-        createCliMutation.mutate(toLaravelCliRequest(values), mutationCallbacks);
+        createCliMutation.mutate(
+          toLaravelCliRequest(values, toOutdatedDatastoreChoices(outdatedChoices)),
+          mutationCallbacks,
+        );
       } else if (values.framework === Framework.symfony) {
         createSymfonyMutation.mutate(
           toCreateSymfonyRequest(values, outdatedChoices),
@@ -411,6 +415,10 @@ export function NewProjectPage() {
                 <>
                   {framework === Framework.laravel && generator === "cli" && (
                     <LaravelCliSection form={form} />
+                  )}
+                  {(isCompiledLaravel(framework) ||
+                    (framework === Framework.laravel && generator === "cli")) && (
+                    <LaravelExtensionsSection form={form} />
                   )}
                   {framework === Framework.laravel && generator === "fadogen" && (
                     <>
