@@ -79,3 +79,23 @@ test("a blocked site reports the current cause and disappears after recovery", a
   rerender(view([]));
   expect(screen.queryByRole("status") === null).toBe(true);
 });
+
+test("a preview environment reports its previews instead of a deployment", async () => {
+  const environment = { ...linked, id: "env", environment: "preview" as const };
+  const preview = { ...deployed, id: "env-pr-7", domain: "pr-7.example.com" };
+  mockIPC((command) => (command === "list_http_sites" ? [preview] : null));
+  const client = testQueryClient();
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [environment],
+  });
+  client.setQueryData(projectKeys.list(), []);
+  client.setQueryData(siteQuery(team.id, server.id).queryKey, [preview]);
+  await renderWithProviders(withRouter(<ServerSitesSection server={server} />), { client });
+  screen.getByText(/Pull request previews · 1 preview running/);
+  expect(screen.queryByText("Not deployed yet.") === null).toBe(true);
+  click("Production · " + environment.configuration.domain);
+  screen.getByRole("heading", { name: "Pull request previews" });
+  screen.getByRole("list", { name: "Previews" });
+});

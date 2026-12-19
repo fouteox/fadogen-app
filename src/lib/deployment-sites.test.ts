@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import type { SiteDeployment } from "@/bindings";
 import {
   availableSiteServers,
   deploymentSitesForServer,
+  previewsOf,
   productionState,
   projectSites,
   selectedSite,
@@ -22,9 +24,14 @@ test("pending removals stay visible, removed and unrelated sites do not", () => 
     configuration: { ...linked.configuration, projectId: "unrelated" },
   };
   expect(deploymentSitesForServer(server.id, [pending, removed, other])).toEqual([
-    { site: pending, removing: true, observed: undefined },
+    { site: pending, removing: true, observed: undefined, previews: [] },
   ]);
-  expect(projectSites(project.id, [pending, removed, other, unrelated])).toEqual([pending, other]);
+  const preview = { ...linked, id: "preview", environment: "preview" as const };
+  expect(projectSites(project.id, [pending, removed, other, unrelated, preview])).toEqual([
+    pending,
+    other,
+    preview,
+  ]);
 });
 
 test("site suggestions avoid collisions on the same host only", () => {
@@ -74,6 +81,75 @@ test("linking only offers a ready deploy user and a configured tunnel", () => {
       tunneled,
     ]),
   ).toEqual([server, tunneled]);
+});
+
+const observed = (id: string, domain: string): SiteDeployment => ({
+  id,
+  domain,
+  active: "blue",
+  image: "ghcr.io/acme/app:" + "a".repeat(40),
+  previousImage: null,
+});
+
+const previewEnvironment = {
+  ...linked,
+  id: "env",
+  environment: "preview" as const,
+  configuration: {
+    ...linked.configuration,
+    id: "previews",
+    domain: "preview.example.com",
+    bluePort: 18080,
+    greenPort: 18099,
+    dns01: undefined,
+  },
+};
+
+test("previews of an environment only, ordered by pull request", () => {
+  const runtime = [
+    observed("env-pr-12", "pr-12.preview.example.com"),
+    observed("env-pr-3", "pr-3.preview.example.com"),
+    observed("env-pr-0", "pr-0.preview.example.com"),
+    observed("env-pr-3x", "pr-3x.preview.example.com"),
+    observed("other-pr-1", "pr-1.other.example.com"),
+    observed("env", "preview.example.com"),
+  ];
+  expect(previewsOf("env", runtime).map((preview) => preview.number)).toEqual([3, 12]);
+  const rows = deploymentSitesForServer(
+    server.id,
+    [previewEnvironment, { ...linked, id: "prod" }],
+    [observed("env-pr-7", "pr-7.preview.example.com"), observed("prod-pr-1", "x")],
+  );
+  expect(rows.map((row) => row.previews.map((preview) => preview.domain))).toEqual([
+    ["pr-7.preview.example.com"],
+    [],
+  ]);
+});
+
+test("a preview environment is proposed a name of its own and a free range of 20 ports", () => {
+  expect(siteDefaults("My App", server.id, [], "preview")).toEqual({
+    id: "my-app-previews",
+    bluePort: 19000,
+    greenPort: 19019,
+  });
+  const taken = {
+    ...previewEnvironment,
+    configuration: { ...previewEnvironment.configuration, bluePort: 19000, greenPort: 19019 },
+  };
+  expect(siteDefaults("My App", server.id, [taken], "preview")).toEqual({
+    id: "my-app-previews",
+    bluePort: 19020,
+    greenPort: 19039,
+  });
+  expect(siteDefaults("x".repeat(90), server.id, [], "preview").id.length).toBe(48);
+});
+
+test("site suggestions step over every port of a preview range", () => {
+  expect(siteDefaults("My App", server.id, [previewEnvironment])).toEqual({
+    id: "my-app",
+    bluePort: 18100,
+    greenPort: 18101,
+  });
 });
 
 test("site conflicts include pending removals and check both host ports across roles", () => {
@@ -138,6 +214,47 @@ test("site input respects the server limits before linking", () => {
       id: "a".repeat(48),
     }),
   ).toEqual({});
+});
+
+test("a preview range conflicts on any port another site holds, and a range holds them all", () => {
+  const fresh = {
+    ...linked.configuration,
+    domain: "preview.example.com",
+    id: "previews",
+    bluePort: 18070,
+    greenPort: 18089,
+  };
+  const check = (site: typeof fresh, sites = [linked]) =>
+    siteErrors(site, server.id, sites, "preview");
+  expect(check(fresh)).toEqual({ bluePort: "taken" });
+  expect(check({ ...fresh, greenPort: 18080 })).toEqual({ greenPort: "taken" });
+  expect(check({ ...fresh, bluePort: 19000, greenPort: 19019 })).toEqual({});
+  // Two to a hundred ports, without the tunnel's HTTP port.
+  expect(check({ ...fresh, greenPort: fresh.bluePort }, [])).toEqual({ greenPort: "invalid" });
+  expect(check({ ...fresh, bluePort: 19000, greenPort: 19100 }, [])).toEqual({
+    greenPort: "invalid",
+  });
+  expect(check({ ...fresh, bluePort: 10070, greenPort: 10089 }, [])).toEqual({
+    greenPort: "invalid",
+  });
+  // The longest preview name, pr-999999.<domain>, stays a valid domain.
+  const long = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(60) + "." + "d".repeat(63);
+  expect(
+    siteErrors({ ...fresh, domain: long, bluePort: 19000, greenPort: 19019 }, server.id, []),
+  ).toEqual({});
+  expect(check({ ...fresh, domain: long, bluePort: 19000, greenPort: 19019 }, [])).toEqual({
+    domain: "invalid",
+  });
+  const environment = {
+    ...linked,
+    id: "env",
+    environment: "preview" as const,
+    configuration: fresh,
+  };
+  const production = { ...linked.configuration, id: "fresh", domain: "fresh.example.com" };
+  expect(
+    siteErrors({ ...production, bluePort: 18075, greenPort: 18200 }, server.id, [environment]),
+  ).toEqual({ bluePort: "taken" });
 });
 
 test("only an implicit target can open the first site", () => {

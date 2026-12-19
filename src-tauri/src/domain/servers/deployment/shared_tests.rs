@@ -89,7 +89,14 @@ async fn shared_site_is_usable_on_a_second_device_without_the_local_checkout() {
     let (db, secret, team, server) = setup().await;
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
     let (linked, (blob, _)) = sites
-        .link(&team, &server, request(), "My app".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "My app".into(),
+            None,
+        )
         .await
         .unwrap();
     let anchor: String = sqlx::query_scalar("SELECT trusted_genesis_hash FROM teams WHERE id = ?")
@@ -136,17 +143,38 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
     let sites = DeploymentSiteService::new(teams());
     assert!(
         sites
-            .link(&team, "missing", request(), "App".into(), None)
+            .link(
+                &team,
+                "missing",
+                request(),
+                DeploymentEnvironment::Production,
+                "App".into(),
+                None
+            )
             .await
             .is_err()
     );
     let (linked, _) = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     assert!(
         sites
-            .link(&team, &server, request(), "App".into(), None)
+            .link(
+                &team,
+                &server,
+                request(),
+                DeploymentEnvironment::Production,
+                "App".into(),
+                None
+            )
             .await
             .is_err()
     );
@@ -182,7 +210,14 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
     assert!(sites.get_active(&team, &server, &linked.id).await.is_err());
     assert!(
         sites
-            .link(&team, &server, request(), "App".into(), None)
+            .link(
+                &team,
+                &server,
+                request(),
+                DeploymentEnvironment::Production,
+                "App".into(),
+                None
+            )
             .await
             .is_err()
     );
@@ -191,7 +226,14 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
         .await
         .unwrap();
     let (replacement, _) = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     assert_ne!(replacement.id, linked.id);
@@ -212,7 +254,14 @@ async fn team_member_cannot_create_deploy_or_remove_shared_sites() {
     let teams = TeamService::with_key(db.clone(), secret.clone());
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret));
     let (linked, _) = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     let member = crypto::test_helpers::generate_secret_key();
@@ -230,7 +279,14 @@ async fn team_member_cannot_create_deploy_or_remove_shared_sites() {
     let sites = DeploymentSiteService::new(TeamService::with_key(db, member));
     assert!(
         sites
-            .link(&team, &server, request(), "App".into(), None)
+            .link(
+                &team,
+                &server,
+                request(),
+                DeploymentEnvironment::Production,
+                "App".into(),
+                None
+            )
             .await
             .is_err()
     );
@@ -292,6 +348,7 @@ async fn a_site_taking_dns01_keeps_its_binding_in_its_configuration() {
             &team,
             &server,
             request(),
+            DeploymentEnvironment::Production,
             "App".into(),
             Some(cloudflare("example.com")),
         )
@@ -317,6 +374,7 @@ async fn a_site_without_the_token_of_its_zone_is_not_linked() {
             &team,
             &server,
             request(),
+            DeploymentEnvironment::Production,
             "App".into(),
             Some(cloudflare("example.com")),
         )
@@ -346,6 +404,7 @@ async fn a_site_whose_zone_no_provider_serves_is_not_linked() {
             &team,
             &server,
             request(),
+            DeploymentEnvironment::Production,
             "App".into(),
             Some(Dns01Request {
                 derivation: Err(refusal.clone()),
@@ -375,7 +434,14 @@ async fn a_request_never_supplies_its_own_dns01_binding() {
     };
     for dns01 in [None, Some(cloudflare("example.com"))] {
         let refused = sites
-            .link(&team, &server, supplied.clone(), "App".into(), dns01)
+            .link(
+                &team,
+                &server,
+                supplied.clone(),
+                DeploymentEnvironment::Production,
+                "App".into(),
+                dns01,
+            )
             .await;
         assert!(
             matches!(refused, Err(SiteLinkError::Team(_))),
@@ -414,7 +480,14 @@ async fn a_site_of_a_tunneled_server_is_tunneled_and_routed_by_its_tunnel() {
     tunnel(&db, &secret, &team, Some("tunnel")).await;
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
     let (linked, (blob, _)) = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     assert!(linked.configuration.tunneled);
@@ -443,7 +516,14 @@ async fn a_site_of_an_exposed_server_is_not_tunneled() {
     let (db, secret, team, server) = setup().await;
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
     let (linked, _) = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     assert!(!linked.configuration.tunneled);
@@ -455,7 +535,14 @@ async fn a_tunneled_site_waits_for_its_tunnel_and_takes_no_certificate() {
     tunnel(&db, &secret, &team, None).await;
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
     let refused = sites
-        .link(&team, &server, request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await;
     assert!(
         matches!(refused, Err(SiteLinkError::Team(_))),
@@ -468,6 +555,7 @@ async fn a_tunneled_site_waits_for_its_tunnel_and_takes_no_certificate() {
             &team,
             &server,
             request(),
+            DeploymentEnvironment::Production,
             "App".into(),
             Some(cloudflare("example.com")),
         )
@@ -488,7 +576,14 @@ async fn a_request_never_supplies_its_own_tunnel() {
         ..request()
     };
     let refused = sites
-        .link(&team, &server, supplied, "App".into(), None)
+        .link(
+            &team,
+            &server,
+            supplied,
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await;
     assert!(
         matches!(refused, Err(SiteLinkError::Team(_))),
@@ -506,7 +601,141 @@ async fn a_tunneled_site_never_takes_the_ssh_hostname() {
         domain: "ssh.example.com".into(),
         ..request()
     };
-    let refused = sites.link(&team, &server, ssh, "App".into(), None).await;
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            ssh,
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+fn preview() -> SiteRequest {
+    SiteRequest {
+        id: "previews".into(),
+        domain: "preview.example.com".into(),
+        blue_port: 19000,
+        green_port: 19009,
+        ..request()
+    }
+}
+
+#[tokio::test]
+async fn a_preview_takes_its_range_and_every_name_under_its_domain() {
+    let (db, secret, team, server) = setup().await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let (linked, _) = sites
+        .link(
+            &team,
+            &server,
+            preview(),
+            DeploymentEnvironment::Preview,
+            "App".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(linked.environment, DeploymentEnvironment::Preview);
+    let clashes = [
+        SiteRequest {
+            domain: "pr-3.preview.example.com".into(),
+            ..request()
+        },
+        SiteRequest {
+            blue_port: 19004,
+            green_port: 19100,
+            ..request()
+        },
+    ];
+    for clash in clashes {
+        let refused = sites
+            .link(
+                &team,
+                &server,
+                clash,
+                DeploymentEnvironment::Production,
+                "App".into(),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(SiteLinkError::Team(_))),
+            "{refused:?}"
+        );
+    }
+    let over_production = SiteRequest {
+        id: "other".into(),
+        domain: "example.com".into(),
+        blue_port: 20000,
+        green_port: 20009,
+        ..request()
+    };
+    sites
+        .link(
+            &team,
+            &server,
+            request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            over_production,
+            DeploymentEnvironment::Preview,
+            "App".into(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 2);
+}
+
+#[tokio::test]
+async fn a_preview_needs_an_exposed_server_and_takes_no_dns01() {
+    let (db, secret, team, server) = setup().await;
+    deposit(&db, &secret, &team, &server, "example.com").await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            preview(),
+            DeploymentEnvironment::Preview,
+            "App".into(),
+            Some(cloudflare("example.com")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    tunnel(&db, &secret, &team, Some("tunnel")).await;
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            preview(),
+            DeploymentEnvironment::Preview,
+            "App".into(),
+            None,
+        )
+        .await;
     assert!(
         matches!(refused, Err(SiteLinkError::Team(_))),
         "{refused:?}"

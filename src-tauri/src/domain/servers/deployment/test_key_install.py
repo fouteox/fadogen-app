@@ -64,6 +64,23 @@ class KeyInstallTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), expected)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_a_preview_key_is_scoped_to_its_registered_environment(self):
+        line = self.line.replace('--locked demo"', '--locked --preview demo"').replace('fadogen-site:demo', 'fadogen-preview:demo')
+        with self.assertRaisesRegex(ValueError, 'absent'):
+            MODULE.install(self.home, 'fadogen-preview:demo', line, self.staged)
+        for marker, key in [('fadogen-preview:demo', self.line), ('fadogen-site:demo', line)]:
+            with self.assertRaisesRegex(ValueError, 'bounded'):
+                MODULE.install(self.home, marker, key, self.staged)
+        (self.home / '.config/fadogen/previews').mkdir()
+        (self.home / '.config/fadogen/previews/demo.json').write_text('{}')
+        site_key = self.line.replace('AAAANEW', 'AAAASITE')
+        self.path.write_text(site_key + '\n')
+        MODULE.install(self.home, 'fadogen-preview:demo', line, self.staged)
+        self.assertEqual(self.path.read_text(), site_key + '\n' + line + '\n')
+        (self.home / '.config/fadogen/previews/.removed-demo').write_text('demo')
+        with self.assertRaisesRegex(ValueError, 'absent'):
+            MODULE.install(self.home, 'fadogen-preview:demo', line, self.staged)
+
     def test_marker_in_an_unrestricted_comment_does_not_claim_or_remove_the_key(self):
         original = 'ssh-ed25519 AAAANEW fadogen-site:demo\n'
         self.path.write_text(original)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 use crate::domain::servers::deployment::{
     shared::{DeploymentSite, DeploymentSiteService},
     shared_tests,
@@ -36,7 +37,14 @@ async fn link_test_app(
 
 async fn link_app(sites: &DeploymentSiteService, team: &str, server: &str) -> DeploymentSite {
     let (site, _) = sites
-        .link(team, server, shared_tests::request(), "App".into(), None)
+        .link(
+            team,
+            server,
+            shared_tests::request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     site

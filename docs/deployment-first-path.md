@@ -70,6 +70,40 @@ host keys must be supplied from a trusted verification; there is no insecure
 `ssh-keyscan` acceptance step. The app produces a reviewable artifact and does
 not write workflows or secrets into external project repositories.
 
+## Preview environments
+
+A preview environment serves each labeled pull request of the repository at
+`pr-<number>.<domain>`, on an exposed server only; ADR 0031 records the
+decision.
+
+1. Point a wildcard record `*.<domain>` to the server. Caddy obtains each
+   preview's certificate through HTTP-01 when its route loads, so each preview
+   counts against Let's Encrypt's weekly limit of certificates per registered
+   domain.
+2. Choose **Pull request previews** in the site form. The two host ports become
+   a range: each preview takes two of its ports, and a range holds at most 50
+   previews. The range and every name under the domain belong to the
+   environment, so no other site of the server may take them. DNS-01 does not
+   apply.
+3. Select the environment and install a dedicated Ed25519 public key. This
+   registers the environment's template on the server, then installs the key
+   with a forced command bound to that environment: its workflow can deploy
+   or remove the preview of a pull request by its number, and reach no other
+   site. Any branch of the repository can read the key, which is why it is
+   not the production key.
+4. Generate the workflow, commit it as `.github/workflows/fadogen-preview.yml`
+   and save the key as `FADOGEN_PREVIEW_KEY`, with the same known hosts and
+   host variables as the production workflow.
+5. Add the `fadogen-preview` label to a pull request. Each push redeploys its
+   preview; removing the label or closing the pull request removes it, and a
+   reopened, labeled pull request gets it back. Pull requests from forks are
+   never previewed. When the range is full, a new preview fails until another
+   closes.
+
+The app neither deploys nor rolls back a preview: the workflow is the only
+path. Removing the environment in the panel revokes its key first, then
+removes every preview and the template.
+
 ## Recovery and limitations
 
 The shared target carries its own UUID and explicit production environment.
@@ -77,7 +111,7 @@ The originating project id/name is a reference, never a remote device's local
 checkout requirement. Another team administrator can select the site, generate
 its workflow, deploy, roll back or resume removal without that checkout. The
 panel retains configuration when the server is unreachable; runtime status is
-observed separately over SSH. Preview environments remain outside this slice.
+observed separately over SSH. Preview environments are described below.
 
 Administrators can use **Remove site** to withdraw a site after
 confirmation. The app persists and broadcasts the removal request first. The

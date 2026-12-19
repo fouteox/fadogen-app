@@ -1,5 +1,6 @@
 //! Internal, versioned publication of application-only site secrets.
 //! Recovery and mounting in ordinary deployments are separate operations.
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 use crate::domain::{
     integrations::model::{IntegrationCapability, IntegrationType},
     teams::{
@@ -350,6 +351,12 @@ fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
     if site.removed || site.removal_requested {
         return Err(TeamError::InvalidInput(
             "Site removal prevents secret publication".into(),
+        ));
+    }
+    // A preview runs a pull request's code, which no production secret reaches.
+    if site.environment == DeploymentEnvironment::Preview {
+        return Err(TeamError::InvalidInput(
+            "A preview environment takes no secret".into(),
         ));
     }
     if !payload.servers.iter().any(|candidate| {

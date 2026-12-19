@@ -20,6 +20,9 @@ test("links distinguish no team data, no link, and a pending removal among sever
     state: "linked",
     domains: [site.configuration.domain],
   });
+  const previews = { ...site, id: "previews", environment: "preview" as const };
+  expect(projectLinks(project.id, [previews]).state).toBe("none");
+  expect(projectLinks(project.id, [site, previews]).domains).toEqual([site.configuration.domain]);
   const anotherSite = {
     ...site,
     id: "second",

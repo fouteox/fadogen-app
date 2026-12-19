@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn blocked_site_secrets_list_active_sites_holding_an_emission_and_why() {
@@ -14,7 +15,14 @@ async fn blocked_site_secrets_list_active_sites_holding_an_emission_and_why() {
         request.blue_port += 2 * index as u16;
         request.green_port += 2 * index as u16;
         let (site, _) = sites
-            .link(&team, &server, request, format!("Case {index}"), None)
+            .link(
+                &team,
+                &server,
+                request,
+                DeploymentEnvironment::Production,
+                format!("Case {index}"),
+                None,
+            )
             .await
             .unwrap();
         linked.push(site.id);

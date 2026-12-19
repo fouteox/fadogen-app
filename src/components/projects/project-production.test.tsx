@@ -208,6 +208,7 @@ test("links a site without DNS-01 unless it is chosen", async () => {
   fillSite(container, false);
 
   await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0].environment).toBe("production");
   expect(calls[0].dns01).toBe(false);
   expect(calls[0].site).toEqual({
     id: "my-app",
@@ -495,6 +496,69 @@ test("a removal intent published during a failed unlink keeps the confirmation o
   await dialog.findByRole("button", { name: "Retry removal" });
   screen.getByRole("dialog");
   dialog.getByRole("alert");
+});
+
+test("links a preview environment on a free range of ports, without DNS-01", async () => {
+  const { calls, container } = await renderSection(() => null);
+  fireEvent.change(container.querySelector("#deploy-environment")!, {
+    target: { value: "preview" },
+  });
+  expect(container.querySelector("#deploy-dns01") === null).toBe(true);
+  expect((screen.getByLabelText("First preview host port") as HTMLInputElement).value).toBe(
+    "19000",
+  );
+  expect((screen.getByLabelText("Last preview host port") as HTMLInputElement).value).toBe("19019");
+  fillSite(container, false);
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0].environment).toBe("preview");
+  expect(calls[0].dns01).toBe(false);
+  expect(calls[0].site).toMatchObject({ bluePort: 19000, greenPort: 19019 });
+});
+
+test("a tunneled server offers no preview environment", async () => {
+  const { container } = await renderSection(() => null, "en", {
+    target: { ...server, tunnel },
+  });
+  expect(container.querySelector("#deploy-environment") === null).toBe(true);
+});
+
+test("a preview environment lists its previews and takes its key before any deployment", async () => {
+  const environment: DeploymentSite = {
+    ...linked,
+    environment: "preview",
+    configuration: {
+      ...linked.configuration,
+      domain: "preview.example.com",
+      bluePort: 19000,
+      greenPort: 19019,
+      dns01: undefined,
+    },
+  };
+  const observed: SiteDeployment[] = [
+    {
+      id: environment.id + "-pr-7",
+      domain: "pr-7.preview.example.com",
+      active: "blue",
+      image: "ghcr.io/acme/app:" + "a".repeat(40),
+      previousImage: null,
+    },
+  ];
+  const { actions, container } = await renderSection(() => null, "en", {
+    sites: [environment],
+    observed,
+  });
+  await screen.findByRole("heading", { name: "Pull request previews" });
+  expect(screen.getByRole("list", { name: "Previews" }).textContent).toContain(
+    "#7pr-7.preview.example.com",
+  );
+  expect(screen.getAllByRole("status")[0]!.textContent).toBe("1 preview running");
+  expect(container.querySelector("#deploy-key") === null).toBe(true);
+  fireEvent.change(container.querySelector("#preview-key")!, {
+    target: { value: "ssh-ed25519 AAAA preview" },
+  });
+  fireEvent.click(screen.getAllByRole("button", { name: "Install the preview key" }).at(-1)!);
+  await screen.findByText("Preview key installed.");
+  expect(actions.some(([command]) => command === "configure_site_deployment_key")).toBe(true);
 });
 
 test("a delayed key installation keeps its server busy across site changes and reports only on its site", async () => {

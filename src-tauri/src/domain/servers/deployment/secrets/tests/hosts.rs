@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
@@ -23,7 +24,14 @@ async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
     request.project_id = "compromised".into();
     request.domain = "compromised.example.com".into();
     let (removed, _) = sites
-        .link(&team, &compromised, request, "Compromised".into(), None)
+        .link(
+            &team,
+            &compromised,
+            request,
+            DeploymentEnvironment::Production,
+            "Compromised".into(),
+            None,
+        )
         .await
         .unwrap();
     // The sites of the compromised machine are removed and its record deleted before its
@@ -113,7 +121,14 @@ async fn deployment_channel_incident_covers_every_site_of_the_repository() {
         request.blue_port += 2 * index as u16;
         request.green_port += 2 * index as u16;
         let (site, _) = sites
-            .link(&team, &server, request, format!("Channel {index}"), None)
+            .link(
+                &team,
+                &server,
+                request,
+                DeploymentEnvironment::Production,
+                format!("Channel {index}"),
+                None,
+            )
             .await
             .unwrap();
         linked.push(site.id);
@@ -167,7 +182,14 @@ async fn host_compromise_blocks_every_site_of_the_team() {
         request.project_id = format!("site-{index}");
         request.domain = format!("site-{index}.example.com");
         let (site, _) = sites
-            .link(&team, record, request, format!("Site {index}"), None)
+            .link(
+                &team,
+                record,
+                request,
+                DeploymentEnvironment::Production,
+                format!("Site {index}"),
+                None,
+            )
             .await
             .unwrap();
         linked.push((record.clone(), site.id));

@@ -1,7 +1,7 @@
 import { type ComponentProps, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { Project, Server, SiteRequest, Team } from "@/bindings";
+import type { DeploymentEnvironment, Project, Server, SiteRequest, Team } from "@/bindings";
 import { linkHttpSite } from "@/lib/api";
 import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import { type SiteErrors, siteErrors, siteDefaults } from "@/lib/deployment-sites";
@@ -25,8 +25,12 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   const client = useQueryClient();
   const [selected, setSelected] = useState(servers.length === 1 ? servers[0].id : "");
   const server = servers.find(({ id }) => id === selected);
+  const [environment, setEnvironment] = useState<DeploymentEnvironment>("production");
+  // A tunneled server serves no previews: Cloudflare's free certificate covers one level.
+  const preview = !!server && !server.tunnel && environment === "preview";
+  const kind = preview ? "preview" : "production";
   const installing = useInstallingDeploymentKey(team.id, selected);
-  const defaults = siteDefaults(project.name, selected, team.deploymentSites);
+  const defaults = siteDefaults(project.name, selected, team.deploymentSites, kind);
   const [errors, setErrors] = useState<SiteErrors>({});
   const messages = {
     domain:
@@ -42,11 +46,18 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
       "Start with a single slash, for example /ready. Omit spaces and query parameters.",
     ),
     containerPort: t("Enter a whole number from 1 to 65535."),
-    hostPort: t("Enter a whole number from 1024 to 65535. Port 10080 is reserved."),
-    conflict: t("Choose two different free host ports. Try {{blue}} and {{green}}.", {
-      blue: defaults.bluePort,
-      green: defaults.greenPort,
-    }),
+    hostPort: preview
+      ? t("Enter a range of 2 to 100 host ports from 1024 to 65535, without port 10080.")
+      : t("Enter a whole number from 1024 to 65535. Port 10080 is reserved."),
+    conflict: preview
+      ? t("Choose a free range of host ports. Try {{first}} to {{last}}.", {
+          first: defaults.bluePort,
+          last: defaults.greenPort,
+        })
+      : t("Choose two different free host ports. Try {{blue}} and {{green}}.", {
+          blue: defaults.bluePort,
+          green: defaults.greenPort,
+        }),
   };
   function errorFor(name: keyof SiteErrors) {
     if (!errors[name]) return;
@@ -58,12 +69,14 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
     mutationFn: ({
       serverId,
       site,
+      environment,
       dns01,
     }: {
       serverId: string;
       site: SiteRequest;
+      environment: DeploymentEnvironment;
       dns01: boolean;
-    }) => linkHttpSite(serverId, site, dns01),
+    }) => linkHttpSite(serverId, site, environment, dns01),
     onSuccess: (linked) => {
       client.setQueryData<Team | null>(teamKeys.currentTeam(), (current) =>
         current && current.id === team.id
@@ -94,6 +107,7 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
               readSite(new FormData(event.currentTarget), project.id),
               server.id,
               team.deploymentSites,
+              kind,
             ),
           );
         }
@@ -104,7 +118,7 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
         if (!server || link.isPending || installing) return;
         const data = new FormData(event.currentTarget);
         const site = readSite(data, project.id);
-        const next = siteErrors(site, server.id, team.deploymentSites);
+        const next = siteErrors(site, server.id, team.deploymentSites, kind);
         setErrors(next);
         const [first] = Object.keys(next);
         if (first) {
@@ -116,7 +130,12 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           form.querySelector<HTMLInputElement>(`[name="${first}"]`)?.focus();
           return;
         }
-        link.mutate({ serverId: server.id, dns01: !server.tunnel && data.has("dns01"), site });
+        link.mutate({
+          serverId: server.id,
+          site,
+          environment: kind,
+          dns01: !server.tunnel && !preview && data.has("dns01"),
+        });
       }}
     >
       <h2 className="text-xl font-semibold tracking-tight">{t("Link to a server")}</h2>
@@ -152,19 +171,37 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
               name="domain"
               error={errorFor("domain")}
               spellCheck={false}
-              placeholder="app.example.com"
+              placeholder={preview ? "preview.example.com" : "app.example.com"}
             />
           </div>
         </div>
+        {server && !server.tunnel && (
+          <div className="space-y-2">
+            <Label htmlFor="deploy-environment">{t("Environment")}</Label>
+            <select
+              id="deploy-environment"
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm focus-visible:outline-ring"
+              value={environment}
+              onChange={(event) => setEnvironment(event.target.value as DeploymentEnvironment)}
+            >
+              <option value="production">{t("Production")}</option>
+              <option value="preview">{t("Pull request previews")}</option>
+            </select>
+          </div>
+        )}
         {server && (
           <p className="text-sm text-muted-foreground">
-            {server.tunnel
+            {preview
               ? t(
-                  "Linking creates the DNS record and route through this server's Cloudflare tunnel.",
+                  "Each pull request labeled fadogen-preview is served at pr-<number>.<domain>. Point a wildcard record for *.<domain> to this server; Caddy obtains each preview's certificate when it starts.",
                 )
-              : t("Point the domain to {{ip}} before deployment. Caddy handles HTTPS.", {
-                  ip: server.ip,
-                })}
+              : server.tunnel
+                ? t(
+                    "Linking creates the DNS record and route through this server's Cloudflare tunnel.",
+                  )
+                : t("Point the domain to {{ip}} before deployment. Caddy handles HTTPS.", {
+                    ip: server.ip,
+                  })}
           </p>
         )}
         <Label htmlFor="deploy-repository">{t("GHCR repository")}</Label>
@@ -177,7 +214,13 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           spellCheck={false}
         />
         {server && (
-          <SiteOptions key={server.id} server={server} initial={defaults} errorFor={errorFor} />
+          <SiteOptions
+            key={server.id + ":" + kind}
+            server={server}
+            preview={preview}
+            initial={defaults}
+            errorFor={errorFor}
+          />
         )}
       </fieldset>
       <p className="text-sm text-muted-foreground">
@@ -192,7 +235,11 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           {t("Cancel")}
         </Button>
         <Button type="submit" disabled={!server || link.isPending || installing}>
-          {link.isPending ? t("Linking…") : t("Link production site")}
+          {link.isPending
+            ? t("Linking…")
+            : preview
+              ? t("Link preview environment")
+              : t("Link production site")}
         </Button>
       </div>
     </form>
@@ -233,10 +280,12 @@ function SiteInput({ error, ...props }: ComponentProps<typeof Input> & { error?:
 
 function SiteOptions({
   server,
+  preview,
   initial,
   errorFor,
 }: {
   server: Server;
+  preview: boolean;
   initial: ReturnType<typeof siteDefaults>;
   errorFor: (field: keyof SiteErrors) => string | undefined;
 }) {
@@ -289,7 +338,9 @@ function SiteOptions({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="deploy-blue">{t("Blue host port")}</Label>
+            <Label htmlFor="deploy-blue">
+              {preview ? t("First preview host port") : t("Blue host port")}
+            </Label>
             <SiteInput
               id="deploy-blue"
               type="number"
@@ -303,7 +354,9 @@ function SiteOptions({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="deploy-green">{t("Green host port")}</Label>
+            <Label htmlFor="deploy-green">
+              {preview ? t("Last preview host port") : t("Green host port")}
+            </Label>
             <SiteInput
               id="deploy-green"
               type="number"
@@ -317,7 +370,14 @@ function SiteOptions({
             />
           </div>
         </div>
-        {!server.tunnel && (
+        {preview && (
+          <p className="col-span-2 text-sm text-muted-foreground">
+            {t(
+              "Each preview takes two host ports of this range, so a range of 20 ports runs 10 previews at once.",
+            )}
+          </p>
+        )}
+        {!server.tunnel && !preview && (
           <label htmlFor="deploy-dns01" className="col-span-2 flex items-start gap-2">
             <input
               id="deploy-dns01"
@@ -330,7 +390,7 @@ function SiteOptions({
             {t("Issue the certificate through DNS-01, before the domain points to this server")}
           </label>
         )}
-        {dns01 && (
+        {dns01 && !preview && (
           <p className="col-span-2 text-sm text-muted-foreground">
             {t(
               "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.",

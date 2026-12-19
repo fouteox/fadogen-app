@@ -392,8 +392,9 @@ export const prepareProductionProxy = (serverId: string, image: string) =>
 export const linkHttpSite = (
   serverId: string,
   site: import("@/bindings").SiteRequest,
+  environment: import("@/bindings").DeploymentEnvironment,
   dns01: boolean,
-) => commands.linkHttpSite(serverId, site, dns01).then(unwrap);
+) => commands.linkHttpSite(serverId, site, environment, dns01).then(unwrap);
 export const deployHttpSite = (
   serverId: string,
   siteId: string,

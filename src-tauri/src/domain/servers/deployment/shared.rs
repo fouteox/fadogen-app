@@ -1,11 +1,15 @@
-//! Team-owned production targets; local checkout paths never enter the blob.
+//! Team-owned deployment targets; local checkout paths never enter the blob.
 use super::SiteRequest;
+use crate::domain::dns01::binding::{Dns01Error, Dns01Request, bind_dns01};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeploymentEnvironment {
     Production,
+    /// One preview per labeled pull request, each served under the site's
+    /// domain as `pr-<number>.<domain>`.
+    Preview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
@@ -26,6 +30,25 @@ pub struct DeploymentSite {
 }
 
 impl DeploymentSite {
+    /// Whether this site takes any host port `request` would take as a site
+    /// of `environment`.
+    fn takes_any(&self, environment: &DeploymentEnvironment, request: &SiteRequest) -> bool {
+        let taken = ports(&self.environment, &self.configuration);
+        ports(environment, request)
+            .iter()
+            .any(|port| taken.contains(port))
+    }
+
+    /// The hostnames the site serves: its domain, or every name under a
+    /// preview domain.
+    fn serves(&self, environment: &DeploymentEnvironment, domain: &str) -> bool {
+        let under = |name: &str, base: &str| name.ends_with(&format!(".{base}"));
+        let own = &self.configuration.domain;
+        own == domain
+            || (self.environment == DeploymentEnvironment::Preview && under(domain, own))
+            || (*environment == DeploymentEnvironment::Preview && under(own, domain))
+    }
+
     pub fn request(&self) -> SiteRequest {
         let mut request = self.configuration.clone();
         request.id.clone_from(&self.id);
@@ -33,7 +56,6 @@ impl DeploymentSite {
     }
 }
 
-use crate::domain::dns01::binding::{Dns01Error, Dns01Request, bind_dns01};
 use crate::domain::teams::{
     envelope::TeamPayload,
     error::{Result, TeamError},
@@ -47,6 +69,14 @@ pub enum SiteLinkError {
     Team(#[from] TeamError),
     #[error(transparent)]
     Dns01(#[from] Dns01Error),
+}
+
+/// The host ports a site takes: its two colours, or its preview range.
+fn ports(environment: &DeploymentEnvironment, request: &SiteRequest) -> Vec<u16> {
+    match environment {
+        DeploymentEnvironment::Production => vec![request.blue_port, request.green_port],
+        DeploymentEnvironment::Preview => request.preview_ports().collect(),
+    }
 }
 
 pub struct DeploymentSiteService {
@@ -66,6 +96,7 @@ impl DeploymentSiteService {
         team_id: &str,
         server_id: &str,
         mut configuration: SiteRequest,
+        environment: DeploymentEnvironment,
         project_name: String,
         dns01: Option<Dns01Request>,
     ) -> std::result::Result<(DeploymentSite, BlobUpdate), SiteLinkError> {
@@ -75,15 +106,28 @@ impl DeploymentSiteService {
             )
             .into());
         }
-        configuration
-            .validate()
-            .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+        match environment {
+            DeploymentEnvironment::Production => configuration.validate(),
+            DeploymentEnvironment::Preview => configuration.validate_preview(),
+        }
+        .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+        if environment == DeploymentEnvironment::Preview && dns01.is_some() {
+            return Err(TeamError::InvalidInput(
+                "A preview takes its certificate when its route loads, without DNS-01".into(),
+            )
+            .into());
+        }
         let mut refused = None;
         let linked = self.teams.mutate_as_admin_within_growth_budget(team_id, |payload, _| {
             let server = payload.servers.iter().find(|s| s.id == server_id)
                 .ok_or_else(|| TeamError::InvalidInput("Server not found".into()))?;
             if server.managed_username.as_deref() != Some("deploy") {
                 return Err(TeamError::InvalidInput("This deployment path requires a provisioned server".into()));
+            }
+            // Cloudflare's free edge certificate covers one level under the
+            // zone, never `pr-<n>.<domain>`.
+            if environment == DeploymentEnvironment::Preview && server.tunnel.is_some() {
+                return Err(TeamError::InvalidInput("Previews need an exposed server: a tunneled server's free certificate covers no preview domain".into()));
             }
             // A tunneled server opens no public port, so its sites are served
             // through its tunnel, and only once that tunnel exists.
@@ -99,11 +143,10 @@ impl DeploymentSiteService {
                 }
                 configuration.tunneled = true;
             }
-            let ports = [configuration.blue_port, configuration.green_port];
             if payload.deployment_sites.iter().any(|site| !site.removed && site.server_id == server_id &&
-                (site.configuration.id == configuration.id || site.configuration.domain == configuration.domain ||
-                 ports.contains(&site.configuration.blue_port) || ports.contains(&site.configuration.green_port))) {
-                return Err(TeamError::InvalidInput("Site name, domain or ports already belong to another production environment".into()));
+                (site.configuration.id == configuration.id || site.serves(&environment, &configuration.domain) ||
+                 site.takes_any(&environment, &configuration))) {
+                return Err(TeamError::InvalidInput("Site name, domain or ports already belong to another site on this server".into()));
             }
             if let Some(request) = dns01 {
                 match bind_dns01(request.derivation, &server.dns_providers, request.acme_email.as_deref()) {
@@ -120,7 +163,7 @@ impl DeploymentSiteService {
             }
             let site = DeploymentSite {
                 id: uuid::Uuid::new_v4().to_string(), server_id: server_id.into(),
-                environment: DeploymentEnvironment::Production, project_name, configuration,
+                environment, project_name, configuration,
                 removal_requested: false, removed: false, created_at: crate::infra::now_rfc3339(),
             };
             payload.deployment_sites.push(site.clone());

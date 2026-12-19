@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist() {
@@ -38,7 +39,14 @@ async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist()
     other_site.green_port = 18091;
     refused(
         DeploymentSiteService::new(past_budget())
-            .link(&team, &server, other_site, "Other".into(), None)
+            .link(
+                &team,
+                &server,
+                other_site,
+                DeploymentEnvironment::Production,
+                "Other".into(),
+                None,
+            )
             .await
             .unwrap_err()
             .to_string(),

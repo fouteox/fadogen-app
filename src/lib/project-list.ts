@@ -22,7 +22,8 @@ export interface ProjectLinks {
 // Reading the list never initiates SSH connections. A link does not prove a site is live.
 export function projectLinks(projectId: string, sites?: readonly DeploymentSite[]): ProjectLinks {
   if (!sites) return { state: "unknown", domains: [] };
-  const links = projectSites(projectId, sites);
+  // A preview environment's domain only names its previews' parent.
+  const links = projectSites(projectId, sites).filter((site) => site.environment !== "preview");
   if (!links.length) return { state: "none", domains: [] };
   const domains = links.map((site) => site.configuration.domain);
   const pendingDomains = links

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn issuance_is_persisted_encrypted_before_publication_and_replays_the_same_value() {
@@ -142,7 +143,14 @@ async fn a_publication_names_its_site_by_the_uuid_the_publisher_accepts() {
     let request = shared_tests::request();
     let label = request.id.clone();
     let (site, _) = DeploymentSiteService::new(teams())
-        .link(&team, &server, request, "App".into(), None)
+        .link(
+            &team,
+            &server,
+            request,
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     let secrets = SiteSecretService::new(teams());

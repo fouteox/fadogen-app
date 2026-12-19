@@ -223,8 +223,10 @@ function SitePicker({
           const server = servers.find((entry) => entry.id === site.serverId);
           return (
             <option key={site.id} value={site.id}>
-              {site.configuration.domain} ·{" "}
-              {server ? siteServerLabel(server) : t("This server no longer exists.")}
+              {site.environment === "preview"
+                ? t("Pull request previews") + " · " + site.configuration.domain
+                : site.configuration.domain}{" "}
+              · {server ? siteServerLabel(server) : t("This server no longer exists.")}
               {site.removalRequested && " · " + t("Removal pending")}
             </option>
           );

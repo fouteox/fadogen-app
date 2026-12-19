@@ -1,0 +1,107 @@
+# Save as .github/workflows/fadogen-preview.yml in the application's repository.
+# A pull request carrying the fadogen-preview label is built and served at
+# https://pr-<number>.__DOMAIN__ until the label is removed or the pull request
+# closes. Pull requests from forks never get a preview.
+# DNS: a wildcard record *.__DOMAIN__ pointing to the server's address.
+# Supply a production Dockerfile exposing the configured HTTP container port.
+# The GHCR package must be public: a new package can initially be private.
+# Repository secrets: FADOGEN_PREVIEW_KEY (the preview environment's restricted
+# key, distinct from the production one), FADOGEN_SSH_KNOWN_HOSTS (verified out
+# of band; include [host]:port for non-22).
+# Repository variables: FADOGEN_HOST, FADOGEN_PORT (defaults to 22).
+# This channel supports secret-free HTTP applications only.
+# Action tags and tool images were verified against their upstreams on 2026-09-07.
+name: Preview __SITE__
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+permissions: {}
+concurrency:
+  group: fadogen-preview-__SITE__-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.state == 'open' &&
+      contains(github.event.pull_request.labels.*.name, 'fadogen-preview')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a # v4.3.0
+        with:
+          platforms: arm64
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          version: v0.37.0
+          driver-opts: image=moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: __REPOSITORY__:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Deploy the pull request's preview through the preview key
+        shell: bash
+        env:
+          FADOGEN_REPOSITORY: __REPOSITORY__
+          FADOGEN_HOST: ${{ vars.FADOGEN_HOST }}
+          FADOGEN_PORT: ${{ vars.FADOGEN_PORT || '22' }}
+          FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_PREVIEW_KEY }}
+          FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}
+          FADOGEN_TUNNEL: "false"
+          FADOGEN_PREVIEW: ${{ github.event.pull_request.number }}
+          FADOGEN_PREVIEW_ACTION: deploy
+        run: |
+          __SSH_SCRIPT__
+      - name: Link the preview
+        shell: bash
+        env:
+          FADOGEN_PREVIEW: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$FADOGEN_PREVIEW" =~ ^[1-9][0-9]{0,5}$ ]] || exit 1
+          echo "Preview: https://pr-$FADOGEN_PREVIEW.__DOMAIN__" >> "$GITHUB_STEP_SUMMARY"
+  # Removal follows the pull request's state, not one event: a pending run
+  # that a later event replaces is never needed to remove a preview. Removing
+  # a preview that does not exist changes nothing.
+  remove:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.state != 'open' ||
+       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Remove the pull request's preview through the preview key
+        shell: bash
+        env:
+          FADOGEN_REPOSITORY: __REPOSITORY__
+          FADOGEN_HOST: ${{ vars.FADOGEN_HOST }}
+          FADOGEN_PORT: ${{ vars.FADOGEN_PORT || '22' }}
+          FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_PREVIEW_KEY }}
+          FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}
+          FADOGEN_TUNNEL: "false"
+          FADOGEN_PREVIEW: ${{ github.event.pull_request.number }}
+          FADOGEN_PREVIEW_ACTION: remove
+        run: |
+          __SSH_SCRIPT__

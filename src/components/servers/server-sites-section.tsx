@@ -65,7 +65,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
               </p>
             ) : (
               <ul ref={list} className="divide-y">
-                {targets.map(({ site, observed, removing }) => {
+                {targets.map(({ site, observed, previews, removing }) => {
                   const local = projects.data?.find(
                     (project) => project.id === site.configuration.projectId,
                   );
@@ -80,7 +80,19 @@ export function ServerSitesSection({ server }: { server: Server }) {
                         <p className="font-medium">{site.configuration.domain}</p>
                         <p className="text-[13px] text-muted-foreground">
                           {site.projectName} ·{" "}
-                          {state === "removing" ? (
+                          {site.environment === "preview" && state !== "removing" ? (
+                            sites.isSuccess ? (
+                              t("Pull request previews") +
+                              " · " +
+                              (previews.length === 0
+                                ? t("No pull request is previewed.")
+                                : t("{{count}} previews running", { count: previews.length }))
+                            ) : sites.isError ? (
+                              t("Server status unavailable")
+                            ) : (
+                              t("Checking the server…")
+                            )
+                          ) : state === "removing" ? (
                             t("Removal pending")
                           ) : state === "deployed" ? (
                             <span className="text-success">
