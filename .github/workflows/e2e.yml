@@ -280,6 +280,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: vp run tauri build --debug --no-bundle --features webdriver
 
+      # The Windows Server image runs IIS on port 80 through HTTP.sys.
+      # Release the port on the disposable runner so Caddy can serve the
+      # real HTTP redirect and HTTPS inbox. Windows Arm may lack IIS.
+      - name: Free Caddy's HTTP port on Windows
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $iis = Get-Service -Name W3SVC -ErrorAction SilentlyContinue
+          if ($iis -and $iis.Status -eq 'Running') {
+            Stop-Service -InputObject $iis
+          }
+
       # On Linux the suite runs in a session bus of its own with an unlocked
       # Secret Service, as a desktop session provides, and under a virtual X
       # server. On Windows the consent watcher runs beside it, answering the
