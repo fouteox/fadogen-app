@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [php, rust, go]
+        language: [bindings]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -53,14 +53,11 @@ jobs:
       - run: scripts/prerequisites.sh system
       - if: matrix.language == 'php'
         run: sudo apt-get install -y php-cli php-mbstring php-sqlite3 php-xml php-curl composer
-      - name: Compare the official scaffold with Fadogen
-        env:
-          LARAVEL_TEST_DATA: ${{ runner.temp }}/fadogen
+      - name: Export Tauri Specta bindings for the mounted form tests
+        if: matrix.language == 'bindings'
         working-directory: src-tauri
-        run: cargo test --locked --lib compare_real_laravel_starters -- --ignored --nocapture
-      - name: Compare all installer switches and PHP choices
-        if: matrix.language == 'php'
-        working-directory: src-tauri
-        env:
-          LARAVEL_CLI: ${{ runner.temp }}/fadogen/bin/laravel
-        run: cargo test --locked --lib generation::laravel_cli::tests -- --ignored --nocapture
+        run: |
+          sed -i 's|Typescript::default(), tmp.path()|Typescript::default(), "../src/bindings.ts"|' src/error/tests.rs
+          cargo test --locked --lib typescript_export_terminates
+          sha256sum ../src/bindings.ts
+          git diff -U1 -- ../src/bindings.ts

@@ -1,4 +1,6 @@
 //! Laravel CLI owns scaffold selection, dependency versions and installer defaults.
+use super::model::{Database, OutdatedDatastoreChoices};
+use crate::domain::projects::DevMode;
 use crate::domain::projects::{
     error::{ProjectError, Result},
     model::{validate_custom_starter_kit_repo, validate_project_name},
@@ -22,6 +24,30 @@ pub struct Request {
     pub project_name: String,
     pub language: Language,
     pub php: Option<PhpOptions>,
+    pub extensions: Option<LaravelExtensions>,
+}
+
+/// Only the installer fields above become CLI arguments. This separate,
+/// optional selection is applied to a completed application in staging.
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaravelExtensions {
+    pub mode: DevMode,
+    pub database: Option<Database>,
+    pub cache_store: String,
+    pub session_driver: String,
+    pub queue_connection: String,
+    pub valkey: bool,
+    pub scheduler: bool,
+    pub broadcast: String,
+    pub search: String,
+    pub disk: String,
+    pub mailer: String,
+    pub octane: bool,
+    pub horizon: bool,
+    pub ssr: bool,
+    #[serde(default)]
+    pub outdated_datastore_choices: OutdatedDatastoreChoices,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]

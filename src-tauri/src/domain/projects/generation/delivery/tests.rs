@@ -425,6 +425,7 @@ async fn laravel_starters_commit_their_manifests_assets_and_workflows() {
             project_name: "blog".into(),
             directory: "sites".into(),
             php: None,
+            extensions: None,
         };
         cli(root, &request).await.unwrap();
         let recipe = fs::read_to_string(root.join("Containerfile")).unwrap();
