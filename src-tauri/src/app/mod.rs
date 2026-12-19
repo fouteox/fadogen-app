@@ -1,6 +1,7 @@
 mod bootstrap;
 mod events;
 pub(crate) mod lifecycle;
+mod logging;
 mod project_feedback;
 mod tray;
 pub(crate) mod window;
@@ -350,36 +351,38 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .map_err(|error| format!("Failed to export TypeScript bindings: {error}"))?;
 
+    let mut logger = tauri_plugin_log::Builder::new()
+        .targets([tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Stdout,
+        )])
+        .level(log::LevelFilter::Debug)
+        .level_for("h2", log::LevelFilter::Warn)
+        .level_for("hyper", log::LevelFilter::Warn)
+        .level_for("hyper_util", log::LevelFilter::Warn)
+        .level_for("tracing", log::LevelFilter::Error)
+        .level_for("rustls", log::LevelFilter::Warn)
+        .level_for("reqwest", log::LevelFilter::Warn)
+        .level_for("tao", log::LevelFilter::Warn)
+        .level_for("sqlx", log::LevelFilter::Warn)
+        .level_for("iroh", log::LevelFilter::Error)
+        .level_for("iroh_gossip", log::LevelFilter::Error)
+        .level_for("iroh_relay", log::LevelFilter::Error)
+        .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
+        .level_for("hickory_proto", log::LevelFilter::Error)
+        .level_for("hickory_resolver", log::LevelFilter::Error)
+        .level_for("netlink_packet_route", log::LevelFilter::Error)
+        .level_for("portmapper", log::LevelFilter::Error)
+        .level_for("igd_next", log::LevelFilter::Error)
+        .level_for("i18n_embed", log::LevelFilter::Error)
+        .level_for("keyring", log::LevelFilter::Error);
+    if cfg!(debug_assertions) {
+        let requested = std::env::var("FADOGEN_IROH_LOG").ok();
+        for (target, level) in logging::transport_levels(requested.as_deref()) {
+            logger = logger.level_for(target, level);
+        }
+    }
     let builder = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .targets([tauri_plugin_log::Target::new(
-                    tauri_plugin_log::TargetKind::Stdout,
-                )])
-                .level(log::LevelFilter::Debug)
-                .level_for("h2", log::LevelFilter::Warn)
-                .level_for("hyper", log::LevelFilter::Warn)
-                .level_for("hyper_util", log::LevelFilter::Warn)
-                .level_for("tracing", log::LevelFilter::Error)
-                .level_for("rustls", log::LevelFilter::Warn)
-                .level_for("reqwest", log::LevelFilter::Warn)
-                .level_for("tao", log::LevelFilter::Warn)
-                .level_for("sqlx", log::LevelFilter::Warn)
-                .level_for("iroh", log::LevelFilter::Error)
-                .level_for("iroh_gossip", log::LevelFilter::Error)
-                .level_for("iroh_relay", log::LevelFilter::Error)
-                .level_for("iroh_quinn", log::LevelFilter::Error)
-                .level_for("iroh_quinn_proto", log::LevelFilter::Error)
-                .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
-                .level_for("hickory_proto", log::LevelFilter::Error)
-                .level_for("hickory_resolver", log::LevelFilter::Error)
-                .level_for("netlink_packet_route", log::LevelFilter::Error)
-                .level_for("portmapper", log::LevelFilter::Error)
-                .level_for("igd_next", log::LevelFilter::Error)
-                .level_for("i18n_embed", log::LevelFilter::Error)
-                .level_for("keyring", log::LevelFilter::Error)
-                .build(),
-        )
+        .plugin(logger.build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -396,6 +399,9 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     builder
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
+            if cfg!(debug_assertions) {
+                logging::install();
+            }
             specta_builder.mount_events(app)?;
             bootstrap::setup(app)
         })

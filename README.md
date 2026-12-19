@@ -60,3 +60,11 @@ l'attache de la poignée sont définis dans `src/lib/logo-motion.ts`. Les groupe
 et `data-logo-grip` du SVG doivent conserver leurs coordonnées locales lors des retouches.
 Les disques sont de vrais cercles dans ce plan, projetés en ellipses par la même matrice.
 Il n'y a plus de détourage ni de reconstruction de pixels à régénérer.
+
+## Journaux de synchronisation en développement
+
+Avec `vp run tauri dev`, les messages réseau d’iroh sont limités aux avertissements et aux erreurs.
+Pour diagnostiquer une connexion, lancer `FADOGEN_IROH_LOG=debug vp run tauri dev` dans un shell
+POSIX. Les niveaux `info` et `trace` sont aussi disponibles. Retirer la variable au prochain
+lancement pour retrouver le réglage habituel. Les traces réseau peuvent contenir des adresses
+et des identifiants de pairs.
