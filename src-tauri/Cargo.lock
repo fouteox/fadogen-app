@@ -2302,6 +2302,7 @@ dependencies = [
  "notify-debouncer-full",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "parking_lot 0.13.0",
  "paste",
  "plist",

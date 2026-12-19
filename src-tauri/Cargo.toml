@@ -191,9 +191,17 @@ nix = { version = "0.32", features = ["poll", "signal", "user"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["image-png"] }
 objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSBundle",
+  "NSEnumerator",
+  "NSString",
+  "NSURL",
+] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSApplication",
   "NSRunningApplication",
+  "NSWorkspace",
 ] }
 tray-icon = { version = "0.27", default-features = false }
 security-framework = "3"
