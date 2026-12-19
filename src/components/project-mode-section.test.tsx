@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { NativeSwitchPlan, Settings } from "@/types";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { projectFixture } from "@/test/project";
+import { SETTINGS } from "@/test/settings";
 import { fullProject, modeStatus } from "@/test/units";
 import { DEV_MODE, type DevMode } from "@/types";
 import { ProjectModeSection } from "./project-mode-section";
@@ -13,21 +15,6 @@ import { ProjectModeSection } from "./project-mode-section";
 const NOTE = {
   en: "The pod pins versions, it does not isolate the project's code from your machine.",
   fr: "Le pod épingle les versions, il n'isole pas le code du projet de votre machine.",
-};
-
-const SETTINGS: Settings = {
-  onboardingCompleted: true,
-  phpDefaultVersion: "8.4",
-  theme: "system",
-  userName: null,
-  language: null,
-  lastProjectMode: DEV_MODE.NATIVE,
-  preferredIde: null,
-  minimizeOnStartup: false,
-  autostart: false,
-  pkiCompleted: true,
-  acmeEmail: null,
-  modeDataNoticeAcknowledged: false,
 };
 
 afterEach(() => {
@@ -42,18 +29,7 @@ async function renderSection(
   language = "en",
   plan: NativeSwitchPlan = EMPTY_NATIVE_PLAN,
 ) {
-  mockIPC((cmd) => {
-    switch (cmd) {
-      case "plan_native_switch":
-        return plan;
-      case "get_mode_status":
-        return modeStatus(fullProject());
-      case "get_settings":
-        return SETTINGS;
-      default:
-        return null;
-    }
-  });
+  mockCommands({ planNativeSwitch: () => plan });
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
   client.setQueryData(settingsKeys.all, SETTINGS);

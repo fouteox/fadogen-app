@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { listen } from "@tauri-apps/api/event";
+import { mockCommands, type MockCommandsHandle } from "@/bindings";
 import { mockPlatform } from "@/test/platform";
 import { projectKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -14,15 +16,26 @@ afterEach(() => {
   restorePlatform = undefined;
 });
 
+/** The calls that change the processes, the reads left out. */
+function writesOf({ calls }: MockCommandsHandle) {
+  return calls.filter(
+    ({ command }) => command !== "manualProcesses" && command !== "projectProcesses",
+  );
+}
+
 test("a manual process keeps its port and can be renamed and removed", async () => {
   let stored: ManualProcess[] = [];
-  const writes: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "manual_processes") return stored;
-    if (cmd === "project_processes") return [];
-    writes.push(args);
-    stored = cmd === "save_project_process" ? [(args as { process: ManualProcess }).process] : [];
-    return null;
+  const backend = mockCommands({
+    manualProcesses: () => stored,
+    projectProcesses: () => [],
+    saveProjectProcess: ({ process: { port = null, ...process } }) => {
+      stored = [{ ...process, port }];
+      return null;
+    },
+    removeProjectProcess: () => {
+      stored = [];
+      return null;
+    },
   });
   await renderWithProviders(<ManualProcesses id="app" />, { language: "en" });
   fireEvent.click(await screen.findByRole("button", { name: "Add process" }));
@@ -45,15 +58,18 @@ test("a manual process keeps its port and can be renamed and removed", async () 
     expect(screen.queryByRole("button", { name: "Edit next" }) === null).toBe(true),
   );
   const process = { name: "web", command: "npm run dev", port: 3123, serves_domain: true };
-  expect(writes).toEqual([
-    { id: "app", previous: null, process },
-    { id: "app", previous: "web", process: { ...process, name: "next" } },
-    { id: "app", name: "next" },
+  expect(writesOf(backend)).toEqual([
+    { command: "saveProjectProcess", args: { id: "app", previous: null, process } },
+    {
+      command: "saveProjectProcess",
+      args: { id: "app", previous: "web", process: { ...process, name: "next" } },
+    },
+    { command: "removeProjectProcess", args: { id: "app", name: "next" } },
   ]);
 });
 
 test("process inputs use separate labels that activate their own controls", async () => {
-  mockIPC(() => []);
+  mockCommands({ manualProcesses: () => [], projectProcesses: () => [] });
   await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
   for (const text of ["Process name", "Command", "Port · 1-65535", "Serve on the project domain"]) {
     const field = screen.getByLabelText<HTMLInputElement>(text);
@@ -77,11 +93,10 @@ test("process inputs use separate labels that activate their own controls", asyn
 
 test("invalid process values stay editable and never reach the backend", async () => {
   restorePlatform = mockPlatform("macos");
-  const writes: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "manual_processes" || cmd === "project_processes") return [];
-    writes.push([cmd, args]);
-    return null;
+  const backend = mockCommands({
+    manualProcesses: () => [],
+    projectProcesses: () => [],
+    saveProjectProcess: () => null,
   });
   await renderWithProviders(<ManualProcesses id="app" />, { language: "en" });
   fireEvent.click(await screen.findByRole("button", { name: "Add process" }));
@@ -131,21 +146,21 @@ test("invalid process values stay editable and never reach the backend", async (
   fireEvent.change(command, { target: { value: " npm run dev " } });
   fireEvent.click(screen.getByLabelText("Serve on the project domain"));
   for (const value of ["", "0", "1e3", "80.5", "65536"]) rejected(port, value);
-  expect(writes).toEqual([]);
+  expect(writesOf(backend)).toEqual([]);
   fireEvent.change(port, { target: { value: "65535" } });
   expect(alert.textContent).toBe("");
   expect(port.hasAttribute("aria-describedby")).toBe(false);
   fireEvent.click(save);
   await screen.findByRole("button", { name: "Add process" });
-  expect(writes).toEqual([
-    [
-      "save_project_process",
-      {
+  expect(writesOf(backend)).toEqual([
+    {
+      command: "saveProjectProcess",
+      args: {
         id: "app",
         previous: null,
         process: { name: "web", command: "npm run dev", port: 65535, serves_domain: true },
       },
-    ],
+    },
   ]);
 });
 
@@ -153,9 +168,9 @@ for (const os of ["linux", "macos", "windows"] as const) {
   test(`port validation on ${os} preserves the selection and only requests ATK on Linux`, async () => {
     restorePlatform = mockPlatform(os);
     const announcements: unknown[] = [];
-    mockIPC((command, args) => {
-      if (command === "plugin:event|emit") announcements.push(args);
-      return [];
+    mockCommands({ manualProcesses: () => [], projectProcesses: () => [] });
+    await listen("process:invalid-port", ({ event, payload }) => {
+      announcements.push({ event, payload });
     });
     await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
     fireEvent.change(screen.getByLabelText("Process name"), { target: { value: "web" } });
@@ -199,17 +214,15 @@ test("the active domain server is protected from a no-op save and a silent stop"
     port: 3000,
     serves_domain: true,
   };
-  const writes: unknown[] = [];
   const client = testQueryClient();
   client.setQueryData(projectKeys.manual("app"), [process]);
   client.setQueryData<ProcessView[]>(projectKeys.processes("app"), [
     { name: "web", status: { state: "running" }, output: ["ready"] },
   ]);
-  mockIPC((cmd, args) => {
-    if (cmd === "project_processes") return [];
-    if (cmd === "manual_processes") return [process];
-    writes.push(args);
-    return null;
+  const backend = mockCommands({
+    projectProcesses: () => [],
+    manualProcesses: () => [process],
+    saveProjectProcess: () => null,
   });
   await renderWithProviders(<ManualProcesses id="app" />, { client });
   fireEvent.click(screen.getByRole("button", { name: "Edit web" }));
@@ -223,11 +236,14 @@ test("the active domain server is protected from a no-op save and a silent stop"
   expect(screen.getByRole("status").textContent).toContain("project domain");
   const stop = screen.getByRole("button", { name: "Save and stop" });
   expect(stop.hasAttribute("disabled")).toBe(false);
-  expect(writes).toEqual([]);
+  expect(writesOf(backend)).toEqual([]);
   fireEvent.click(stop);
   await screen.findByRole("button", { name: "Edit web" });
-  expect(writes).toEqual([
-    { id: "app", previous: "web", process: { ...process, command: "npm run preview" } },
+  expect(writesOf(backend)).toEqual([
+    {
+      command: "saveProjectProcess",
+      args: { id: "app", previous: "web", process: { ...process, command: "npm run preview" } },
+    },
   ]);
 });
 
@@ -238,7 +254,7 @@ test("editing and removing from a long list restores the invoking row on cancel"
     port: 3000 + i,
     serves_domain: false,
   }));
-  mockIPC((cmd) => (cmd === "manual_processes" ? stored : []));
+  mockCommands({ manualProcesses: () => stored, projectProcesses: () => [] });
   await renderWithProviders(<ManualProcesses id="app" />, { language: "fr" });
   for (const index of [0, 19]) {
     const name = stored[index].name;

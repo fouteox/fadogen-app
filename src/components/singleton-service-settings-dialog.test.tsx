@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { datastoreKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { SingletonServiceSettingsDialog } from "./singleton-service-settings-dialog";
@@ -10,12 +11,13 @@ afterEach(() => clearMocks());
 test("a changed port must be checked before Save, including after a failed probe", async () => {
   const values: number[] = [];
   let attempts = 0;
-  mockIPC((cmd) => {
-    if (cmd !== "validate_service_port") return [];
-    attempts++;
-    if (attempts === 1) throw new Error("offline");
-    if (attempts === 2) return { status: "in_use_by_service", serviceId: "redis-7" };
-    return { status: "available" };
+  mockCommands({
+    validateServicePort: () => {
+      attempts++;
+      if (attempts === 1) throw new Error("offline");
+      if (attempts === 2) return { status: "in_use_by_service", serviceId: "redis-7" };
+      return { status: "available" };
+    },
   });
   const client = testQueryClient();
   client.setQueryData(datastoreKeys.databases(), []);

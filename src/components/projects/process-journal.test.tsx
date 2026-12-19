@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { buildFixture, projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
 import { mockPlatform } from "@/test/platform";
@@ -24,7 +25,7 @@ function Panel(props: Omit<ComponentProps<typeof ProjectProcesses>, "journal">) 
 }
 
 test("keyboard focus reveals the entire name of a clipped process tab", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const label = "International customer queue processing jobs in Japanese";
   await renderWithProviders(
     <JournalTabs
@@ -72,7 +73,7 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
     [],
   );
   const calls: unknown[] = [];
-  mockIPC(() => null);
+  mockCommands();
   await renderWithProviders(
     withRouter(
       <Panel
@@ -101,7 +102,7 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
 
 test("selection freezes a rolling buffer until the reader returns to the latest logs", async () => {
   const project = { ...projectFixture(), server: "laravel-rust" as const };
-  mockIPC(() => null);
+  mockCommands();
   const panel = (output: string[]) => {
     const { rows, details } = projectProcesses(
       project,
@@ -154,7 +155,7 @@ test("a process refresh failure leaves the diagnostic and the last logs readable
     [{ name: "dev:server", status: { state: "running" }, output: ["Last known output"] }],
     [],
   );
-  mockIPC(() => null);
+  mockCommands();
   await renderWithProviders(
     withRouter(
       <Panel
@@ -183,7 +184,7 @@ test("a pending process action keeps focus without accepting a second activation
     ],
     [],
   );
-  mockIPC(() => null);
+  mockCommands();
   const calls: (string | undefined)[] = [];
   const render = (busy: boolean, error?: Error) =>
     withRouter(

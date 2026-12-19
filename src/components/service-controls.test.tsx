@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders } from "@/test/render";
 import { ServiceControls } from "./service-controls";
 
 afterEach(() => clearMocks());
 
 test("the service action follows its status and stays disabled during an operation", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const actions: string[] = [];
   const controls = (running: boolean, busy: boolean) => (
     <ServiceControls

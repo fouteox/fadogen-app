@@ -1,12 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { useState } from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { sent } from "@/test/calls";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { useProject } from "@/hooks/queries/use-projects";
 import { projectFixture } from "@/test/project";
 import { projectKeys, tunnelKeys } from "@/lib/query-keys";
-import type { TunnelState } from "@/bindings";
+import { mockCommands, type TunnelState } from "@/bindings";
 import type { Project } from "@/types";
 import { ProjectAddress } from "./project-address";
 
@@ -20,14 +21,16 @@ function Address({ project }: { project: Project }) {
 test.each([true, false])(
   "sharing takes an explicit click with local Vite assets %p",
   async (build) => {
-    const calls: unknown[] = [];
     const project = projectFixture();
-    mockIPC((cmd, args) => {
-      if (cmd === "get_all_tunnel_statuses") return {};
-      if (cmd === "local_vite_assets") return build;
-      calls.push([cmd, args]);
-      return "https://public.example";
+    const backend = mockCommands({
+      getAllTunnelStatuses: () => ({}),
+      localViteAssets: () => build,
+      startQuickTunnel: () => "https://public.example",
     });
+    const actions = () =>
+      backend.calls.filter(
+        ({ command }) => command !== "getAllTunnelStatuses" && command !== "localViteAssets",
+      );
     const client = testQueryClient();
     client.setQueryData(projectKeys.detail(project.id), project);
     await renderWithProviders(<Address project={project} />, { client });
@@ -38,10 +41,12 @@ test.each([true, false])(
       name: build ? "Build assets and share" : "Share",
     });
     await waitFor(() => expect(share.hasAttribute("disabled")).toBe(false));
-    expect(calls).toHaveLength(0);
+    expect(actions()).toHaveLength(0);
     fireEvent.click(share);
     await waitFor(() =>
-      expect(calls).toEqual([["start_quick_tunnel", { projectId: project.id, build }]]),
+      expect(actions()).toEqual([
+        { command: "startQuickTunnel", args: { projectId: project.id, build } },
+      ]),
     );
   },
 );
@@ -50,15 +55,11 @@ test("a live invitation hides the password by default and can be stopped in one 
   const project: Project = { ...projectFixture(), sharing_password: "temporary-pass" };
   const client = testQueryClient();
   client.setQueryData(projectKeys.detail(project.id), project);
-  const calls: unknown[] = [];
   const host = "a-very-long-public-host-that-needs-truncation.trycloudflare.com";
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     [project.id]: { status: "running", url: `https://${host}` },
   });
-  mockIPC((cmd, args) => {
-    calls.push([cmd, args]);
-    return null;
-  });
+  const backend = mockCommands({ stopQuickTunnel: () => null });
   await renderWithProviders(<Address project={project} />, { client });
   expect(screen.queryByText("temporary-pass")).toBeNull();
   const link = screen.getByRole("button", { name: host });
@@ -70,12 +71,17 @@ test("a live invitation hides the password by default and can be stopped in one 
   fireEvent.click(screen.getByRole("button", { name: "Show password" }));
   expect(screen.getByText("temporary-pass")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
-  await waitFor(() => expect(calls).toEqual([["stop_quick_tunnel", { projectId: project.id }]]));
+  await waitFor(() =>
+    expect(backend.calls).toEqual([
+      { command: "stopQuickTunnel", args: { projectId: project.id } },
+    ]),
+  );
 });
 
 test("a container cannot open a tunnel", async () => {
-  mockIPC(() => ({}));
-  await renderWithProviders(<Address project={projectFixture("container")} />);
+  const project = projectFixture("container");
+  mockCommands({ getProject: () => project, getAllTunnelStatuses: () => ({}) });
+  await renderWithProviders(<Address project={project} />);
   expect(screen.getByText("Sharing requires native mode.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
 });
@@ -86,12 +92,8 @@ test("an active tunnel can be stopped after the local server stops", async () =>
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     [project.id]: { status: "running", url: "https://preview.example" },
   });
-  const calls: string[] = [];
   const stopped = Promise.withResolvers<null>();
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    return stopped.promise;
-  });
+  const backend = mockCommands({ stopQuickTunnel: () => stopped.promise });
   await renderWithProviders(
     <ProjectAddress
       project={project}
@@ -103,7 +105,11 @@ test("an active tunnel can be stopped after the local server stops", async () =>
     { client },
   );
   fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
-  await waitFor(() => expect(calls).toEqual(["stop_quick_tunnel"]));
+  await waitFor(() =>
+    expect(backend.calls).toEqual([
+      { command: "stopQuickTunnel", args: { projectId: project.id } },
+    ]),
+  );
   await screen.findByText("Stopping sharing…");
   stopped.resolve(null);
   await waitFor(() => expect(document.activeElement === button("Copy address")).toBe(true));
@@ -123,16 +129,15 @@ test("password changes stay locked through remount and project refresh, only for
   const refresh = Promise.withResolvers<Project>();
   let rotations = 0;
   let reads = 0;
-  mockIPC((cmd) => {
-    if (cmd === "set_sharing_password") {
+  mockCommands({
+    setSharingPassword: () => {
       rotations++;
       return rotation.promise;
-    }
-    if (cmd === "get_project") {
+    },
+    getProject: () => {
       reads++;
       return refresh.promise;
-    }
-    return null;
+    },
   });
   const client = testQueryClient();
   client.setQueryData(projectKeys.detail(local.id), local);
@@ -175,7 +180,7 @@ test("password changes stay locked through remount and project refresh, only for
 
 test("a replacement secret starts hidden and clears completed and late copy feedback", async () => {
   const project: Project = { ...projectFixture(), sharing_password: "old" };
-  mockIPC(() => null);
+  mockCommands();
   const client = testQueryClient();
   client.setQueryData(projectKeys.detail(project.id), project);
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
@@ -211,10 +216,8 @@ test.each(["failed", "running", "idle"] as const)(
     client.setQueryData(tunnelKeys.statuses(), {});
     client.setQueryData(tunnelKeys.assets(project.id), false);
     let attempts = 0;
-    mockIPC((cmd) => {
-      if (cmd === "start_quick_tunnel")
-        return ++attempts === 1 ? proxy.promise : "https://retry.example";
-      return null;
+    mockCommands({
+      startQuickTunnel: () => (++attempts === 1 ? proxy.promise : "https://retry.example"),
     });
     const { rerender } = await renderWithProviders(<Address project={project} />, { client });
     async function share() {
@@ -253,7 +256,7 @@ test("late proxy confirmation cannot reopen a tunnel that already closed", async
   client.setQueryData(projectKeys.detail(project.id), project);
   client.setQueryData(tunnelKeys.statuses(), {});
   client.setQueryData(tunnelKeys.assets(project.id), false);
-  mockIPC((cmd) => (cmd === "start_quick_tunnel" ? proxy.promise : null));
+  mockCommands({ startQuickTunnel: () => proxy.promise });
   await renderWithProviders(<Address project={project} />, { client });
   fireEvent.click(button("Share"));
   const popup = within(await screen.findByRole("dialog"));
@@ -276,18 +279,16 @@ test("failed refresh withholds old credentials and retry only rereads the projec
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     [local.id]: { status: "running", url: "https://local.example" },
   });
-  const calls: string[] = [];
   let failed = false;
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    if (cmd === "get_project") {
+  const backend = mockCommands({
+    setSharingPassword: () => null,
+    getProject: () => {
       if (!failed) {
         failed = true;
         throw new Error("offline");
       }
       return { ...local, sharing_password: "renewed" };
-    }
-    return null;
+    },
   });
   await renderWithProviders(<CurrentAddress id={local.id} />, { client });
   fireEvent.click(button("Renew password"));
@@ -305,7 +306,11 @@ test("failed refresh withholds old credentials and retry only rereads the projec
   await waitFor(async () =>
     expect(await navigator.clipboard.readText()).toContain("Password: renewed"),
   );
-  expect(calls).toEqual(["set_sharing_password", "get_project", "get_project"]);
+  expect(backend.calls.map(({ command }) => command)).toEqual([
+    "setSharingPassword",
+    "getProject",
+    "getProject",
+  ]);
 });
 
 test.each([true, false])(
@@ -321,7 +326,7 @@ test.each([true, false])(
     client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
       [local.id]: { status: "running", url },
     });
-    mockIPC(() => null);
+    mockCommands();
     await renderWithProviders(<Address project={local} />, { client });
     const link = button("Copy public link");
     fireEvent.click(link);
@@ -350,11 +355,9 @@ test.each([true, false])("a live password change needs consent, renew %p", async
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     [local.id]: { status: "running", url: "https://preview.example" },
   });
-  const calls: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "get_project") return { ...local, sharing_password: renew ? "new" : null };
-    if (cmd === "set_sharing_password") calls.push(args);
-    return null;
+  const { calls } = mockCommands({
+    getProject: () => ({ ...local, sharing_password: renew ? "new" : null }),
+    setSharingPassword: () => null,
   });
   await renderWithProviders(<CurrentAddress id={local.id} />, { client });
   const trigger = renew
@@ -366,14 +369,16 @@ test.each([true, false])("a live password change needs consent, renew %p", async
   expect(dialog.getByText(renew ? /earlier invitation/ : /without a password/)).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-  expect(calls).toHaveLength(0);
+  expect(sent(calls, "setSharingPassword")).toHaveLength(0);
   expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
   fireEvent.click(trigger);
   const again = within(await screen.findByRole("dialog"));
   fireEvent.click(
     again.getByRole("button", { name: renew ? "Renew password" : "Remove password" }),
   );
-  await waitFor(() => expect(calls).toEqual([{ projectId: local.id, enabled: renew }]));
+  await waitFor(() =>
+    expect(sent(calls, "setSharingPassword")).toEqual([{ projectId: local.id, enabled: renew }]),
+  );
   await waitFor(() =>
     expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(String(renew)),
   );
@@ -387,10 +392,9 @@ test("sharing keeps keyboard focus through start and stop", async () => {
   client.setQueryData(tunnelKeys.statuses(), {});
   const proxy = Promise.withResolvers<string>();
   const stopped = Promise.withResolvers<null>();
-  mockIPC((cmd) => {
-    if (cmd === "start_quick_tunnel") return proxy.promise;
-    if (cmd === "stop_quick_tunnel") return stopped.promise;
-    return null;
+  mockCommands({
+    startQuickTunnel: () => proxy.promise,
+    stopQuickTunnel: () => stopped.promise,
   });
   await renderWithProviders(<Address project={project} />, { client });
   fireEvent.click(button("Share"));
@@ -419,18 +423,22 @@ test("a rejected removal leaves the verified password and invitation intact", as
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
     [local.id]: { status: "running", url: "https://preview.example" },
   });
-  const calls: string[] = [];
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    if (cmd === "get_project") return local;
-    if (cmd === "set_sharing_password") throw new Error("Proxy refused");
-    return null;
+  const backend = mockCommands({
+    getProject: () => local,
+    setSharingPassword: () => {
+      throw new Error("Proxy refused");
+    },
   });
   await renderWithProviders(<CurrentAddress id={local.id} />, { client });
   fireEvent.click(screen.getByRole("switch"));
   const dialog = within(await screen.findByRole("dialog"));
   fireEvent.click(dialog.getByRole("button", { name: "Remove password" }));
-  await waitFor(() => expect(calls).toEqual(["set_sharing_password", "get_project"]));
+  await waitFor(() =>
+    expect(backend.calls.map(({ command }) => command)).toEqual([
+      "setSharingPassword",
+      "getProject",
+    ]),
+  );
   await waitFor(() => expect(button("Copy with password").hasAttribute("disabled")).toBe(false));
   expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
   fireEvent.click(button("Copy with password"));

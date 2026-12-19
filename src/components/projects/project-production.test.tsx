@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type AppError, type MockCommandHandlers } from "@/bindings";
 import type { DeploymentSite, ServerTunnel, SiteDeployment, Team } from "@/types";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
@@ -39,31 +39,33 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+type LinkArgs = Parameters<MockCommandHandlers["linkHttpSite"]>[0];
+
+/** The commands the section sends on its own, apart from the user's actions. */
+const READS = ["listHttpSites", "resolveCurrentTeam"];
+
 /**
- * The section under a mocked IPC whose `link_http_site` answers `link`, and
+ * The section under mocked commands whose `linkHttpSite` answers `link`, and
  * whose team, read again once a link settles, holds the sites it linked.
+ * `handlers` answers what a test triggers beyond that.
  */
 async function renderSection(
-  link: () => unknown,
+  link: () => DeploymentSite,
   language = "en",
   options: {
     observed?: SiteDeployment[];
-    save?: () => string | null;
-    reject?: (command: string) => boolean;
+    handlers?: Partial<MockCommandHandlers>;
     target?: typeof server;
     sites?: DeploymentSite[];
     siteId?: string;
     onSiteChange?: (id: string) => void;
     servers?: (typeof server)[];
-
-    install?: Promise<void>;
     member?: boolean;
     noServer?: boolean;
   } = {},
 ) {
   const target = options.target ?? server;
-  const calls: Record<string, unknown>[] = [];
-  const actions: Array<[string, unknown]> = [];
+  const links: LinkArgs[] = [];
   const linkedSites: DeploymentSite[] = [...(options.sites ?? [])];
   const current: Team = {
     ...team,
@@ -71,28 +73,20 @@ async function renderSection(
     deploymentSites: linkedSites,
     role: options.member ? "member" : "admin",
   };
-  mockIPC((cmd, args) => {
-    switch (cmd) {
-      case "link_http_site": {
-        calls.push(args as Record<string, unknown>);
-        const site = link() as DeploymentSite | null;
-        if (site) linkedSites.push(site);
-        return site;
-      }
-      case "list_http_sites":
-        return options.observed ?? [];
-      case "resolve_current_team":
-        return current;
-      case "list_projects":
-        return [project];
-      default:
-        actions.push([cmd, args]);
-        if (cmd === "configure_site_deployment_key" && options.install) return options.install;
-        if (options.reject?.(cmd)) throw new Error("offline");
-        if (cmd === "export_site_workflow") return options.save?.() ?? null;
-        return cmd === "generate_site_workflow" ? "name: demo" : null;
-    }
+  const { calls } = mockCommands({
+    linkHttpSite: (args) => {
+      links.push(args);
+      const site = link();
+      linkedSites.push(site);
+      return site;
+    },
+    listHttpSites: () => options.observed ?? [],
+    resolveCurrentTeam: () => current,
+    ...options.handlers,
   });
+  /** What the user's actions sent, links aside: `links` holds those. */
+  const actions = () =>
+    calls.filter(({ command }) => command !== "linkHttpSite" && !READS.includes(command));
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), current);
   client.setQueryData(profileKeys.githubConnected(), false);
@@ -120,7 +114,7 @@ async function renderSection(
     const advanced = container.querySelector("details");
     if (advanced) advanced.open = true;
   }
-  return { calls, actions, container, client };
+  return { links, actions, container, client };
 }
 
 /** Fills the link form by its fields, whatever the language of the app. */
@@ -136,7 +130,7 @@ function fillSite(container: HTMLElement, dns01: boolean) {
 }
 
 test("linking reveals all invalid fields and focuses the first remaining error", async () => {
-  const { calls, container } = await renderSection(() => linked);
+  const { links, container } = await renderSection(() => linked);
   const input = (name: string) => container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
   const change = (name: string, value: string) =>
     fireEvent.change(input(name), { target: { value } });
@@ -168,13 +162,13 @@ test("linking reveals all invalid fields and focuses the first remaining error",
     expect(input(name).hasAttribute("aria-invalid")).toBe(false);
     submit();
   }
-  expect(calls.length).toBe(0);
+  expect(links.length).toBe(0);
   expect(document.activeElement === input("bluePort")).toBe(true);
   change("greenPort", "19001");
   expect(container.querySelectorAll("[aria-invalid=true]").length).toBe(0);
   submit();
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0]).toMatchObject({
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0]).toMatchObject({
     site: { domain: "app.example.com", repository: "ghcr.io/acme/app", greenPort: 19001 },
   });
 });
@@ -194,26 +188,26 @@ const tunnel: ServerTunnel = {
 };
 
 test("a tunneled server links its sites through its tunnel, without DNS-01", async () => {
-  const { calls, container } = await renderSection(() => null, "en", {
+  const { links, container } = await renderSection(() => linked, "en", {
     target: { ...server, tunnel },
   });
   expect(screen.queryByText(/requires a provisioned server/) === null).toBe(true);
   screen.getByText(/Linking creates the DNS record/);
   expect(container.querySelector("#deploy-dns01") === null).toBe(true);
   fillSite(container, false);
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0]!.dns01).toBe(false);
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0]!.dns01).toBe(false);
 });
 
 test("links a site without DNS-01 unless it is chosen", async () => {
-  const { calls, container } = await renderSection(() => null);
+  const { links, container } = await renderSection(() => linked);
   expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
   fillSite(container, false);
 
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0].environment).toBe("production");
-  expect(calls[0].dns01).toBe(false);
-  expect(calls[0].site).toEqual({
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0].environment).toBe("production");
+  expect(links[0].dns01).toBe(false);
+  expect(links[0].site).toEqual({
     id: "my-app",
     projectId: project.id,
     domain: "app.example.com",
@@ -226,7 +220,7 @@ test("links a site without DNS-01 unless it is chosen", async () => {
 });
 
 test("starts a fresh form after linking a site with custom ports and DNS-01", async () => {
-  const { container, calls } = await renderSection(() => linked);
+  const { container, links } = await renderSection(() => linked);
   for (const [id, value] of [
     ["port", "9000"],
     ["blue", "19001"],
@@ -236,7 +230,7 @@ test("starts a fresh form after linking a site with custom ports and DNS-01", as
   }
   fillSite(container, true);
   const another = await screen.findByRole("button", { name: "Link another site" });
-  expect(calls[0].site).toMatchObject({ containerPort: 9000, bluePort: 19001, greenPort: 19002 });
+  expect(links[0].site).toMatchObject({ containerPort: 9000, bluePort: 19001, greenPort: 19002 });
   await waitFor(() => expect(another.hasAttribute("disabled")).toBe(false));
   fireEvent.click(another);
   expect((screen.getByLabelText("Domain") as HTMLInputElement).value).toBe("");
@@ -245,12 +239,12 @@ test("starts a fresh form after linking a site with custom ports and DNS-01", as
 });
 
 test("sends the DNS-01 opt-in apart from the site request", async () => {
-  const { calls, container } = await renderSection(() => null);
+  const { links, container } = await renderSection(() => linked);
   fillSite(container, true);
 
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0].dns01).toBe(true);
-  expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0].dns01).toBe(true);
+  expect(links[0].site).not.toHaveProperty("dns01");
 });
 
 // In English an untranslated kind would still show the backend's own
@@ -293,7 +287,7 @@ test("shows the DNS-01 binding of a linked site", async () => {
 });
 
 test("the project form keeps advanced host ports and readiness path", async () => {
-  const { calls } = await renderSection(() => linked);
+  const { links } = await renderSection(() => linked);
   const fields = {
     "Site name": "sample",
     Domain: "work.example.com",
@@ -307,7 +301,7 @@ test("the project form keeps advanced host ports and readiness path", async () =
     fireEvent.change(screen.getByLabelText(name), { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Link production site" }));
   await screen.findByText("Not deployed yet.");
-  expect(calls[0]).toMatchObject({
+  expect(links[0]).toMatchObject({
     site: {
       id: "sample",
       projectId: project.id,
@@ -326,37 +320,48 @@ const click = (name: string) => fireEvent.click(button(name));
 const target = { serverId: server.id, siteId: linked.id };
 
 test("a project without a server offers navigation instead of an unusable form", async () => {
-  await renderSection(() => null, "en", { noServer: true });
+  await renderSection(() => linked, "en", { noServer: true });
   screen.getByRole("link", { name: "View servers" });
   screen.getByRole("link", { name: "Connect GitHub in Settings" });
   expect(screen.queryByRole("button", { name: "Link to a server" }) === null).toBe(true);
 });
 
 test("members can read links without server actions", async () => {
-  await renderSection(() => null, "en", { member: true, sites: [linked] });
+  await renderSection(() => linked, "en", { member: true, sites: [linked] });
   screen.getByText(linked.configuration.repository);
   expect(screen.queryAllByRole("button")).toHaveLength(0);
 });
 
 test("rapid workflow clicks open only one save dialog", async () => {
-  const { actions } = await renderSection(() => null, "en", { sites: [linked] });
+  const { actions } = await renderSection(() => linked, "en", {
+    sites: [linked],
+    handlers: { generateSiteWorkflow: () => "name: demo", exportSiteWorkflow: () => null },
+  });
   click("Generate workflow");
   const download = await screen.findByRole("button", { name: "Download workflow" });
   await waitFor(() => expect(download.hasAttribute("disabled")).toBe(false));
   fireEvent.click(download);
   fireEvent.click(download);
-  await waitFor(() => expect(actions.length).toBe(2));
-  expect(actions.map(([cmd]) => cmd)).toEqual(["generate_site_workflow", "export_site_workflow"]);
+  await waitFor(() => expect(actions().length).toBe(2));
+  expect(actions().map(({ command }) => command)).toEqual([
+    "generateSiteWorkflow",
+    "exportSiteWorkflow",
+  ]);
 });
 
 test("only a saved file announces its path, even after retrying or switching sites", async () => {
   const path = "/work/.github/workflows/app.yml";
   let result: string | null = path;
   let fail = false;
-  await renderSection(() => null, "en", {
+  await renderSection(() => linked, "en", {
     sites: [linked, { ...linked, id: "second" }],
-    save: () => result,
-    reject: (cmd) => fail && cmd === "export_site_workflow",
+    handlers: {
+      generateSiteWorkflow: () => "name: demo",
+      exportSiteWorkflow: () => {
+        if (fail) throw new Error("offline");
+        return result;
+      },
+    },
   });
   click("Generate workflow");
   const hint = await screen.findByText(/save the file in .github\/workflows/);
@@ -390,9 +395,14 @@ test("workflow tools target a single site and clear its inputs when changing tar
     id: "second",
     configuration: { ...linked.configuration, domain: "two.example.com" },
   };
-  const { actions } = await renderSection(() => null, "en", {
+  const { actions } = await renderSection(() => linked, "en", {
     sites: [linked, second],
     observed: [deployed],
+    handlers: {
+      generateSiteWorkflow: () => "name: demo",
+      exportSiteWorkflow: () => null,
+      configureSiteDeploymentKey: () => null,
+    },
   });
   expect(screen.queryByRole("button", { name: "Deploy image" }) === null).toBe(true);
   click("Generate workflow");
@@ -401,7 +411,9 @@ test("workflow tools target a single site and clear its inputs when changing tar
   expect(yaml.value).toBe("name: demo");
   await waitFor(() => expect(button("Download workflow").hasAttribute("disabled")).toBe(false));
   click("Download workflow");
-  await waitFor(() => expect(actions[1]).toEqual(["export_site_workflow", target]));
+  await waitFor(() =>
+    expect(actions()[1]).toEqual({ command: "exportSiteWorkflow", args: target }),
+  );
   const details = screen.getByLabelText("Dedicated deployment public key").closest("details")!;
   details.open = true;
   const key = screen.getByLabelText("Dedicated deployment public key");
@@ -412,10 +424,10 @@ test("workflow tools target a single site and clear its inputs when changing tar
   fireEvent.change(key, { target: { value: publicKey } });
   click("Install restricted deployment key");
   await waitFor(() =>
-    expect(actions).toEqual([
-      ["generate_site_workflow", target],
-      ["export_site_workflow", target],
-      ["configure_site_deployment_key", { ...target, publicKey }],
+    expect(actions()).toEqual([
+      { command: "generateSiteWorkflow", args: target },
+      { command: "exportSiteWorkflow", args: target },
+      { command: "configureSiteDeploymentKey", args: { ...target, publicKey } },
     ]),
   );
   await screen.findByText("Deployment key installed.");
@@ -427,12 +439,15 @@ test("workflow tools target a single site and clear its inputs when changing tar
   expect(screen.queryByLabelText("Dedicated deployment public key") === null).toBe(true);
   click("Generate workflow");
   await waitFor(() =>
-    expect(actions[3]).toEqual(["generate_site_workflow", { ...target, siteId: "second" }]),
+    expect(actions()[3]).toEqual({
+      command: "generateSiteWorkflow",
+      args: { ...target, siteId: "second" },
+    }),
   );
 });
 
 test("a pending removal blocks workflow generation and keeps retry available", async () => {
-  const { client } = await renderSection(() => null, "en", {
+  const { client } = await renderSection(() => linked, "en", {
     sites: [linked],
     observed: [deployed],
   });
@@ -443,26 +458,34 @@ test("a pending removal blocks workflow generation and keeps retry available", a
 });
 
 test("canceling a named unlink sends no command and confirming sends one", async () => {
-  const { actions } = await renderSection(() => null, "en", { sites: [linked] });
+  const { actions } = await renderSection(() => linked, "en", {
+    sites: [linked],
+    handlers: { removeHttpSite: () => null },
+  });
   fireEvent.click(screen.getByText("Site details"));
   click("Unlink site");
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain(linked.configuration.domain);
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-  expect(actions).toHaveLength(0);
+  expect(actions()).toHaveLength(0);
   click("Unlink site");
   fireEvent.click(
     within(await screen.findByRole("dialog")).getByRole("button", { name: "Unlink site" }),
   );
-  await waitFor(() => expect(actions).toEqual([["remove_http_site", target]]));
+  await waitFor(() => expect(actions()).toEqual([{ command: "removeHttpSite", args: target }]));
 });
 
 test("failed unlink stays in the dialog and retry targets the same site", async () => {
   let attempts = 0;
-  await renderSection(() => null, "en", {
+  await renderSection(() => linked, "en", {
     sites: [{ ...linked, removalRequested: true }],
-    reject: (cmd) => cmd === "remove_http_site" && ++attempts === 1,
+    handlers: {
+      removeHttpSite: () => {
+        if (++attempts === 1) throw new Error("offline");
+        return null;
+      },
+    },
   });
   click("Retry removal");
   const dialog = within(await screen.findByRole("dialog"));
@@ -475,16 +498,20 @@ test("failed unlink stays in the dialog and retry targets the same site", async 
 });
 
 test("linking focuses the first editable field and cancel restores the toolbar", async () => {
-  await renderSection(() => null);
+  await renderSection(() => linked);
   expect(document.activeElement?.id).toBe("deploy-domain");
   click("Cancel");
   expect(document.activeElement === button("Link to a server")).toBe(true);
 });
 
 test("a removal intent published during a failed unlink keeps the confirmation open", async () => {
-  const { client } = await renderSection(() => null, "en", {
+  const { client } = await renderSection(() => linked, "en", {
     sites: [linked],
-    reject: (cmd) => cmd === "remove_http_site",
+    handlers: {
+      removeHttpSite: () => {
+        throw new Error("offline");
+      },
+    },
   });
   fireEvent.click(screen.getByText("Site details"));
   click("Unlink site");
@@ -502,7 +529,7 @@ test("a removal intent published during a failed unlink keeps the confirmation o
 });
 
 test("links a preview environment on a free range of ports, without DNS-01", async () => {
-  const { calls, container } = await renderSection(() => null);
+  const { links, container } = await renderSection(() => linked);
   fireEvent.change(container.querySelector("#deploy-environment")!, {
     target: { value: "preview" },
   });
@@ -512,14 +539,14 @@ test("links a preview environment on a free range of ports, without DNS-01", asy
   );
   expect((screen.getByLabelText("Last preview host port") as HTMLInputElement).value).toBe("19019");
   fillSite(container, false);
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0].environment).toBe("preview");
-  expect(calls[0].dns01).toBe(false);
-  expect(calls[0].site).toMatchObject({ bluePort: 19000, greenPort: 19019 });
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0].environment).toBe("preview");
+  expect(links[0].dns01).toBe(false);
+  expect(links[0].site).toMatchObject({ bluePort: 19000, greenPort: 19019 });
 });
 
 test("a tunneled server offers no preview environment", async () => {
-  const { container } = await renderSection(() => null, "en", {
+  const { container } = await renderSection(() => linked, "en", {
     target: { ...server, tunnel },
   });
   expect(container.querySelector("#deploy-environment") === null).toBe(true);
@@ -546,9 +573,10 @@ test("a preview environment lists its previews and takes its key before any depl
       previousImage: null,
     },
   ];
-  const { actions, container } = await renderSection(() => null, "en", {
+  const { actions, container } = await renderSection(() => linked, "en", {
     sites: [environment],
     observed,
+    handlers: { configureSiteDeploymentKey: () => null },
   });
   await screen.findByRole("heading", { name: "Pull request previews" });
   expect(screen.getByRole("list", { name: "Previews" }).textContent).toContain(
@@ -561,11 +589,11 @@ test("a preview environment lists its previews and takes its key before any depl
   });
   fireEvent.click(screen.getAllByRole("button", { name: "Install the preview key" }).at(-1)!);
   await screen.findByText("Preview key installed.");
-  expect(actions.some(([command]) => command === "configure_site_deployment_key")).toBe(true);
+  expect(actions().some(({ command }) => command === "configureSiteDeploymentKey")).toBe(true);
 });
 
 test("a delayed key installation keeps its server busy across site changes and reports only on its site", async () => {
-  const install = Promise.withResolvers<void>();
+  const install = Promise.withResolvers<null>();
   const other = {
     ...linked,
     id: "second",
@@ -577,10 +605,10 @@ test("a delayed key installation keeps its server busy across site changes and r
       greenPort: 18083,
     },
   };
-  const { actions } = await renderSection(() => null, "en", {
+  const { actions } = await renderSection(() => linked, "en", {
     sites: [linked, other],
     observed: [deployed, { ...deployed, id: other.id, domain: other.configuration.domain }],
-    install: install.promise,
+    handlers: { configureSiteDeploymentKey: () => install.promise },
   });
   const switchTo = (value: string) =>
     fireEvent.change(screen.getByLabelText("Select site"), { target: { value } });
@@ -599,15 +627,15 @@ test("a delayed key installation keeps its server busy across site changes and r
     expect(button("Unlink site").hasAttribute("disabled")).toBe(true);
   }
   switchTo(other.id);
-  install.resolve();
+  install.resolve(null);
   await waitFor(() => expect(key().disabled).toBe(false));
   expect(screen.queryByText(done) === null).toBe(true);
   switchTo(linked.id);
   await screen.findByText(done);
   fireEvent.change(key(), { target: { value: "ssh-ed25519 new" } });
   expect(screen.queryByText(done) === null).toBe(true);
-  expect(actions).toEqual([
-    ["configure_site_deployment_key", { ...target, publicKey: "ssh-ed25519 demo" }],
+  expect(actions()).toEqual([
+    { command: "configureSiteDeploymentKey", args: { ...target, publicKey: "ssh-ed25519 demo" } },
   ]);
 });
 
@@ -617,7 +645,7 @@ const peerSite = {
 };
 
 test("a peer linking a site refreshes untouched defaults without clearing the draft", async () => {
-  const { client, calls, container } = await renderSection(() => linked);
+  const { client, links, container } = await renderSection(() => linked);
   const input = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
   fireEvent.change(input("Domain"), { target: { value: "work.example.com" } });
   fireEvent.change(input("GHCR repository"), { target: { value: "ghcr.io/acme/app" } });
@@ -631,8 +659,8 @@ test("a peer linking a site refreshes untouched defaults without clearing the dr
   expect(input("Blue host port").value).toBe("18082");
   expect(input("Green host port").value).toBe("18083");
   fireEvent.submit(container.querySelector("form")!);
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0]).toMatchObject({
+  await waitFor(() => expect(links.length).toBe(1));
+  expect(links[0]).toMatchObject({
     dns01: true,
     site: {
       id: "app-2",
@@ -645,7 +673,7 @@ test("a peer linking a site refreshes untouched defaults without clearing the dr
 });
 
 test("a peer claiming a manually entered port reveals the conflict before any IPC", async () => {
-  const { client, calls, container } = await renderSection(() => null);
+  const { client, links, container } = await renderSection(() => linked);
   fireEvent.change(screen.getByLabelText("Domain"), { target: { value: "work.example.com" } });
   fireEvent.change(screen.getByLabelText("GHCR repository"), {
     target: { value: "ghcr.io/acme/app" },
@@ -668,7 +696,7 @@ test("a peer claiming a manually entered port reveals the conflict before any IP
   expect(document.activeElement === port).toBe(true);
   expect(port.getAttribute("aria-invalid")).toBe("true");
   expect(screen.getByRole("alert").textContent).toContain("18082 and 18083");
-  expect(calls.length).toBe(0);
+  expect(links.length).toBe(0);
 });
 
 const secondary = {
@@ -689,7 +717,7 @@ test("a missing or unrelated route target offers only an explicit selection", as
     ...secondary,
     configuration: { ...secondary.configuration, projectId: "unrelated" },
   };
-  const { actions } = await renderSection(() => null, "en", {
+  const { actions } = await renderSection(() => linked, "en", {
     sites: [linked, unrelated],
     siteId: unrelated.id,
     onSiteChange: (id) => selected.push(id),
@@ -700,11 +728,11 @@ test("a missing or unrelated route target offers only an explicit selection", as
   expect(picker.value).toBe("");
   fireEvent.change(picker, { target: { value: linked.id } });
   expect(selected).toEqual([linked.id]);
-  expect(actions).toHaveLength(0);
+  expect(actions()).toHaveLength(0);
 });
 
 test("disappearing implicit targets never switch the commands to another site", async () => {
-  const { client } = await renderSection(() => null, "en", { sites: [linked, secondary] });
+  const { client } = await renderSection(() => linked, "en", { sites: [linked, secondary] });
   button("Generate workflow");
   client.setQueryData<Team>(teamKeys.currentTeam(), {
     ...team,
@@ -735,7 +763,7 @@ test("linking selects and focuses the new site and cancel restores the second li
 });
 
 test("a serverless pending removal explains the block and offers the server list", async () => {
-  await renderSection(() => null, "en", {
+  await renderSection(() => linked, "en", {
     noServer: true,
     sites: [{ ...linked, removalRequested: true }],
   });
@@ -747,7 +775,7 @@ test("a serverless pending removal explains the block and offers the server list
 });
 
 test("cancel while removing restores the link trigger even without a toolbar action", async () => {
-  await renderSection(() => null, "en", { sites: [{ ...linked, removalRequested: true }] });
+  await renderSection(() => linked, "en", { sites: [{ ...linked, removalRequested: true }] });
   click("Link another site");
   click("Cancel");
   expect(document.activeElement === button("Link another site")).toBe(true);
@@ -765,10 +793,11 @@ test("identical domains and server names are distinguished through removal", asy
       dns01: null,
     },
   };
-  const { actions } = await renderSection(() => null, "en", {
+  const { actions } = await renderSection(() => linked, "en", {
     sites: [linked, site],
     servers: [server, copy],
     siteId: site.id,
+    handlers: { removeHttpSite: () => null },
   });
   const picker = screen.getByLabelText("Select site");
   expect(picker.textContent).toContain(copy.ip);
@@ -787,6 +816,9 @@ test("identical domains and server names are distinguished through removal", asy
     await new Promise(requestAnimationFrame);
   });
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-  expect(actions[0]).toEqual(["remove_http_site", { serverId: copy.id, siteId: site.id }]);
-  expect(actions.length).toBe(1);
+  expect(actions()[0]).toEqual({
+    command: "removeHttpSite",
+    args: { serverId: copy.id, siteId: site.id },
+  });
+  expect(actions().length).toBe(1);
 });

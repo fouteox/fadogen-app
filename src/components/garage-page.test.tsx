@@ -7,15 +7,21 @@ import {
   waitFor,
   waitForElementToBeRemoved,
 } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { Toaster, toast } from "sonner";
-import type { AppError, ServiceCredentials } from "@/bindings";
+import {
+  mockCommands,
+  type AppError,
+  type MockCommandHandlers,
+  type ServiceCredentials,
+} from "@/bindings";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
 import "@/i18n";
 import { modeKeys, singletonServiceKeys } from "@/lib/query-keys";
 import { resetServiceOperations } from "@/test/datastore";
 import { MACOS_BUILDS } from "@/test/platform";
+import { sent } from "@/test/calls";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { GarageStatusResponse, ServiceRunStatus } from "@/types";
 import { garagePage } from "./garage-page";
@@ -75,35 +81,16 @@ const GARAGE_FAILURE: AppError = {
 /**
  * The Garage page as its route renders it, next to the toaster `main.tsx`
  * mounts, on a platform that serves its native build, its status seeded
- * where the page reads it, under a mocked IPC
- * whose bucket creation answers `create` and whose stop answers `stop`.
+ * where the page reads it, under `handlers` for the gestures the test makes.
  */
 async function renderGarage(
   status: ServiceRunStatus,
-  create: (name: string) => unknown = () => null,
-  stop: () => unknown = () => null,
+  handlers: Pick<Partial<MockCommandHandlers>, "createGarageBucket" | "stopGarage"> = {},
 ) {
-  const created: string[] = [];
-  mockIPC((cmd, args) => {
-    switch (cmd) {
-      case "get_native_builds":
-        return MACOS_BUILDS;
-      case "get_garage_status":
-        return garageStatus(status);
-      case "get_garage_credentials":
-        return CREDENTIALS;
-      case "get_garage_logs":
-        return [];
-      case "stop_garage":
-        return stop();
-      case "create_garage_bucket": {
-        const name = (args as { name: string }).name;
-        created.push(name);
-        return create(name);
-      }
-      default:
-        return null;
-    }
+  const { calls } = mockCommands({
+    getNativeBuilds: () => MACOS_BUILDS,
+    getGarageStatus: () => garageStatus(status),
+    ...handlers,
   });
   const client = testQueryClient();
   client.setQueryData(singletonServiceKeys.garage(), garageStatus(status));
@@ -121,7 +108,7 @@ async function renderGarage(
   /** What a refetch of the status does under the mounted page. */
   const observe = (next: ServiceRunStatus) =>
     client.setQueryData(singletonServiceKeys.garage(), garageStatus(next));
-  return { created, observe };
+  return { calls, observe };
 }
 
 const CREATE_BUCKET = "Create bucket";
@@ -161,7 +148,7 @@ describe("the bucket gesture of the Garage page", () => {
 
   test("is withdrawn while an operation on Garage is in progress", async () => {
     const stopping = Promise.withResolvers<null>();
-    await renderGarage("running", undefined, () => stopping.promise);
+    await renderGarage("running", { stopGarage: () => stopping.promise });
     const offered = () => screen.queryByTitle(CREATE_BUCKET) !== null;
 
     fireEvent.click(screen.getByTitle("Stop"));
@@ -177,18 +164,20 @@ describe("the bucket gesture of the Garage page", () => {
   });
 
   test("sends the typed name, then closes its dialog and says the bucket is ready", async () => {
-    const { created } = await renderGarage("running");
+    const { calls } = await renderGarage("running", { createGarageBucket: () => null });
 
     await submitBucket("  media-files ");
 
     await waitFor(() => expect(dialogOpen()).toBe(false));
-    expect(created).toEqual(["media-files"]);
+    expect(sent(calls, "createGarageBucket")).toEqual([{ name: "media-files" }]);
     expect(await screen.findByText("Bucket media-files is ready")).toBeTruthy();
   });
 
   test("says in its dialog which rule a refused name breaks", async () => {
-    await renderGarage("running", () => {
-      throw REFUSED_NAME;
+    await renderGarage("running", {
+      createGarageBucket: () => {
+        throw REFUSED_NAME;
+      },
     });
 
     await submitBucket("My_Bucket");
@@ -204,8 +193,10 @@ describe("the bucket gesture of the Garage page", () => {
   });
 
   test("says in its dialog how Garage failed", async () => {
-    await renderGarage("running", () => {
-      throw GARAGE_FAILURE;
+    await renderGarage("running", {
+      createGarageBucket: () => {
+        throw GARAGE_FAILURE;
+      },
     });
 
     await submitBucket("uploads");
@@ -217,8 +208,10 @@ describe("the bucket gesture of the Garage page", () => {
   });
 
   test("starts from an empty dialog, without the last refusal", async () => {
-    await renderGarage("running", () => {
-      throw REFUSED_NAME;
+    await renderGarage("running", {
+      createGarageBucket: () => {
+        throw REFUSED_NAME;
+      },
     });
     await submitBucket("My_Bucket");
     await waitFor(() => expect(screen.getByText(/My_Bucket may only hold/)).toBeTruthy());

@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { ToolchainPage } from "@/components/toolchain-page";
 import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
-import type { NativeOctaneState, TunnelState, WatchedDirectory } from "@/bindings";
-import type { Project } from "@/types";
+import { mockCommands } from "@/bindings";
 import { project } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
 import { withRouter } from "@/test/router";
@@ -62,28 +61,28 @@ function LocalProjects() {
 }
 
 test("local projects load offline, refresh after stopping and never replay the stop", async () => {
-  const calls: string[] = [];
   let name = "first";
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    if (cmd === "list_projects") return [{ ...project, name } satisfies Project];
-    if (cmd === "get_project") return project;
-    if (cmd === "get_native_octane_state") return { state: "off" } satisfies NativeOctaneState;
-    if (cmd === "project_activity") return {};
-    if (cmd === "stop_project_processes") return null;
-    return [];
+  const backend = mockCommands({
+    listProjects: () => [{ ...project, name }],
+    getProject: () => project,
+    getNativeOctaneState: () => ({ state: "off" }),
+    projectActivity: () => ({}),
+    projectProcesses: () => [],
+    manualProcesses: () => [],
+    stopProjectProcesses: () => null,
   });
+  const invoked = () => backend.calls.map(({ command }) => command);
   const { client } = await renderWithProviders(<LocalProjects />);
   fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
   await screen.findByText("Stopped");
-  const afterStop = calls.slice(calls.indexOf("stop_project_processes") + 1);
-  expect(afterStop).toContain("project_processes");
-  expect(afterStop).toContain("project_activity");
+  const afterStop = invoked().slice(invoked().indexOf("stopProjectProcesses") + 1);
+  expect(afterStop).toContain("projectProcesses");
+  expect(afterStop).toContain("projectActivity");
   name = "refreshed";
   fireEvent.click(screen.getByText("Refresh"));
   await screen.findByText("refreshed");
   await reconnect(client);
-  expect(calls.filter((cmd) => cmd === "stop_project_processes")).toHaveLength(1);
+  expect(invoked().filter((command) => command === "stopProjectProcesses")).toHaveLength(1);
 });
 
 function Sharing() {
@@ -104,38 +103,38 @@ function Sharing() {
 }
 
 test("offline sharing can close a link and a failed request never opens one on reconnect", async () => {
-  const calls: string[] = [];
-  mockIPC((cmd) => {
-    if (cmd === "get_all_tunnel_statuses") {
-      return {
-        [project.id]: {
-          status: "running",
-          url: "https://preview.example.org",
-        } satisfies TunnelState,
-      };
-    }
-    if (cmd === "local_vite_assets") return false;
-    calls.push(cmd);
-    if (cmd === "start_quick_tunnel") throw new Error("offline");
-    return null;
+  const backend = mockCommands({
+    getAllTunnelStatuses: () => ({
+      [project.id]: { status: "running", url: "https://preview.example.org" },
+    }),
+    localViteAssets: () => false,
+    stopQuickTunnel: () => null,
+    startQuickTunnel: () => {
+      throw new Error("offline");
+    },
   });
   const { client } = await renderWithProviders(<Sharing />);
   fireEvent.click(await screen.findByText("Close"));
   fireEvent.click(await screen.findByText("Open"));
   await screen.findByText("Failed");
   await reconnect(client);
-  expect(calls).toEqual(["stop_quick_tunnel", "start_quick_tunnel"]);
+  const actions = backend.calls
+    .map(({ command }) => command)
+    .filter((command) => command !== "getAllTunnelStatuses" && command !== "localViteAssets");
+  expect(actions).toEqual(["stopQuickTunnel", "startQuickTunnel"]);
 });
 
-for (const language of ["rust", "go"] as const) {
+for (const [language, prepare] of [
+  ["rust", "prepareProjectRust"],
+  ["go", "prepareProjectGo"],
+] as const) {
   test(`${language} checks the compiler offline and reports download failure without replay`, async () => {
-    const calls: string[] = [];
-    mockIPC((cmd) => {
-      if (cmd === "list_projects")
-        return [{ ...project, server: `laravel-${language}` } satisfies Project];
-      calls.push(cmd);
-      if (cmd === "get_compiler") return null;
-      throw new Error("download failed");
+    const backend = mockCommands({
+      listProjects: () => [{ ...project, server: `laravel-${language}` }],
+      getCompiler: () => null,
+      [prepare]: () => {
+        throw new Error("download failed");
+      },
     });
     const { client } = await renderWithProviders(withRouter(<ToolchainPage language={language} />));
     await screen.findByText("No compiler detected");
@@ -143,23 +142,22 @@ for (const language of ["rust", "go"] as const) {
     await screen.findByRole("alert");
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await reconnect(client);
-    expect(calls).toEqual(["get_compiler", `prepare_project_${language}`, "get_compiler"]);
+    const compilerCalls = backend.calls
+      .map(({ command }) => command)
+      .filter((command) => command !== "listProjects");
+    expect(compilerCalls).toEqual(["getCompiler", prepare, "getCompiler"]);
   });
 }
 
 test("the project list can add and remove a watched directory offline without replay", async () => {
-  const calls: string[] = [];
-  mockIPC((cmd) => {
-    calls.push(cmd);
-    if (cmd === "list_watched_directories") return [];
-    if (cmd === "pick_and_watch_directory") {
-      return {
-        id: "work",
-        path: "/work",
-        created_at: project.created_at,
-      } satisfies WatchedDirectory;
-    }
-    return null;
+  const backend = mockCommands({
+    listWatchedDirectories: () => [],
+    pickAndWatchDirectory: () => ({
+      id: "work",
+      path: "/work",
+      created_at: project.created_at,
+    }),
+    removeWatchedDirectory: () => null,
   });
   const { client } = await renderWithProviders(
     <WatchedDirectoriesDialog open onOpenChange={() => {}} />,
@@ -171,10 +169,10 @@ test("the project list can add and remove a watched directory offline without re
   await screen.findByText("No watched directories");
   await waitFor(() => expect(client.isMutating()).toBe(0));
   await reconnect(client);
-  expect(calls).toEqual([
-    "list_watched_directories",
-    "pick_and_watch_directory",
-    "remove_watched_directory",
-    "list_watched_directories",
+  expect(backend.calls.map(({ command }) => command)).toEqual([
+    "listWatchedDirectories",
+    "pickAndWatchDirectory",
+    "removeWatchedDirectory",
+    "listWatchedDirectories",
   ]);
 });

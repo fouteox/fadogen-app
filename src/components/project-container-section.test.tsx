@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { IDENTITY, fullProject, modeStatus, projectUnit as unit } from "@/test/units";
@@ -38,9 +39,8 @@ afterEach(() => {
 
 /**
  * The section as the page mounts it: the observation, the recorded state and
- * the journals seeded where the hooks read them, under a mocked IPC that
- * answers every command the section could send and lets none reach a real
- * backend (Tauri's own guidance for testing a frontend).
+ * the journals seeded where the hooks read them, under mocked commands that
+ * let none reach a real backend (Tauri's own guidance for testing a frontend).
  */
 async function renderSection({
   units = null,
@@ -57,23 +57,16 @@ async function renderSection({
   logs?: string[];
   stateFailure?: AppError | null;
 } = {}) {
-  const commands: { cmd: string; args: unknown }[] = [];
-  mockIPC((cmd, args) => {
-    commands.push({ cmd, args });
-    switch (cmd) {
-      case "get_mode_status":
-        return modeStatus(units);
-      case "get_project_container_state":
-        // A thrown plain object is what a failing command answers: the
-        // generated wrapper rethrows only real `Error`s, everything else
-        // comes back as the typed error the UI reads.
-        if (stateFailure !== null) throw stateFailure;
-        return recorded;
-      case "get_unit_logs":
-        return logs;
-      default:
-        return null;
-    }
+  const { calls } = mockCommands({
+    getModeStatus: () => modeStatus(units),
+    getProjectContainerState: () => {
+      // A thrown plain object is what a failing command answers: the
+      // generated wrapper rethrows only real `Error`s, everything else
+      // comes back as the typed error the UI reads.
+      if (stateFailure !== null) throw stateFailure;
+      return recorded;
+    },
+    setProjectContainerState: () => null,
   });
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(units));
@@ -96,7 +89,7 @@ async function renderSection({
   /** What the refetch after a gesture does: a new recorded state lands. */
   const record = (next: ProjectPodState | null) =>
     client.setQueryData(modeKeys.projectContainerState(PROJECT_ID), next);
-  return { container, observe, record, commands };
+  return { container, observe, record, calls };
 }
 
 /** The log buttons of the section, in row order: pod first, then members. */
@@ -268,20 +261,20 @@ describe("opening a journal from a project's page", () => {
 
 describe("switching the project's pod", () => {
   test("a click asks the backend to switch this project off", async () => {
-    const { commands } = await renderSection({ units: fullProject() });
+    const { calls } = await renderSection({ units: fullProject() });
 
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: false },
       }),
     );
   });
 
   test("a click switches a stopped project back on", async () => {
-    const { commands } = await renderSection({
+    const { calls } = await renderSection({
       units: fullProject(),
       recorded: recordedState({ switchedOn: false }),
     });
@@ -289,8 +282,8 @@ describe("switching the project's pod", () => {
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );
@@ -300,13 +293,13 @@ describe("switching the project's pod", () => {
     // Its pod file does not exist yet, or belongs to a ghost: the switch
     // reads off, and clicking it is how this project deposits its own
     // (review of PR #63).
-    const { commands } = await renderSection({ units: fullProject(), recorded: null });
+    const { calls } = await renderSection({ units: fullProject(), recorded: null });
 
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );
@@ -354,7 +347,7 @@ describe("a project whose data never reached its pod", () => {
   });
 
   test("the replay is the gesture that switches the pod on, which copies", async () => {
-    const { commands } = await renderSection({
+    const { calls } = await renderSection({
       units: fullProject(),
       recorded: recordedState({ copyDue: { database: true, cache: false } }),
     });
@@ -362,8 +355,8 @@ describe("a project whose data never reached its pod", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy now" }));
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );

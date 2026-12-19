@@ -1,7 +1,8 @@
 import "@/i18n";
 import { afterEach, describe, expect, test } from "bun:test";
 import { getDefaultNormalizer, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type MockCommandHandlers } from "@/bindings";
 import { singletonServiceQueries } from "@/lib/queries/singleton-service";
 import { singletonServiceKeys, type CredentialedService } from "@/lib/query-keys";
 import { renderWithProviders } from "@/test/render";
@@ -15,9 +16,12 @@ afterEach(() => {
 });
 
 /** The one command that answers for each service's block. */
-const COMMANDS: Record<CredentialedService, string> = {
-  garage: "get_garage_credentials",
-  typesense: "get_typesense_credentials",
+const HANDLERS: Record<
+  CredentialedService,
+  (answer: () => ServiceCredentials) => Partial<MockCommandHandlers>
+> = {
+  garage: (answer) => ({ getGarageCredentials: answer }),
+  typesense: (answer) => ({ getTypesenseCredentials: answer }),
 };
 
 /** Whatever the backend composes: the dialog shows it as it comes, the real
@@ -41,7 +45,7 @@ const ABSENT: AppError = {
 const EXACTLY = { normalizer: getDefaultNormalizer({ trim: false, collapseWhitespace: false }) };
 
 /**
- * The dialog as `service`'s page renders it, under a mocked IPC in which
+ * The dialog as `service`'s page renders it, under a mocked backend in which
  * only that service's command answers, with `answer`, and nothing reaches a
  * real backend. Nothing is seeded: the block reaching the dialog through the
  * command is what these tests watch. Returns the commands the dialog sent.
@@ -51,11 +55,7 @@ async function renderDialog(
   answer: () => ServiceCredentials,
   { open = true }: { open?: boolean } = {},
 ) {
-  const sent: string[] = [];
-  mockIPC((cmd) => {
-    sent.push(cmd);
-    return cmd === COMMANDS[service] ? answer() : null;
-  });
+  const { calls } = mockCommands(HANDLERS[service](answer));
   const { client } = await renderWithProviders(
     <EnvVariablesDialog
       open={open}
@@ -64,12 +64,12 @@ async function renderDialog(
       env={{ query: singletonServiceQueries.credentials(service) }}
     />,
   );
-  return { client, sent };
+  return { client, calls };
 }
 
 const copyButton = () => screen.getByRole("button", { name: "Copy" });
 
-describe.each(Object.keys(COMMANDS) as CredentialedService[])(
+describe.each(Object.keys(HANDLERS) as CredentialedService[])(
   "the variables dialog of %s",
   (service) => {
     test("shows the block its own command composes, ready to copy", async () => {
@@ -83,9 +83,9 @@ describe.each(Object.keys(COMMANDS) as CredentialedService[])(
 
 describe("the variables dialog of a shared service", () => {
   test("asks the backend nothing while it is closed", async () => {
-    const { sent } = await renderDialog("garage", () => BLOCK, { open: false });
+    const { calls } = await renderDialog("garage", () => BLOCK, { open: false });
 
-    expect(sent).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
   test("offers nothing to copy for a service the backend reports absent", async () => {

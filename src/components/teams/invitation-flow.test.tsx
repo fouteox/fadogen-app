@@ -1,13 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   events,
+  mockCommands,
   type CreatedInvitation,
   type InviteJoinRequest,
   type JoinTeamResult,
   type AppError,
 } from "@/bindings";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { member } from "@/test/team";
 import { SETTINGS } from "@/test/settings";
@@ -39,18 +41,13 @@ async function admin() {
 
 test("expired invitations cannot be copied and can be replaced without closing the dialog", async () => {
   let attempts = 0;
-  const canceled: unknown[] = [];
-  mockIPC(
-    (cmd, args) => {
-      if (cmd === "create_invitation")
-        return ++attempts === 1
-          ? { ...invitation, timeoutSecs: 0 }
-          : { ...invitation, inviteId: "second", code: "fresh" };
-      if (cmd === "cancel_invitation") canceled.push(args);
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
+  const { calls } = mockCommands({
+    createInvitation: () =>
+      ++attempts === 1
+        ? { ...invitation, timeoutSecs: 0 }
+        : { ...invitation, inviteId: "second", code: "fresh" },
+    cancelInvitation: () => null,
+  });
   const closed = await admin();
   await screen.findByText("Invitation expired. Please generate a new one.");
   expect(screen.queryByRole("button", { name: "Copy" }) === null).toBe(true);
@@ -64,25 +61,17 @@ test("expired invitations cannot be copied and can be replaced without closing t
   await act(async () => events.inviteJoinRequestReceived.emit(request));
   expect(screen.queryByText(/Camille/) === null).toBe(true);
   fireEvent.click(button("Cancel"));
-  await waitFor(() => expect(canceled).toContainEqual({ inviteId: "second" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({ command: "cancelInvitation", args: { inviteId: "second" } }),
+  );
   expect(closed).toEqual([false]);
 });
 
 test("a matching request switches to verification and acceptance closes without cancellation", async () => {
-  const confirmations: unknown[] = [];
-  let canceled = 0;
-  mockIPC(
-    (cmd, args) => {
-      if (cmd === "create_invitation") return invitation;
-      if (cmd === "cancel_invitation") canceled++;
-      if (cmd === "confirm_invitation") {
-        confirmations.push(args);
-        return member;
-      }
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
+  const { calls } = mockCommands({
+    createInvitation: () => invitation,
+    confirmInvitation: () => member,
+  });
   const closed = await admin();
   await screen.findByRole("textbox", { name: "Invitation code" });
   fireEvent.click(button("Copy"));
@@ -96,26 +85,22 @@ test("a matching request switches to verification and acceptance closes without 
   );
   for (const [i, slot] of slots.entries())
     fireEvent.change(slot, { target: { value: String(i + 1) } });
-  await waitFor(() => expect(confirmations).toEqual([{ inviteId: "demo", code: "123456" }]));
+  const accepted = [
+    { command: "createInvitation", args: { teamId: "studio" } },
+    { command: "confirmInvitation", args: { inviteId: "demo", code: "123456" } },
+  ];
+  await waitFor(() => expect(calls).toEqual(accepted));
   fireEvent.click(await screen.findByRole("button", { name: "Close" }));
   expect(closed).toEqual([false]);
-  expect(canceled).toBe(0);
+  expect(calls).toEqual(accepted);
 });
 
 async function joiner() {
   const pending = Promise.withResolvers<JoinTeamResult>();
-  const calls: unknown[] = [];
-  mockIPC(
-    (cmd, args) => {
-      if (cmd === "join_team") {
-        calls.push(args);
-        return pending.promise;
-      }
-      if (cmd === "select_team") calls.push(args);
-      return null;
-    },
-    { shouldMockEvents: true },
-  );
+  const { calls } = mockCommands({
+    joinTeam: () => pending.promise,
+    selectTeam: () => null,
+  });
   const client = testQueryClient();
   client.setQueryData(settingsKeys.all, SETTINGS);
   const closed: boolean[] = [];
@@ -132,7 +117,9 @@ async function joiner() {
   await waitFor(() => expect(button("Join").hasAttribute("disabled")).toBe(false));
   fireEvent.click(button("Join"));
   await waitFor(() =>
-    expect(calls).toEqual([{ inviteCode: "example-invite", displayName: "Camille" }]),
+    expect(calls).toEqual([
+      { command: "joinTeam", args: { inviteCode: "example-invite", displayName: "Camille" } },
+    ]),
   );
   expect(button("Cancel").hasAttribute("disabled")).toBe(true);
   await act(async () => events.inviteVerificationCode.emit({ code: "123456", timeoutSecs: 60 }));
@@ -148,11 +135,12 @@ test("selecting a joined team waits until the successful result is dismissed", a
   });
   expect(calls.length).toBe(1);
   fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-  await waitFor(() => expect(calls[1]).toEqual({ id: "studio" }));
+  await waitFor(() => expect(calls[1]).toEqual({ command: "selectTeam", args: { id: "studio" } }));
   expect(closed).toEqual([false]);
 });
 test("a refusal keeps the reason and the editable invitation", async () => {
   const { pending } = await joiner();
+  mockPlugins({ "plugin:log|log": () => {} });
   await act(async () => {
     await events.inviteJoinRejected.emit({ reason: "Request declined" });
     pending.reject(new Error("Generic failure"));
@@ -163,25 +151,22 @@ test("a refusal keeps the reason and the editable invitation", async () => {
 });
 
 test("incorrect digits clear the slots, a temporary failure allows manual verification", async () => {
-  const codes: unknown[] = [];
+  const codes: { inviteId: string; code: string }[] = [];
   const mismatch: AppError = {
     kind: "invitationError",
     message: "Invitation error: {{detail}}",
     args: { detail: "Verification code mismatch" },
   };
-  mockIPC(
-    (cmd, args) => {
-      if (cmd === "create_invitation") return invitation;
-      if (cmd === "confirm_invitation") {
-        codes.push(args);
-        if (codes.length === 1) throw mismatch;
-        if (codes.length === 2) throw new Error("Offline");
-        return member;
-      }
-      return null;
+  mockCommands({
+    createInvitation: () => invitation,
+    confirmInvitation: (args) => {
+      codes.push(args);
+      if (codes.length === 1) throw mismatch;
+      if (codes.length === 2) throw new Error("Offline");
+      return member;
     },
-    { shouldMockEvents: true },
-  );
+  });
+  mockPlugins({ "plugin:log|log": () => {} });
   await admin();
   await screen.findByRole("textbox", { name: "Invitation code" });
   await act(async () => events.inviteJoinRequestReceived.emit(request));

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { useAppForm } from "./form";
 import { renderWithProviders } from "@/test/render";
 
@@ -26,7 +27,7 @@ function Editor({ save, cancel }: { save: () => Promise<void>; cancel: () => voi
 }
 
 test("dialog actions submit once and block cancellation until the save finishes", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const pending = Promise.withResolvers<void>();
   let submissions = 0;
   let cancellations = 0;

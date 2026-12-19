@@ -1,7 +1,8 @@
 import { SiteSecretsBlockedNotice } from "@/components/teams/site-secrets-blocked-notice";
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import type { Team } from "@/types";
 import { ServerSitesSection } from "./server-sites-section";
 import { projectKeys, teamKeys } from "@/lib/query-keys";
@@ -18,12 +19,11 @@ afterEach(() => {
   clearMocks();
 });
 async function renderSection(remote = false) {
-  const actions: Array<[string, unknown]> = [];
-  mockIPC((command, args) => {
-    actions.push([command, args]);
-    if (command === "prepare_production_proxy") throw new Error("offline");
-    if (command === "list_http_sites") return [deployed];
-    return null;
+  const { calls } = mockCommands({
+    prepareProductionProxy: () => {
+      throw new Error("offline");
+    },
+    listHttpSites: () => [deployed],
   });
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), {
@@ -34,12 +34,12 @@ async function renderSection(remote = false) {
   client.setQueryData(projectKeys.list(), remote ? [] : [project]);
   client.setQueryData(siteQuery(team.id, server.id).queryKey, [deployed]);
   await renderWithProviders(withRouter(<ServerSitesSection server={server} />), { client });
-  return { actions };
+  return { calls };
 }
 const button = (name: string) => screen.getByRole("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
 test("server is read-only for sites and preserves proxy preparation", async () => {
-  const { actions } = await renderSection();
+  const { calls } = await renderSection();
   const link = screen.getByRole("link", { name: "Production · app.example.com" });
   expect(link.getAttribute("href")).toContain("/projects/project?space=production&site=site");
   screen.getByText("bbbbbbb");
@@ -53,7 +53,10 @@ test("server is read-only for sites and preserves proxy preparation", async () =
   fireEvent.change(image, { target: { value: ref } });
   click("Prepare proxy");
   await screen.findByRole("alert");
-  expect(actions[0]).toEqual(["prepare_production_proxy", { serverId: server.id, image: ref }]);
+  expect(calls[0]).toEqual({
+    command: "prepareProductionProxy",
+    args: { serverId: server.id, image: ref },
+  });
 });
 
 test("team sites without a local checkout still open production controls", async () => {
@@ -65,7 +68,7 @@ test("team sites without a local checkout still open production controls", async
 });
 
 test("a blocked site reports the current cause and disappears after recovery", async () => {
-  mockIPC(() => null);
+  mockCommands();
   const view = (blockedSiteSecrets: Team["blockedSiteSecrets"]) => (
     <SiteSecretsBlockedNotice team={{ ...team, deploymentSites: [linked], blockedSiteSecrets }} />
   );
@@ -83,7 +86,7 @@ test("a blocked site reports the current cause and disappears after recovery", a
 test("a preview environment reports its previews instead of a deployment", async () => {
   const environment = { ...linked, id: "env", environment: "preview" as const };
   const preview = { ...deployed, id: "env-pr-7", domain: "pr-7.example.com" };
-  mockIPC((command) => (command === "list_http_sites" ? [preview] : null));
+  mockCommands();
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), {
     ...team,

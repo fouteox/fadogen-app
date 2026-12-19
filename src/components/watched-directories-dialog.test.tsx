@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError, WatchedDirectory } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type AppError, type WatchedDirectory } from "@/bindings";
 import { watchedDirectoryKeys } from "@/lib/query-keys";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { WatchedDirectoriesDialog } from "./watched-directories-dialog";
 
@@ -17,20 +18,24 @@ test("folder cancellation is silent, failures can be retried and removal targets
   };
   let picks = 0,
     closed = false;
-  const removals: unknown[] = [];
-  mockIPC((cmd, args) => {
-    if (cmd === "pick_and_watch_directory") {
+  const removals: { id: string }[] = [];
+  mockCommands({
+    pickAndWatchDirectory: () => {
       if (++picks === 1) throw cancel;
       if (picks === 2) throw new Error("picker unavailable");
       return folder;
-    }
-    if (cmd === "plugin:opener|reveal_item_in_dir") throw new Error("offline");
-    if (cmd === "remove_watched_directory") {
+    },
+    removeWatchedDirectory: (args) => {
       removals.push(args);
       if (removals.length === 1) throw new Error("offline");
-    }
-    if (cmd === "list_watched_directories") return removals.length === 1 ? [folder] : [];
-    return null;
+      return null;
+    },
+    listWatchedDirectories: () => (removals.length === 1 ? [folder] : []),
+  });
+  mockPlugins({
+    "plugin:opener|reveal_item_in_dir": () => {
+      throw new Error("offline");
+    },
   });
   const client = testQueryClient();
   client.setQueryData(watchedDirectoryKeys.list(), []);

@@ -61,8 +61,12 @@ déclare. Un composant dans un fichier de route n'est pas importable : le dépla
 
 Le montage d'un arbre vivant suit trois règles, chacune mesurée :
 
-- `mockIPC` de `@tauri-apps/api/mocks` répond à chaque commande, et `clearMocks` en `afterEach` :
-  rien ne doit atteindre un vrai backend, et un mock resté debout répondrait au test suivant.
+- `mockCommands` de `@/bindings` répond aux commandes, et `clearMocks` en `afterEach` : rien ne doit
+  atteindre un vrai backend, et un mock resté debout répondrait au test suivant. Chaque réponse est
+  typée par le backend, et une commande sans réponse déclarée échoue : déclarer celles que le test
+  déclenche, sans réponse par défaut. Les commandes des plugins se déclarent ensuite par
+  `mockPlugins` de `src/test/plugins.ts`. Le lint refuse `mockIPC` partout, et `mockCommands` hors
+  des tests, pour que le build livré n'embarque aucun mock.
 - Le `QueryClient` prend `staleTime: Infinity` et ses données semées par `setQueryData`. Ne jamais
   couper les queries par `enabled: false` sous un arbre monté : une query désactivée ne suit plus
   le cache, donc une écriture ultérieure n'atteint jamais l'arbre, et un test qui simule un tour de
@@ -104,7 +108,7 @@ aucune preuve de bout en bout.
 
 `src/bindings.ts` (tauri-specta) et `src/routeTree.gen.ts` (TanStack Router) sont produits par l'outillage au démarrage de l'app. Ils convergent d'eux-mêmes et toute édition manuelle est écrasée : laisser le générateur faire.
 
-Pour régénérer `bindings.ts` sans lancer l'app, le test `error::tests::typescript_export_terminates` (`src-tauri/src/error.rs`) appelle le même `build_specta_builder().export(...)` que `run()`. Pointer temporairement son chemin d'export vers `../src/bindings.ts`, lancer `cargo test typescript_export_terminates` depuis `src-tauri/`, puis rétablir le test. La sortie est identique à celle de l'app.
+Pour régénérer `bindings.ts` sans lancer l'app, le test `error::tests::typescript_export_terminates` (`src-tauri/src/error/tests.rs`) appelle le même `build_specta_builder().export(...)` que `run()`. Pointer temporairement son chemin d'export vers `../src/bindings.ts`, lancer `cargo test typescript_export_terminates` depuis `src-tauri/`, puis rétablir le test. La sortie est identique à celle de l'app.
 
 ## Conventions
 

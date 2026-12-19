@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { siteQuery } from "@/lib/queries/deployment";
 import { linked, deployed, workflowFixture } from "@/test/production";
@@ -14,7 +15,7 @@ test("a failed workflow leaves the deployed version visible until the server con
   const client = testQueryClient();
   const key = siteQuery(team.id, server.id).queryKey;
   client.setQueryData(key, [deployed]);
-  mockIPC(() => null);
+  mockCommands();
   await renderWithProviders(
     <ProductionSite
       server={server}
@@ -35,12 +36,11 @@ test("a failed workflow leaves the deployed version visible until the server con
 test("an unreachable server offers a fresh observation without inventing a first deployment", async () => {
   const client = testQueryClient();
   let reads = 0;
-  mockIPC((cmd) => {
-    if (cmd === "list_http_sites") {
+  mockCommands({
+    listHttpSites: () => {
       if (++reads === 1) throw new Error("offline");
       return [deployed];
-    }
-    return null;
+    },
   });
   await renderWithProviders(<ProductionSite server={server} teamId={team.id} site={linked} />, {
     client,

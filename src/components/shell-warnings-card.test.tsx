@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { shellKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { ShellWarning } from "@/types";
@@ -29,13 +30,12 @@ const SYMLINK: ShellWarning = {
  */
 async function renderCard(warnings: ShellWarning[]) {
   let owed = warnings;
-  mockIPC((cmd) => {
-    if (cmd === "get_shell_warnings") return owed;
-    if (cmd === "dismiss_uncovered_shell") {
+  mockCommands({
+    getShellWarnings: () => owed,
+    dismissUncoveredShell: () => {
       owed = owed.filter((warning) => warning.reason.kind !== "uncoveredShell");
       return null;
-    }
-    throw new Error(`unexpected command ${cmd}`);
+    },
   });
   const client = testQueryClient();
   client.setQueryData(shellKeys.warnings(), warnings);

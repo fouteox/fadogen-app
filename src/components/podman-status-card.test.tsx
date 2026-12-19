@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { modeStatus } from "@/test/units";
@@ -26,11 +27,11 @@ function localHostStatus(): ModeStatus {
 
 /**
  * The card as the dashboard mounts it: the status seeded where the hook
- * reads it, under a mocked IPC that answers the one command it could send
- * and carries the Machine events.
+ * reads it, under a mocked backend that expects no command and carries the
+ * Machine events.
  */
 async function renderCard(status: ModeStatus) {
-  mockIPC((cmd) => (cmd === "get_mode_status" ? status : null), { shouldMockEvents: true });
+  mockCommands();
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), status);
   const { container } = await renderWithProviders(<PodmanStatusCard />, { client });

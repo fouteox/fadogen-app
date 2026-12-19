@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { projectKeys } from "@/lib/query-keys";
 import type { Language } from "@/lib/toolchains";
 import { project } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { withRouter } from "@/test/router";
-import type { CompilerInfo, Project } from "@/types";
+import type { Project } from "@/types";
 import { ToolchainPage } from "./toolchain-page";
 
 afterEach(() => clearMocks());
@@ -16,17 +17,11 @@ const go: Project = { ...project, name: "news", id: "news", server: "laravel-go"
 const page = (language: Language) => withRouter(<ToolchainPage language={language} />);
 
 test("language screens follow the project cache, link to development and never install on entry", async () => {
-  const calls: string[] = [];
-  mockIPC((cmd, args) => {
-    calls.push(cmd);
-    if (cmd === "get_compiler" && args && "language" in args && args.language === "rust") {
-      return {
-        source: "rustup",
-        version: "1.100.1",
-        path: "/tools/bin/rustc",
-      } satisfies CompilerInfo;
-    }
-    return null;
+  const { calls } = mockCommands({
+    getCompiler: ({ language }) =>
+      language === "rust"
+        ? { source: "rustup", version: "1.100.1", path: "/tools/bin/rustc" }
+        : null,
   });
   const client = testQueryClient();
   client.setQueryData(projectKeys.list(), [project, go]);
@@ -50,78 +45,76 @@ test("language screens follow the project cache, link to development and never i
   await screen.findByText("No Go projects");
   await screen.findByText("No compiler detected");
   expect(screen.queryByText("1.100.1")).toBeNull();
-  expect(calls).toEqual(["get_compiler", "get_compiler"]);
+  expect(calls).toEqual([
+    { command: "getCompiler", args: { language: "rust" } },
+    { command: "getCompiler", args: { language: "go" } },
+  ]);
 });
 
 test("setup stays pending across navigation, recovers from failure and stays local to the row", async () => {
-  const calls: string[] = [];
-  let fail = () => {};
-  mockIPC((cmd) => {
-    if (cmd === "get_compiler") {
-      return calls.length === 2
-        ? ({
-            source: "fadogen",
-            version: "1.27.5",
-            path: "/tools/go/bin/go",
-          } satisfies CompilerInfo)
-        : null;
-    }
-    calls.push(cmd);
-    if (calls.length === 1)
-      return new Promise((_resolve, reject) => {
-        fail = () => reject(new Error("download failed"));
-      });
-    return null;
+  const first = Promise.withResolvers<null>();
+  let setups = 0;
+  const { calls } = mockCommands({
+    getCompiler: () =>
+      setups === 2 ? { source: "fadogen", version: "1.27.5", path: "/tools/go/bin/go" } : null,
+    prepareProjectGo: () => (++setups === 1 ? first.promise : null),
   });
   const client = testQueryClient();
   const other: Project = { ...go, name: "weather", id: "weather" };
   client.setQueryData(projectKeys.list(), [go, other]);
   const { rerender } = await renderWithProviders(page("go"), { client });
   fireEvent.click(screen.getAllByRole("button", { name: "Prepare Go" })[0]);
-  await waitFor(() => expect(calls.length).toBe(1));
+  await waitFor(() => expect(setups).toBe(1));
   rerender(page("rust"));
   rerender(page("go"));
   const pending = screen.getByRole("button", { name: "Preparing Go…" });
   expect(pending.getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(pending);
-  fail();
+  first.reject(new Error("download failed"));
   await screen.findByRole("alert");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("Ready");
   await screen.findByText("1.27.5");
   expect(screen.getByText("Fadogen")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Prepare Go" })).toHaveLength(1);
-  expect(calls).toEqual(["prepare_project_go", "prepare_project_go"]);
+  expect(calls.filter(({ command }) => command !== "getCompiler")).toEqual([
+    { command: "prepareProjectGo", args: { id: go.id } },
+    { command: "prepareProjectGo", args: { id: go.id } },
+  ]);
 });
 
 test("failure to read projects offers a retry instead of an empty page", async () => {
   let failed = false;
-  mockIPC((cmd) => {
-    if (cmd === "get_compiler") return null;
-    expect(cmd).toBe("list_projects");
-    if (!failed) {
-      failed = true;
-      throw new Error("read failed");
-    }
-    return [go];
+  const { calls } = mockCommands({
+    getCompiler: () => null,
+    listProjects: () => {
+      if (!failed) {
+        failed = true;
+        throw new Error("read failed");
+      }
+      return [go];
+    },
   });
   await renderWithProviders(page("go"));
   await screen.findByRole("alert");
   expect(screen.queryByText("No Go projects")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByRole("link", { name: /^news/ });
+  expect([...new Set(calls.map(({ command }) => command))].sort()).toEqual([
+    "getCompiler",
+    "listProjects",
+  ]);
 });
 
 test("refresh retries an inventory error without running setup or disrupting the project list", async () => {
   let reads = 0;
-  mockIPC((cmd) => {
-    expect(cmd).toBe("get_compiler");
-    reads++;
-    if (reads === 1) throw new Error("compiler lookup failed");
-    if (reads === 2) {
-      return { source: "mise", version: null, path: "/mise/shims/go" } satisfies CompilerInfo;
-    }
-    return { source: "system", version: "1.26.3", path: "/usr/bin/go" } satisfies CompilerInfo;
+  const { calls } = mockCommands({
+    getCompiler: () => {
+      reads++;
+      if (reads === 1) throw new Error("compiler lookup failed");
+      if (reads === 2) return { source: "mise", version: null, path: "/mise/shims/go" };
+      return { source: "system", version: "1.26.3", path: "/usr/bin/go" };
+    },
   });
   const client = testQueryClient();
   client.setQueryData(projectKeys.list(), [go]);
@@ -138,13 +131,13 @@ test("refresh retries an inventory error without running setup or disrupting the
   await screen.findByText("1.26.3");
   expect(screen.getByText("System")).toBeTruthy();
   expect(screen.getByText("/usr/bin/go")).toBeTruthy();
-  expect(reads).toBe(3);
+  expect(calls.map(({ command }) => command)).toEqual(Array(3).fill("getCompiler"));
 });
 
 test.each(["rust", "go"] as const)(
   "%s links retain long project identifiers alongside setup",
   async (language) => {
-    mockIPC(() => null);
+    mockCommands({ getCompiler: () => null });
     const local = {
       ...(language === "rust" ? rust : go),
       name: "workshop-" + "project".repeat(12),

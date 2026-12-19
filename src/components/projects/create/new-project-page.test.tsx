@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,7 +8,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { Toaster, toast } from "sonner";
-import { events, type AvailableServiceVersion } from "@/bindings";
+import { events, mockCommands, type AvailableServiceVersion } from "@/bindings";
 import { MARIADB } from "@/test/datastore";
 import { chooseOption } from "@/test/select";
 import type { AppError, VpEnvList, WatchedDirectory } from "@/bindings";
@@ -18,7 +18,10 @@ import type { PhpVersion } from "@/types";
 import i18n from "@/i18n";
 import { datastoreKeys, modeKeys, phpKeys, vpKeys, watchedDirectoryKeys } from "@/lib/query-keys";
 import { MACOS_BUILDS, mockPlatform } from "@/test/platform";
+import { sent } from "@/test/calls";
+import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { SETTINGS } from "@/test/settings";
 import { NewProjectPage } from "./new-project-page";
 
 /** What `create_laravel_project` answers while a database is being updated. */
@@ -67,37 +70,30 @@ afterEach(async () => {
 /**
  * The creation form as the app shows it: its lists seeded, next to the
  * toaster `main.tsx` mounts, with a router for its navigation hooks and a
- * mocked IPC whose generation is refused.
+ * mocked backend whose generation is refused.
  */
 async function renderCreationForm(language = "fr", pending?: Promise<never>) {
-  const requests: unknown[] = [];
   const destinations: unknown[] = [];
   restorePlatform = mockPlatform("macos");
-  const invoked: string[] = [];
   const nameCheck = Promise.withResolvers<boolean>();
-  mockIPC(
-    (cmd, args) => {
-      invoked.push(cmd);
-      switch (cmd) {
-        case "check_project_name_available":
-          return nameCheck.promise;
-        // Read again at every form, whatever the cache holds.
-        case "get_native_builds":
-          return MACOS_BUILDS;
-        case "plugin:opener|open_url":
-          destinations.push(args);
-          return null;
-        case "create_symfony_project":
-        case "create_laravel_project":
-          requests.push(args);
-          if (pending) return pending;
-          throw SERVICE_CHANGE_REFUSAL;
-        default:
-          return null;
-      }
-    },
-    { shouldMockEvents: true },
-  );
+  const generate = () => {
+    if (pending) return pending;
+    throw SERVICE_CHANGE_REFUSAL;
+  };
+  const backend = mockCommands({
+    checkProjectNameAvailable: () => nameCheck.promise,
+    // Read again at every form, whatever the cache holds.
+    getNativeBuilds: () => MACOS_BUILDS,
+    getSettings: () => SETTINGS,
+    createSymfonyProject: generate,
+    createLaravelProject: generate,
+  });
+  mockPlugins({ "plugin:opener|open_url": (args) => void destinations.push(args) });
+  const requests = () => [
+    ...sent(backend.calls, "createSymfonyProject"),
+    ...sent(backend.calls, "createLaravelProject"),
+  ];
+  const invoked = () => backend.calls.map(({ command }) => command);
   const client = testQueryClient();
   client.setQueryData(phpKeys.versions(), [PHP_84]);
   client.setQueryData(vpKeys.envList(), NO_VP_VERSIONS);
@@ -144,7 +140,7 @@ describe("a generation launched while a database changes", () => {
     // The name is checked over IPC after a debounce, and the form refuses to
     // submit while it is: the button leaves until the answer comes.
     const create = screen.getByTitle("Créer");
-    await waitFor(() => expect(invoked).toContain("check_project_name_available"));
+    await waitFor(() => expect(invoked()).toContain("checkProjectNameAvailable"));
     await waitFor(() => expect(create.hasAttribute("disabled")).toBe(true));
     fireEvent.click(document.querySelector('[data-slot="input-group-addon"]')!);
     expect(document.activeElement === screen.getByPlaceholderText("my-awesome-project")).toBe(true);
@@ -157,7 +153,7 @@ describe("a generation launched while a database changes", () => {
         "Une base est en cours de mise à jour, de reconfiguration, d'arrêt ou de retrait ; réessayez quand elle aura fini",
       ),
     ).toBeTruthy();
-    expect(invoked).toContain("create_laravel_project");
+    expect(invoked()).toContain("createLaravelProject");
     // The refusal comes back to the form the gesture was made on.
     await waitFor(() => expect(screen.getByPlaceholderText("my-awesome-project")).toBeTruthy());
   });
@@ -173,7 +169,7 @@ test("an empty submission focuses the directory and keeps the selected framework
   await waitFor(() => expect(document.activeElement?.id).toBe("directory"));
   expect(document.activeElement?.getAttribute("aria-describedby")).toBe("directory-error");
   expect(symfony.checked).toBe(true);
-  expect(invoked).not.toContain("create_symfony_project");
+  expect(invoked()).not.toContain("createSymfonyProject");
 });
 
 test("removing the selected directory clears the destination and retains the project name", async () => {
@@ -196,7 +192,7 @@ test("removing the selected directory clears the destination and retains the pro
   });
   await waitFor(() => expect(manage.getAttribute("aria-invalid")).toBe("true"));
   expect(screen.getByDisplayValue("atlas")).toBeTruthy();
-  expect(invoked).not.toContain("create_laravel_project");
+  expect(invoked()).not.toContain("createLaravelProject");
 });
 
 function choose(name: string, value: string) {
@@ -293,8 +289,8 @@ test("Symfony generation reports progress, exposes logs after failure and ignore
   const create = screen.getByTitle("Create");
   await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
   fireEvent.click(create);
-  await waitFor(() => expect(requests.length).toBe(1));
-  expect(requests[0]).toMatchObject({
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0]).toMatchObject({
     request: { projectType: "api", projectName: "sample", phpVersion: "8.3" },
   });
   const progress = { step: "creatingDatabase", progress: 50, currentStep: 2, totalSteps: 4 };
@@ -365,16 +361,16 @@ test.each(["Download latest", "Use installed"])(
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     });
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
-    expect(requests.length).toBe(0);
+    expect(requests()).toHaveLength(0);
     await press();
     if (action === "Use installed") await chooseOption("Select version MariaDB", /MariaDB 10/);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: action }));
     });
-    await waitFor(() => expect(requests.length).toBe(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     const choice =
       action === "Use installed" ? { start: { service_id: "ten" } } : { install: { major: "12" } };
-    expect(requests[0]).toMatchObject({
+    expect(requests()[0]).toMatchObject({
       request: {
         database: "mariadb",
         outdatedDatastoreChoices: { datastores: [{ serviceType: "mariadb", action: choice }] },

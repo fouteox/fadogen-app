@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { SshAgentIdentity } from "@/bindings";
+import { mockCommands, type SshAgentIdentity } from "@/bindings";
 import { integrationKeys, serverKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { CustomServerDialog } from "./custom-server-dialog";
@@ -21,11 +21,11 @@ test("an SSH lookup failure can be retried and a missing identity cannot be subm
     publicKey: "demo",
     fingerprint: "demo-fingerprint",
   };
-  const commands: string[] = [];
-  mockIPC((cmd) => {
-    commands.push(cmd);
-    if (cmd === "list_ssh_agent_identities" && commands.length === 1) throw new Error("offline");
-    return [identity];
+  const backend = mockCommands({
+    listSshAgentIdentities: () => {
+      if (backend.calls.length === 1) throw new Error("offline");
+      return [identity];
+    },
   });
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
   await renderWithProviders(
@@ -56,5 +56,8 @@ test("an SSH lookup failure can be retried and a missing identity cannot be subm
   expect(screen.getByRole("button", { name: "Password" }).getAttribute("aria-pressed")).toBe(
     "true",
   );
-  expect(commands).toEqual(["list_ssh_agent_identities", "list_ssh_agent_identities"]);
+  expect(backend.calls.map(({ command }) => command)).toEqual([
+    "listSshAgentIdentities",
+    "listSshAgentIdentities",
+  ]);
 });

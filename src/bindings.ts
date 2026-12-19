@@ -3,6 +3,7 @@
 import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 import type { InvokeOptions } from "@tauri-apps/api/core";
 import * as __TAURI_EVENT from "@tauri-apps/api/event";
+import { mockIPC as __TAURI_MOCK_IPC } from "@tauri-apps/api/mocks";
 
 /** Commands */
 export const commands = {
@@ -3674,4 +3675,536 @@ function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload:
     });
 
     return Object.assign(fn, base);
+}
+
+/* Tauri Specta mocks */
+
+/** A handler for each generated command, keyed by its `commands` accessor. */
+export type MockCommandHandlers = {
+    consumeInitialMinimize: () => boolean | Promise<boolean>,
+    postOnboardingInit: () => null | Promise<null>,
+    listPhpVersions: (args: { checkUpdates: boolean | null }) => PhpVersion_Serialize[] | Promise<PhpVersion_Serialize[]>,
+    getDefaultPhpVersion: () => string | Promise<string>,
+    setDefaultPhpVersion: (args: { version: string }) => null | Promise<null>,
+    startPhpFpm: (args: { version: string }) => null | Promise<null>,
+    stopPhpFpm: (args: { version: string }) => null | Promise<null>,
+    stopAllPhpFpm: () => null | Promise<null>,
+    getPhpFpmStatus: (args: { version: string }) => FpmStatus | Promise<FpmStatus>,
+    downloadPhpVersion: (args: { version: string }) => null | Promise<null>,
+    updatePhpVersion: (args: { version: string }) => null | Promise<null>,
+    removePhpVersion: (args: { version: string }) => null | Promise<null>,
+    getAvailablePhpVersions: () => string[] | Promise<string[]>,
+    getPhpConfig: (args: { version: string }) => PhpConfig | Promise<PhpConfig>,
+    updatePhpConfig: (args: { version: string; config: PhpConfig }) => null | Promise<null>,
+    openPhpConfigDir: (args: { version: string }) => null | Promise<null>,
+    startCaddy: () => null | Promise<null>,
+    stopCaddy: () => null | Promise<null>,
+    reloadCaddy: () => null | Promise<null>,
+    getCaddyStatus: () => CaddyStatusResponse_Serialize | Promise<CaddyStatusResponse_Serialize>,
+    getCaddyLogs: () => string[] | Promise<string[]>,
+    reconcileProject: (args: { projectId: string }) => null | Promise<null>,
+    reconcileAllProjects: () => null | Promise<null>,
+    getPkiStatus: () => PkiStatus | Promise<PkiStatus>,
+    setupPki: () => null | Promise<null>,
+    getModeStatus: () => ModeStatus_Serialize | Promise<ModeStatus_Serialize>,
+    planNativeSwitch: (args: { projectId: string }) => NativeSwitchPlan_Serialize | Promise<NativeSwitchPlan_Serialize>,
+    getNativeBuilds: () => NativeBuilds | Promise<NativeBuilds>,
+    setProjectMode: (args: { projectId: string; mode: DevMode; planAccepted: boolean }) => null | Promise<null>,
+    reconcileContainers: () => null | Promise<null>,
+    getUnitLogs: (args: { service: string }) => string[] | Promise<string[]>,
+    getProjectContainerState: (args: { projectId: string }) => ProjectPodState | null | Promise<ProjectPodState | null>,
+    setProjectContainerState: (args: { projectId: string; enabled: boolean }) => null | Promise<null>,
+    getMailpitStatus: () => MailpitStatusResponse_Serialize | Promise<MailpitStatusResponse_Serialize>,
+    getMailpitLogs: () => string[] | Promise<string[]>,
+    clearMailpitLogs: () => void | Promise<void>,
+    getReverbStatus: () => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    installReverb: (args: { port: number | null; autoStart: boolean | null }) => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    removeReverb: () => null | Promise<null>,
+    startReverb: () => null | Promise<null>,
+    stopReverb: () => null | Promise<null>,
+    updateReverbConfig: (args: { port: number; autoStart: boolean }) => null | Promise<null>,
+    getReverbLogs: () => string[] | Promise<string[]>,
+    clearReverbLogs: () => void | Promise<void>,
+    checkReverbUpdate: () => string | null | Promise<string | null>,
+    updateReverb: () => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    refreshReverbMetadata: () => null | Promise<null>,
+    getGarageStatus: () => ServiceStatusResponse_Serialize<GarageConfig> | Promise<ServiceStatusResponse_Serialize<GarageConfig>>,
+    installGarage: (args: { port: number | null; autoStart: boolean | null }) => ServiceStatusResponse_Serialize<GarageConfig> | Promise<ServiceStatusResponse_Serialize<GarageConfig>>,
+    removeGarage: () => null | Promise<null>,
+    startGarage: () => null | Promise<null>,
+    stopGarage: () => null | Promise<null>,
+    updateGarageConfig: (args: { port: number; autoStart: boolean }) => null | Promise<null>,
+    getGarageLogs: () => string[] | Promise<string[]>,
+    clearGarageLogs: () => void | Promise<void>,
+    checkGarageUpdate: () => string | null | Promise<string | null>,
+    updateGarage: () => ServiceStatusResponse_Serialize<GarageConfig> | Promise<ServiceStatusResponse_Serialize<GarageConfig>>,
+    refreshGarageMetadata: () => null | Promise<null>,
+    getGarageCredentials: () => ServiceCredentials | Promise<ServiceCredentials>,
+    createGarageBucket: (args: { name: string }) => null | Promise<null>,
+    getTypesenseStatus: () => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    installTypesense: (args: { port: number | null; autoStart: boolean | null }) => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    removeTypesense: () => null | Promise<null>,
+    startTypesense: () => null | Promise<null>,
+    stopTypesense: () => null | Promise<null>,
+    updateTypesenseConfig: (args: { port: number; autoStart: boolean }) => null | Promise<null>,
+    getTypesenseLogs: () => string[] | Promise<string[]>,
+    clearTypesenseLogs: () => void | Promise<void>,
+    checkTypesenseUpdate: () => string | null | Promise<string | null>,
+    updateTypesense: () => ServiceStatusResponse_Serialize<StandardSingletonConfig> | Promise<ServiceStatusResponse_Serialize<StandardSingletonConfig>>,
+    refreshTypesenseMetadata: () => null | Promise<null>,
+    getTypesenseCredentials: () => ServiceCredentials | Promise<ServiceCredentials>,
+    getComposerInfo: (args: { checkUpdates: boolean | null }) => CompanionToolInfo_Serialize | Promise<CompanionToolInfo_Serialize>,
+    updateComposer: () => null | Promise<null>,
+    installVp: () => null | Promise<null>,
+    upgradeVp: () => null | Promise<null>,
+    removeVp: () => null | Promise<null>,
+    getVpStatus: () => VpStatus | Promise<VpStatus>,
+    checkVpUpdate: () => VpUpdate_Serialize | Promise<VpUpdate_Serialize>,
+    vpEnvList: () => VpEnvList | Promise<VpEnvList>,
+    vpEnvListRemote: () => VpEnvListRemote_Serialize | Promise<VpEnvListRemote_Serialize>,
+    vpEnvInstall: (args: { component: VpComponent; version: string }) => null | Promise<null>,
+    vpEnvUninstall: (args: { component: VpComponent; version: string }) => null | Promise<null>,
+    vpEnvUpdate: (args: { component: VpComponent; from: string; to: string }) => null | Promise<null>,
+    vpEnvDefault: (args: { component: VpComponent; version: string }) => null | Promise<null>,
+    vpEnvUnsetDefault: (args: { component: VpComponent }) => null | Promise<null>,
+    vpEnvPin: (args: { version: string; projectPath: string }) => null | Promise<null>,
+    listServices: (args: { checkUpdates: boolean | null }) => ServiceVersionInfo_Serialize[] | Promise<ServiceVersionInfo_Serialize[]>,
+    listDatabases: (args: { checkUpdates: boolean | null }) => ServiceVersionInfo_Serialize[] | Promise<ServiceVersionInfo_Serialize[]>,
+    listCaches: (args: { checkUpdates: boolean | null }) => ServiceVersionInfo_Serialize[] | Promise<ServiceVersionInfo_Serialize[]>,
+    getAvailableServices: () => AvailableServiceVersion[] | Promise<AvailableServiceVersion[]>,
+    refreshServicesMetadata: () => { [key in string]: { [key in string]: ServiceVersionMeta_Serialize } } | Promise<{ [key in string]: { [key in string]: ServiceVersionMeta_Serialize } }>,
+    installService: (args: { serviceType: ServiceType; major: string; port: number; autoStart: boolean }) => ServiceVersionInfo_Serialize | Promise<ServiceVersionInfo_Serialize>,
+    updateService: (args: { id: string }) => ServiceVersionInfo_Serialize | Promise<ServiceVersionInfo_Serialize>,
+    removeService: (args: { id: string; deleteData: boolean }) => null | Promise<null>,
+    startService: (args: { id: string }) => null | Promise<null>,
+    stopService: (args: { id: string }) => null | Promise<null>,
+    updateServiceConfig: (args: { id: string; port: number; autoStart: boolean }) => null | Promise<null>,
+    validateServicePort: (args: { port: number; excludeServiceId: string | null }) => PortValidation | Promise<PortValidation>,
+    suggestServicePort: (args: { serviceType: ServiceType }) => number | Promise<number>,
+    getServiceLogs: (args: { id: string }) => string[] | Promise<string[]>,
+    clearServiceLogs: (args: { id: string }) => void | Promise<void>,
+    getDatastoreStartupErrors: () => StartupErrorMap | Promise<StartupErrorMap>,
+    clearDatastoreStartupError: (args: { id: string }) => null | Promise<null>,
+    getServiceCredentials: (args: { id: string }) => ServiceCredentials | Promise<ServiceCredentials>,
+    startQuickTunnel: (args: { projectId: string; build: boolean }) => string | Promise<string>,
+    localViteAssets: (args: { projectId: string }) => boolean | Promise<boolean>,
+    stopQuickTunnel: (args: { projectId: string }) => null | Promise<null>,
+    getTunnelStatus: (args: { projectId: string }) => TunnelStatusResponse | Promise<TunnelStatusResponse>,
+    getAllTunnelStatuses: () => { [key in string]: TunnelState } | Promise<{ [key in string]: TunnelState }>,
+    setSharingPassword: (args: { projectId: string; enabled: boolean }) => null | Promise<null>,
+    pickAndWatchDirectory: () => WatchedDirectory | Promise<WatchedDirectory>,
+    listWatchedDirectories: () => WatchedDirectory[] | Promise<WatchedDirectory[]>,
+    removeWatchedDirectory: (args: { id: string }) => null | Promise<null>,
+    listProjects: () => Project_Serialize[] | Promise<Project_Serialize[]>,
+    getProject: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
+    updateProject: (args: { id: string; phpVersion: string | null }) => Project_Serialize | Promise<Project_Serialize>,
+    detectProjectServer: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
+    getCompiler: (args: { language: CompilerLanguage }) => CompilerInfo_Serialize | null | Promise<CompilerInfo_Serialize | null>,
+    prepareProjectRust: (args: { id: string; action: RustAction }) => RustStatus | Promise<RustStatus>,
+    prepareProjectGo: (args: { id: string }) => null | Promise<null>,
+    projectActivity: () => { [key in string]: ProjectActivity_Serialize } | Promise<{ [key in string]: ProjectActivity_Serialize }>,
+    projectProcesses: (args: { id: string }) => ProcessView_Serialize[] | Promise<ProcessView_Serialize[]>,
+    projectProxyNotice: (args: { id: string }) => ProxyNotice | null | Promise<ProxyNotice | null>,
+    manualProcesses: (args: { id: string }) => ManualProcess_Serialize[] | Promise<ManualProcess_Serialize[]>,
+    saveProjectProcess: (args: { id: string; previous: string | null; process: ManualProcess_Deserialize }) => null | Promise<null>,
+    removeProjectProcess: (args: { id: string; name: string }) => null | Promise<null>,
+    startProjectProcesses: (args: { id: string; name: string | null }) => null | Promise<null>,
+    stopProjectProcesses: (args: { id: string; name: string | null }) => null | Promise<null>,
+    prepareLaravelCli: (args: { id: string }) => null | Promise<null>,
+    setProjectOctane: (args: { id: string; octane: boolean }) => Project_Serialize | Promise<Project_Serialize>,
+    getNativeOctaneState: (args: { id: string }) => NativeOctaneState | Promise<NativeOctaneState>,
+    restartNativeOctaneServer: (args: { id: string }) => NativeOctaneState | Promise<NativeOctaneState>,
+    acknowledgeProjectModeNotice: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
+    deleteProject: (args: { id: string }) => null | Promise<null>,
+    checkProjectNameAvailable: (args: { watchedDirectoryId: string; projectName: string }) => boolean | Promise<boolean>,
+    createLaravelProject: (args: { request: CreateLaravelProjectRequest_Deserialize }) => Project_Serialize | Promise<Project_Serialize>,
+    createSymfonyProject: (args: { request: CreateSymfonyProjectRequest_Deserialize }) => Project_Serialize | Promise<Project_Serialize>,
+    saveGithubToken: (args: { token: string }) => null | Promise<null>,
+    getGithubToken: () => string | null | Promise<string | null>,
+    hasGithubToken: () => boolean | Promise<boolean>,
+    deleteGithubToken: () => null | Promise<null>,
+    getProviders: () => ProviderInfo[] | Promise<ProviderInfo[]>,
+    addIntegration: (args: { provider: IntegrationType; credentials: IntegrationCredentials }) => Integration_Serialize | Promise<Integration_Serialize>,
+    updateIntegration: (args: { integrationId: string; provider: IntegrationType; credentials: IntegrationCredentials }) => Integration_Serialize | Promise<Integration_Serialize>,
+    deleteIntegration: (args: { integrationId: string; serverStrategy: ServerStrategy }) => null | Promise<null>,
+    listIntegrations: () => Integration_Serialize[] | Promise<Integration_Serialize[]>,
+    validateIntegrationCredentials: (args: { provider: IntegrationType; credentials: IntegrationCredentials }) => null | Promise<null>,
+    getProviderCapabilities: (args: { provider: IntegrationType }) => IntegrationCapability[] | Promise<IntegrationCapability[]>,
+    listVpsProviderTypes: () => IntegrationType[] | Promise<IntegrationType[]>,
+    listSshAgentIdentities: () => SshAgentIdentity[] | Promise<SshAgentIdentity[]>,
+    listServers: () => Server_Serialize[] | Promise<Server_Serialize[]>,
+    prepareProductionProxy: (args: { serverId: string; image: string }) => null | Promise<null>,
+    linkHttpSite: (args: { serverId: string; site: SiteRequest_Deserialize; environment: DeploymentEnvironment; dns01: boolean }) => DeploymentSite_Serialize | Promise<DeploymentSite_Serialize>,
+    deployHttpSite: (args: { serverId: string; siteId: string; image: string; statelessConfirmed: boolean }) => SiteDeployment_Serialize | Promise<SiteDeployment_Serialize>,
+    rollbackHttpSite: (args: { serverId: string; siteId: string }) => SiteDeployment_Serialize | Promise<SiteDeployment_Serialize>,
+    listHttpSites: (args: { serverId: string }) => SiteDeployment_Serialize[] | Promise<SiteDeployment_Serialize[]>,
+    removeHttpSite: (args: { serverId: string; siteId: string }) => null | Promise<null>,
+    generateSiteWorkflow: (args: { serverId: string; siteId: string }) => string | Promise<string>,
+    exportSiteWorkflow: (args: { serverId: string; siteId: string }) => string | null | Promise<string | null>,
+    configureSiteDeploymentKey: (args: { serverId: string; siteId: string; publicKey: string }) => null | Promise<null>,
+    generateSiteAppSecret: (args: { serverId: string; siteId: string }) => string | Promise<string>,
+    getSiteAppSecretStatus: (args: { serverId: string; siteId: string }) => SecretStatus | Promise<SecretStatus>,
+    publishSiteAppSecret: (args: { serverId: string; siteId: string }) => string | Promise<string>,
+    declareSiteSecretIncident: (args: { scope: IncidentScope; kind: IncidentKind }) => null | Promise<null>,
+    addCustomServer: (args: { params: AddCustomServerParams_Deserialize }) => Server_Serialize | Promise<Server_Serialize>,
+    addProviderServer: (args: { params: AddProviderServerParams_Deserialize }) => Server_Serialize | Promise<Server_Serialize>,
+    refreshServerIp: (args: { serverId: string }) => Server_Serialize | Promise<Server_Serialize>,
+    renameServer: (args: { serverId: string; name: string }) => null | Promise<null>,
+    deleteServer: (args: { serverId: string }) => null | Promise<null>,
+    listServerRegions: (args: { integrationId: string }) => ServerRegion[] | Promise<ServerRegion[]>,
+    listServerSizes: (args: { integrationId: string }) => ServerSize[] | Promise<ServerSize[]>,
+    getServersForIntegration: (args: { integrationId: string }) => Server_Serialize[] | Promise<Server_Serialize[]>,
+    listCloudflareZones: (args: { integrationId: string }) => CloudflareZone[] | Promise<CloudflareZone[]>,
+    provisionServer: (args: { serverId: string }) => null | Promise<null>,
+    reprovisionServer: (args: { serverId: string }) => null | Promise<null>,
+    cancelProvisioning: (args: { serverId: string }) => null | Promise<null>,
+    configureServerDnsProvider: (args: { serverId: string; provider: Dns01Provider; zone: string; token: string }) => null | Promise<null>,
+    retryServerRotation: (args: { serverId: string }) => null | Promise<null>,
+    detectInstalledIdes: () => IdeInfo[] | Promise<IdeInfo[]>,
+    openInIde: (args: { ide: Ide; path: string }) => null | Promise<null>,
+    getSettings: () => Settings_Serialize | Promise<Settings_Serialize>,
+    updateSettings: (args: { updates: SettingsUpdate_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
+    getShellWarnings: () => ShellWarning_Serialize[] | Promise<ShellWarning_Serialize[]>,
+    dismissUncoveredShell: () => null | Promise<null>,
+    generateAgeKey: () => GeneratedIdentity | Promise<GeneratedIdentity>,
+    importFromMnemonic: (args: { mnemonic: string }) => string | Promise<string>,
+    hasAgeKey: () => boolean | Promise<boolean>,
+    getAgePublicKey: () => string | null | Promise<string | null>,
+    createUserBlob: (args: { publicKey: string }) => null | Promise<null>,
+    getUserBlob: () => UserBlob_Serialize | Promise<UserBlob_Serialize>,
+    updateUserBlob: (args: { blob: UserBlob_Deserialize }) => null | Promise<null>,
+    hasUserBlob: () => boolean | Promise<boolean>,
+    importUserBlobFromFile: (args: { filePath: string }) => UserBlob_Serialize | Promise<UserBlob_Serialize>,
+    pickBlobFile: () => string | null | Promise<string | null>,
+    exportUserBlob: () => string | null | Promise<string | null>,
+    createTeam: (args: { name: string; description: string | null }) => Team_Serialize | Promise<Team_Serialize>,
+    listTeams: () => Team_Serialize[] | Promise<Team_Serialize[]>,
+    getTeam: (args: { id: string }) => Team_Serialize | Promise<Team_Serialize>,
+    updateTeam: (args: { id: string; name: string; description: string | null }) => Team_Serialize | Promise<Team_Serialize>,
+    deleteTeam: (args: { id: string }) => null | Promise<null>,
+    resolveCurrentTeam: () => Team_Serialize | null | Promise<Team_Serialize | null>,
+    selectTeam: (args: { id: string }) => null | Promise<null>,
+    removeMember: (args: { teamId: string; publicKey: string }) => null | Promise<null>,
+    updateMemberRole: (args: { teamId: string; publicKey: string; role: TeamRole }) => TeamMember_Serialize | Promise<TeamMember_Serialize>,
+    updateMember: (args: { teamId: string; publicKey: string; name: string; role: TeamRole }) => TeamMember_Serialize | Promise<TeamMember_Serialize>,
+    acknowledgeCredentialRotation: (args: { teamId: string }) => null | Promise<null>,
+    createInvitation: (args: { teamId: string }) => CreatedInvitation | Promise<CreatedInvitation>,
+    confirmInvitation: (args: { inviteId: string; code: string }) => TeamMember_Serialize | Promise<TeamMember_Serialize>,
+    cancelInvitation: (args: { inviteId: string }) => null | Promise<null>,
+    joinTeam: (args: { inviteCode: string; displayName: string }) => JoinTeamResult | Promise<JoinTeamResult>,
+    getSyncNodeId: () => string | null | Promise<string | null>,
+    getTeamSyncStatus: () => boolean | Promise<boolean>,
+};
+
+/**
+ * One command invocation observed by a set of mock handlers.
+ *
+ * `command` is the `commands` accessor that was called, e.g. `greet`. A command the
+ * bindings do not generate has no accessor to record, so it keeps the raw Tauri command
+ * name the frontend passed to `invoke` — which is not cased like an accessor. That is why
+ * it is `string` rather than a union of accessor names: such a union would be a lie for
+ * those calls.
+ */
+export type MockCall = {
+    /**
+     * The generated command accessor, e.g. `greet`, or, for a command the bindings don't
+     * generate, its raw Tauri command name.
+     */
+    readonly command: string;
+    /**
+     * The arguments `invoke` received, not a copy, so it is `unknown`: the generated
+     * `commands` accessor passes `{}` for a command with no arguments, and a raw `invoke`
+     * can also pass Tauri's array and buffer payload shapes.
+     */
+    readonly args: unknown;
+};
+
+/** The handle `mockCommands` returns for the handlers it installed. */
+export type MockCommandsHandle = {
+    /**
+     * Every call observed since this handle's handlers were installed, oldest first. The
+     * array is live, so it keeps growing for as long as those handlers stay installed.
+     */
+    readonly calls: readonly MockCall[];
+    /** Drop the recorded calls. The handlers stay installed. */
+    clear(): void;
+};
+
+/**
+ * Install typed mock handlers for the generated commands.
+ *
+ * Handlers are installed through `@tauri-apps/api/mocks`'s `mockIPC`, so the application
+ * under test keeps importing the real `commands` object and still runs the result transform
+ * and channel mapping the bindings wrap around each call.
+ *
+ * A handler receives the command's arguments and returns its success value; throw (or
+ * return a rejected promise) to make the command fail. A command with no handler rejects
+ * with an error rather than resolving `undefined`, so a test can't pass by accident.
+ *
+ * The returned handle records every call these handlers observe, so a test can assert
+ * what was invoked:
+ *
+ * ```ts
+ * const calls = mockCommands({ greet: ({ myName }) => `Hello, ${myName}!` });
+ * await commands.greet("Brendan");
+ * expect(calls.calls).toEqual([{ command: "greet", args: { myName: "Brendan" } }]);
+ * ```
+ *
+ * `calls` is the live history, oldest first, and grows for as long as these handlers stay
+ * installed. Each entry holds the `commands` accessor that was called and the arguments
+ * `invoke` received — not a copy, and not narrowed to an object, since a raw `invoke` may
+ * pass Tauri's array or buffer payload shapes. `clear()` empties it without uninstalling
+ * anything. Every call is recorded before it is dispatched, including one that fails
+ * because it has no handler or because its handler throws. A command the bindings do not
+ * generate is recorded under its raw Tauri command name, since it has no `commands`
+ * accessor.
+ *
+ * Calling `mockCommands` again installs a fresh set of handlers and returns a fresh handle
+ * with an empty history; the previous handle keeps its calls but stops growing.
+ *
+ * Tauri's event mocking is enabled as part of the install (`shouldMockEvents`), so
+ * `events` and `tauriEvents` keep working under test without a second installer fighting
+ * this one, and the event plugin's internal invokes never reach the record. Note that
+ * Tauri's own mock does not implement `emitTo`, which resolves without reaching any
+ * listener. Call `clearMocks` from `@tauri-apps/api/mocks` between tests; it uninstalls
+ * the handlers but leaves a handle's history alone.
+ */
+export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockCommandsHandle {
+    // A copy with no prototype, so a command named after an `Object.prototype` member
+    // (`toString`, `constructor`, …) reports that it is unregistered instead of calling
+    // whatever the prototype happens to provide.
+    const mockHandlers: Partial<MockCommandHandlers> = Object.create(null);
+    Object.assign(mockHandlers, handlers);
+    const calls: MockCall[] = [];
+    __TAURI_MOCK_IPC((cmd, args) => {
+        switch (cmd) {
+            case "consume_initial_minimize": calls.push({ command: "consumeInitialMinimize", args }); return mockCommandHandler(mockHandlers.consumeInitialMinimize, "consume_initial_minimize", args);
+            case "post_onboarding_init": calls.push({ command: "postOnboardingInit", args }); return mockCommandHandler(mockHandlers.postOnboardingInit, "post_onboarding_init", args);
+            case "list_php_versions": calls.push({ command: "listPhpVersions", args }); return mockCommandHandler(mockHandlers.listPhpVersions, "list_php_versions", args);
+            case "get_default_php_version": calls.push({ command: "getDefaultPhpVersion", args }); return mockCommandHandler(mockHandlers.getDefaultPhpVersion, "get_default_php_version", args);
+            case "set_default_php_version": calls.push({ command: "setDefaultPhpVersion", args }); return mockCommandHandler(mockHandlers.setDefaultPhpVersion, "set_default_php_version", args);
+            case "start_php_fpm": calls.push({ command: "startPhpFpm", args }); return mockCommandHandler(mockHandlers.startPhpFpm, "start_php_fpm", args);
+            case "stop_php_fpm": calls.push({ command: "stopPhpFpm", args }); return mockCommandHandler(mockHandlers.stopPhpFpm, "stop_php_fpm", args);
+            case "stop_all_php_fpm": calls.push({ command: "stopAllPhpFpm", args }); return mockCommandHandler(mockHandlers.stopAllPhpFpm, "stop_all_php_fpm", args);
+            case "get_php_fpm_status": calls.push({ command: "getPhpFpmStatus", args }); return mockCommandHandler(mockHandlers.getPhpFpmStatus, "get_php_fpm_status", args);
+            case "download_php_version": calls.push({ command: "downloadPhpVersion", args }); return mockCommandHandler(mockHandlers.downloadPhpVersion, "download_php_version", args);
+            case "update_php_version": calls.push({ command: "updatePhpVersion", args }); return mockCommandHandler(mockHandlers.updatePhpVersion, "update_php_version", args);
+            case "remove_php_version": calls.push({ command: "removePhpVersion", args }); return mockCommandHandler(mockHandlers.removePhpVersion, "remove_php_version", args);
+            case "get_available_php_versions": calls.push({ command: "getAvailablePhpVersions", args }); return mockCommandHandler(mockHandlers.getAvailablePhpVersions, "get_available_php_versions", args);
+            case "get_php_config": calls.push({ command: "getPhpConfig", args }); return mockCommandHandler(mockHandlers.getPhpConfig, "get_php_config", args);
+            case "update_php_config": calls.push({ command: "updatePhpConfig", args }); return mockCommandHandler(mockHandlers.updatePhpConfig, "update_php_config", args);
+            case "open_php_config_dir": calls.push({ command: "openPhpConfigDir", args }); return mockCommandHandler(mockHandlers.openPhpConfigDir, "open_php_config_dir", args);
+            case "start_caddy": calls.push({ command: "startCaddy", args }); return mockCommandHandler(mockHandlers.startCaddy, "start_caddy", args);
+            case "stop_caddy": calls.push({ command: "stopCaddy", args }); return mockCommandHandler(mockHandlers.stopCaddy, "stop_caddy", args);
+            case "reload_caddy": calls.push({ command: "reloadCaddy", args }); return mockCommandHandler(mockHandlers.reloadCaddy, "reload_caddy", args);
+            case "get_caddy_status": calls.push({ command: "getCaddyStatus", args }); return mockCommandHandler(mockHandlers.getCaddyStatus, "get_caddy_status", args);
+            case "get_caddy_logs": calls.push({ command: "getCaddyLogs", args }); return mockCommandHandler(mockHandlers.getCaddyLogs, "get_caddy_logs", args);
+            case "reconcile_project": calls.push({ command: "reconcileProject", args }); return mockCommandHandler(mockHandlers.reconcileProject, "reconcile_project", args);
+            case "reconcile_all_projects": calls.push({ command: "reconcileAllProjects", args }); return mockCommandHandler(mockHandlers.reconcileAllProjects, "reconcile_all_projects", args);
+            case "get_pki_status": calls.push({ command: "getPkiStatus", args }); return mockCommandHandler(mockHandlers.getPkiStatus, "get_pki_status", args);
+            case "setup_pki": calls.push({ command: "setupPki", args }); return mockCommandHandler(mockHandlers.setupPki, "setup_pki", args);
+            case "get_mode_status": calls.push({ command: "getModeStatus", args }); return mockCommandHandler(mockHandlers.getModeStatus, "get_mode_status", args);
+            case "plan_native_switch": calls.push({ command: "planNativeSwitch", args }); return mockCommandHandler(mockHandlers.planNativeSwitch, "plan_native_switch", args);
+            case "get_native_builds": calls.push({ command: "getNativeBuilds", args }); return mockCommandHandler(mockHandlers.getNativeBuilds, "get_native_builds", args);
+            case "set_project_mode": calls.push({ command: "setProjectMode", args }); return mockCommandHandler(mockHandlers.setProjectMode, "set_project_mode", args);
+            case "reconcile_containers": calls.push({ command: "reconcileContainers", args }); return mockCommandHandler(mockHandlers.reconcileContainers, "reconcile_containers", args);
+            case "get_unit_logs": calls.push({ command: "getUnitLogs", args }); return mockCommandHandler(mockHandlers.getUnitLogs, "get_unit_logs", args);
+            case "get_project_container_state": calls.push({ command: "getProjectContainerState", args }); return mockCommandHandler(mockHandlers.getProjectContainerState, "get_project_container_state", args);
+            case "set_project_container_state": calls.push({ command: "setProjectContainerState", args }); return mockCommandHandler(mockHandlers.setProjectContainerState, "set_project_container_state", args);
+            case "get_mailpit_status": calls.push({ command: "getMailpitStatus", args }); return mockCommandHandler(mockHandlers.getMailpitStatus, "get_mailpit_status", args);
+            case "get_mailpit_logs": calls.push({ command: "getMailpitLogs", args }); return mockCommandHandler(mockHandlers.getMailpitLogs, "get_mailpit_logs", args);
+            case "clear_mailpit_logs": calls.push({ command: "clearMailpitLogs", args }); return mockCommandHandler(mockHandlers.clearMailpitLogs, "clear_mailpit_logs", args);
+            case "get_reverb_status": calls.push({ command: "getReverbStatus", args }); return mockCommandHandler(mockHandlers.getReverbStatus, "get_reverb_status", args);
+            case "install_reverb": calls.push({ command: "installReverb", args }); return mockCommandHandler(mockHandlers.installReverb, "install_reverb", args);
+            case "remove_reverb": calls.push({ command: "removeReverb", args }); return mockCommandHandler(mockHandlers.removeReverb, "remove_reverb", args);
+            case "start_reverb": calls.push({ command: "startReverb", args }); return mockCommandHandler(mockHandlers.startReverb, "start_reverb", args);
+            case "stop_reverb": calls.push({ command: "stopReverb", args }); return mockCommandHandler(mockHandlers.stopReverb, "stop_reverb", args);
+            case "update_reverb_config": calls.push({ command: "updateReverbConfig", args }); return mockCommandHandler(mockHandlers.updateReverbConfig, "update_reverb_config", args);
+            case "get_reverb_logs": calls.push({ command: "getReverbLogs", args }); return mockCommandHandler(mockHandlers.getReverbLogs, "get_reverb_logs", args);
+            case "clear_reverb_logs": calls.push({ command: "clearReverbLogs", args }); return mockCommandHandler(mockHandlers.clearReverbLogs, "clear_reverb_logs", args);
+            case "check_reverb_update": calls.push({ command: "checkReverbUpdate", args }); return mockCommandHandler(mockHandlers.checkReverbUpdate, "check_reverb_update", args);
+            case "update_reverb": calls.push({ command: "updateReverb", args }); return mockCommandHandler(mockHandlers.updateReverb, "update_reverb", args);
+            case "refresh_reverb_metadata": calls.push({ command: "refreshReverbMetadata", args }); return mockCommandHandler(mockHandlers.refreshReverbMetadata, "refresh_reverb_metadata", args);
+            case "get_garage_status": calls.push({ command: "getGarageStatus", args }); return mockCommandHandler(mockHandlers.getGarageStatus, "get_garage_status", args);
+            case "install_garage": calls.push({ command: "installGarage", args }); return mockCommandHandler(mockHandlers.installGarage, "install_garage", args);
+            case "remove_garage": calls.push({ command: "removeGarage", args }); return mockCommandHandler(mockHandlers.removeGarage, "remove_garage", args);
+            case "start_garage": calls.push({ command: "startGarage", args }); return mockCommandHandler(mockHandlers.startGarage, "start_garage", args);
+            case "stop_garage": calls.push({ command: "stopGarage", args }); return mockCommandHandler(mockHandlers.stopGarage, "stop_garage", args);
+            case "update_garage_config": calls.push({ command: "updateGarageConfig", args }); return mockCommandHandler(mockHandlers.updateGarageConfig, "update_garage_config", args);
+            case "get_garage_logs": calls.push({ command: "getGarageLogs", args }); return mockCommandHandler(mockHandlers.getGarageLogs, "get_garage_logs", args);
+            case "clear_garage_logs": calls.push({ command: "clearGarageLogs", args }); return mockCommandHandler(mockHandlers.clearGarageLogs, "clear_garage_logs", args);
+            case "check_garage_update": calls.push({ command: "checkGarageUpdate", args }); return mockCommandHandler(mockHandlers.checkGarageUpdate, "check_garage_update", args);
+            case "update_garage": calls.push({ command: "updateGarage", args }); return mockCommandHandler(mockHandlers.updateGarage, "update_garage", args);
+            case "refresh_garage_metadata": calls.push({ command: "refreshGarageMetadata", args }); return mockCommandHandler(mockHandlers.refreshGarageMetadata, "refresh_garage_metadata", args);
+            case "get_garage_credentials": calls.push({ command: "getGarageCredentials", args }); return mockCommandHandler(mockHandlers.getGarageCredentials, "get_garage_credentials", args);
+            case "create_garage_bucket": calls.push({ command: "createGarageBucket", args }); return mockCommandHandler(mockHandlers.createGarageBucket, "create_garage_bucket", args);
+            case "get_typesense_status": calls.push({ command: "getTypesenseStatus", args }); return mockCommandHandler(mockHandlers.getTypesenseStatus, "get_typesense_status", args);
+            case "install_typesense": calls.push({ command: "installTypesense", args }); return mockCommandHandler(mockHandlers.installTypesense, "install_typesense", args);
+            case "remove_typesense": calls.push({ command: "removeTypesense", args }); return mockCommandHandler(mockHandlers.removeTypesense, "remove_typesense", args);
+            case "start_typesense": calls.push({ command: "startTypesense", args }); return mockCommandHandler(mockHandlers.startTypesense, "start_typesense", args);
+            case "stop_typesense": calls.push({ command: "stopTypesense", args }); return mockCommandHandler(mockHandlers.stopTypesense, "stop_typesense", args);
+            case "update_typesense_config": calls.push({ command: "updateTypesenseConfig", args }); return mockCommandHandler(mockHandlers.updateTypesenseConfig, "update_typesense_config", args);
+            case "get_typesense_logs": calls.push({ command: "getTypesenseLogs", args }); return mockCommandHandler(mockHandlers.getTypesenseLogs, "get_typesense_logs", args);
+            case "clear_typesense_logs": calls.push({ command: "clearTypesenseLogs", args }); return mockCommandHandler(mockHandlers.clearTypesenseLogs, "clear_typesense_logs", args);
+            case "check_typesense_update": calls.push({ command: "checkTypesenseUpdate", args }); return mockCommandHandler(mockHandlers.checkTypesenseUpdate, "check_typesense_update", args);
+            case "update_typesense": calls.push({ command: "updateTypesense", args }); return mockCommandHandler(mockHandlers.updateTypesense, "update_typesense", args);
+            case "refresh_typesense_metadata": calls.push({ command: "refreshTypesenseMetadata", args }); return mockCommandHandler(mockHandlers.refreshTypesenseMetadata, "refresh_typesense_metadata", args);
+            case "get_typesense_credentials": calls.push({ command: "getTypesenseCredentials", args }); return mockCommandHandler(mockHandlers.getTypesenseCredentials, "get_typesense_credentials", args);
+            case "get_composer_info": calls.push({ command: "getComposerInfo", args }); return mockCommandHandler(mockHandlers.getComposerInfo, "get_composer_info", args);
+            case "update_composer": calls.push({ command: "updateComposer", args }); return mockCommandHandler(mockHandlers.updateComposer, "update_composer", args);
+            case "install_vp": calls.push({ command: "installVp", args }); return mockCommandHandler(mockHandlers.installVp, "install_vp", args);
+            case "upgrade_vp": calls.push({ command: "upgradeVp", args }); return mockCommandHandler(mockHandlers.upgradeVp, "upgrade_vp", args);
+            case "remove_vp": calls.push({ command: "removeVp", args }); return mockCommandHandler(mockHandlers.removeVp, "remove_vp", args);
+            case "get_vp_status": calls.push({ command: "getVpStatus", args }); return mockCommandHandler(mockHandlers.getVpStatus, "get_vp_status", args);
+            case "check_vp_update": calls.push({ command: "checkVpUpdate", args }); return mockCommandHandler(mockHandlers.checkVpUpdate, "check_vp_update", args);
+            case "vp_env_list": calls.push({ command: "vpEnvList", args }); return mockCommandHandler(mockHandlers.vpEnvList, "vp_env_list", args);
+            case "vp_env_list_remote": calls.push({ command: "vpEnvListRemote", args }); return mockCommandHandler(mockHandlers.vpEnvListRemote, "vp_env_list_remote", args);
+            case "vp_env_install": calls.push({ command: "vpEnvInstall", args }); return mockCommandHandler(mockHandlers.vpEnvInstall, "vp_env_install", args);
+            case "vp_env_uninstall": calls.push({ command: "vpEnvUninstall", args }); return mockCommandHandler(mockHandlers.vpEnvUninstall, "vp_env_uninstall", args);
+            case "vp_env_update": calls.push({ command: "vpEnvUpdate", args }); return mockCommandHandler(mockHandlers.vpEnvUpdate, "vp_env_update", args);
+            case "vp_env_default": calls.push({ command: "vpEnvDefault", args }); return mockCommandHandler(mockHandlers.vpEnvDefault, "vp_env_default", args);
+            case "vp_env_unset_default": calls.push({ command: "vpEnvUnsetDefault", args }); return mockCommandHandler(mockHandlers.vpEnvUnsetDefault, "vp_env_unset_default", args);
+            case "vp_env_pin": calls.push({ command: "vpEnvPin", args }); return mockCommandHandler(mockHandlers.vpEnvPin, "vp_env_pin", args);
+            case "list_services": calls.push({ command: "listServices", args }); return mockCommandHandler(mockHandlers.listServices, "list_services", args);
+            case "list_databases": calls.push({ command: "listDatabases", args }); return mockCommandHandler(mockHandlers.listDatabases, "list_databases", args);
+            case "list_caches": calls.push({ command: "listCaches", args }); return mockCommandHandler(mockHandlers.listCaches, "list_caches", args);
+            case "get_available_services": calls.push({ command: "getAvailableServices", args }); return mockCommandHandler(mockHandlers.getAvailableServices, "get_available_services", args);
+            case "refresh_services_metadata": calls.push({ command: "refreshServicesMetadata", args }); return mockCommandHandler(mockHandlers.refreshServicesMetadata, "refresh_services_metadata", args);
+            case "install_service": calls.push({ command: "installService", args }); return mockCommandHandler(mockHandlers.installService, "install_service", args);
+            case "update_service": calls.push({ command: "updateService", args }); return mockCommandHandler(mockHandlers.updateService, "update_service", args);
+            case "remove_service": calls.push({ command: "removeService", args }); return mockCommandHandler(mockHandlers.removeService, "remove_service", args);
+            case "start_service": calls.push({ command: "startService", args }); return mockCommandHandler(mockHandlers.startService, "start_service", args);
+            case "stop_service": calls.push({ command: "stopService", args }); return mockCommandHandler(mockHandlers.stopService, "stop_service", args);
+            case "update_service_config": calls.push({ command: "updateServiceConfig", args }); return mockCommandHandler(mockHandlers.updateServiceConfig, "update_service_config", args);
+            case "validate_service_port": calls.push({ command: "validateServicePort", args }); return mockCommandHandler(mockHandlers.validateServicePort, "validate_service_port", args);
+            case "suggest_service_port": calls.push({ command: "suggestServicePort", args }); return mockCommandHandler(mockHandlers.suggestServicePort, "suggest_service_port", args);
+            case "get_service_logs": calls.push({ command: "getServiceLogs", args }); return mockCommandHandler(mockHandlers.getServiceLogs, "get_service_logs", args);
+            case "clear_service_logs": calls.push({ command: "clearServiceLogs", args }); return mockCommandHandler(mockHandlers.clearServiceLogs, "clear_service_logs", args);
+            case "get_datastore_startup_errors": calls.push({ command: "getDatastoreStartupErrors", args }); return mockCommandHandler(mockHandlers.getDatastoreStartupErrors, "get_datastore_startup_errors", args);
+            case "clear_datastore_startup_error": calls.push({ command: "clearDatastoreStartupError", args }); return mockCommandHandler(mockHandlers.clearDatastoreStartupError, "clear_datastore_startup_error", args);
+            case "get_service_credentials": calls.push({ command: "getServiceCredentials", args }); return mockCommandHandler(mockHandlers.getServiceCredentials, "get_service_credentials", args);
+            case "start_quick_tunnel": calls.push({ command: "startQuickTunnel", args }); return mockCommandHandler(mockHandlers.startQuickTunnel, "start_quick_tunnel", args);
+            case "local_vite_assets": calls.push({ command: "localViteAssets", args }); return mockCommandHandler(mockHandlers.localViteAssets, "local_vite_assets", args);
+            case "stop_quick_tunnel": calls.push({ command: "stopQuickTunnel", args }); return mockCommandHandler(mockHandlers.stopQuickTunnel, "stop_quick_tunnel", args);
+            case "get_tunnel_status": calls.push({ command: "getTunnelStatus", args }); return mockCommandHandler(mockHandlers.getTunnelStatus, "get_tunnel_status", args);
+            case "get_all_tunnel_statuses": calls.push({ command: "getAllTunnelStatuses", args }); return mockCommandHandler(mockHandlers.getAllTunnelStatuses, "get_all_tunnel_statuses", args);
+            case "set_sharing_password": calls.push({ command: "setSharingPassword", args }); return mockCommandHandler(mockHandlers.setSharingPassword, "set_sharing_password", args);
+            case "pick_and_watch_directory": calls.push({ command: "pickAndWatchDirectory", args }); return mockCommandHandler(mockHandlers.pickAndWatchDirectory, "pick_and_watch_directory", args);
+            case "list_watched_directories": calls.push({ command: "listWatchedDirectories", args }); return mockCommandHandler(mockHandlers.listWatchedDirectories, "list_watched_directories", args);
+            case "remove_watched_directory": calls.push({ command: "removeWatchedDirectory", args }); return mockCommandHandler(mockHandlers.removeWatchedDirectory, "remove_watched_directory", args);
+            case "list_projects": calls.push({ command: "listProjects", args }); return mockCommandHandler(mockHandlers.listProjects, "list_projects", args);
+            case "get_project": calls.push({ command: "getProject", args }); return mockCommandHandler(mockHandlers.getProject, "get_project", args);
+            case "update_project": calls.push({ command: "updateProject", args }); return mockCommandHandler(mockHandlers.updateProject, "update_project", args);
+            case "detect_project_server": calls.push({ command: "detectProjectServer", args }); return mockCommandHandler(mockHandlers.detectProjectServer, "detect_project_server", args);
+            case "get_compiler": calls.push({ command: "getCompiler", args }); return mockCommandHandler(mockHandlers.getCompiler, "get_compiler", args);
+            case "prepare_project_rust": calls.push({ command: "prepareProjectRust", args }); return mockCommandHandler(mockHandlers.prepareProjectRust, "prepare_project_rust", args);
+            case "prepare_project_go": calls.push({ command: "prepareProjectGo", args }); return mockCommandHandler(mockHandlers.prepareProjectGo, "prepare_project_go", args);
+            case "project_activity": calls.push({ command: "projectActivity", args }); return mockCommandHandler(mockHandlers.projectActivity, "project_activity", args);
+            case "project_processes": calls.push({ command: "projectProcesses", args }); return mockCommandHandler(mockHandlers.projectProcesses, "project_processes", args);
+            case "project_proxy_notice": calls.push({ command: "projectProxyNotice", args }); return mockCommandHandler(mockHandlers.projectProxyNotice, "project_proxy_notice", args);
+            case "manual_processes": calls.push({ command: "manualProcesses", args }); return mockCommandHandler(mockHandlers.manualProcesses, "manual_processes", args);
+            case "save_project_process": calls.push({ command: "saveProjectProcess", args }); return mockCommandHandler(mockHandlers.saveProjectProcess, "save_project_process", args);
+            case "remove_project_process": calls.push({ command: "removeProjectProcess", args }); return mockCommandHandler(mockHandlers.removeProjectProcess, "remove_project_process", args);
+            case "start_project_processes": calls.push({ command: "startProjectProcesses", args }); return mockCommandHandler(mockHandlers.startProjectProcesses, "start_project_processes", args);
+            case "stop_project_processes": calls.push({ command: "stopProjectProcesses", args }); return mockCommandHandler(mockHandlers.stopProjectProcesses, "stop_project_processes", args);
+            case "prepare_laravel_cli": calls.push({ command: "prepareLaravelCli", args }); return mockCommandHandler(mockHandlers.prepareLaravelCli, "prepare_laravel_cli", args);
+            case "set_project_octane": calls.push({ command: "setProjectOctane", args }); return mockCommandHandler(mockHandlers.setProjectOctane, "set_project_octane", args);
+            case "get_native_octane_state": calls.push({ command: "getNativeOctaneState", args }); return mockCommandHandler(mockHandlers.getNativeOctaneState, "get_native_octane_state", args);
+            case "restart_native_octane_server": calls.push({ command: "restartNativeOctaneServer", args }); return mockCommandHandler(mockHandlers.restartNativeOctaneServer, "restart_native_octane_server", args);
+            case "acknowledge_project_mode_notice": calls.push({ command: "acknowledgeProjectModeNotice", args }); return mockCommandHandler(mockHandlers.acknowledgeProjectModeNotice, "acknowledge_project_mode_notice", args);
+            case "delete_project": calls.push({ command: "deleteProject", args }); return mockCommandHandler(mockHandlers.deleteProject, "delete_project", args);
+            case "check_project_name_available": calls.push({ command: "checkProjectNameAvailable", args }); return mockCommandHandler(mockHandlers.checkProjectNameAvailable, "check_project_name_available", args);
+            case "create_laravel_project": calls.push({ command: "createLaravelProject", args }); return mockCommandHandler(mockHandlers.createLaravelProject, "create_laravel_project", args);
+            case "create_symfony_project": calls.push({ command: "createSymfonyProject", args }); return mockCommandHandler(mockHandlers.createSymfonyProject, "create_symfony_project", args);
+            case "save_github_token": calls.push({ command: "saveGithubToken", args }); return mockCommandHandler(mockHandlers.saveGithubToken, "save_github_token", args);
+            case "get_github_token": calls.push({ command: "getGithubToken", args }); return mockCommandHandler(mockHandlers.getGithubToken, "get_github_token", args);
+            case "has_github_token": calls.push({ command: "hasGithubToken", args }); return mockCommandHandler(mockHandlers.hasGithubToken, "has_github_token", args);
+            case "delete_github_token": calls.push({ command: "deleteGithubToken", args }); return mockCommandHandler(mockHandlers.deleteGithubToken, "delete_github_token", args);
+            case "get_providers": calls.push({ command: "getProviders", args }); return mockCommandHandler(mockHandlers.getProviders, "get_providers", args);
+            case "add_integration": calls.push({ command: "addIntegration", args }); return mockCommandHandler(mockHandlers.addIntegration, "add_integration", args);
+            case "update_integration": calls.push({ command: "updateIntegration", args }); return mockCommandHandler(mockHandlers.updateIntegration, "update_integration", args);
+            case "delete_integration": calls.push({ command: "deleteIntegration", args }); return mockCommandHandler(mockHandlers.deleteIntegration, "delete_integration", args);
+            case "list_integrations": calls.push({ command: "listIntegrations", args }); return mockCommandHandler(mockHandlers.listIntegrations, "list_integrations", args);
+            case "validate_integration_credentials": calls.push({ command: "validateIntegrationCredentials", args }); return mockCommandHandler(mockHandlers.validateIntegrationCredentials, "validate_integration_credentials", args);
+            case "get_provider_capabilities": calls.push({ command: "getProviderCapabilities", args }); return mockCommandHandler(mockHandlers.getProviderCapabilities, "get_provider_capabilities", args);
+            case "list_vps_provider_types": calls.push({ command: "listVpsProviderTypes", args }); return mockCommandHandler(mockHandlers.listVpsProviderTypes, "list_vps_provider_types", args);
+            case "list_ssh_agent_identities": calls.push({ command: "listSshAgentIdentities", args }); return mockCommandHandler(mockHandlers.listSshAgentIdentities, "list_ssh_agent_identities", args);
+            case "list_servers": calls.push({ command: "listServers", args }); return mockCommandHandler(mockHandlers.listServers, "list_servers", args);
+            case "prepare_production_proxy": calls.push({ command: "prepareProductionProxy", args }); return mockCommandHandler(mockHandlers.prepareProductionProxy, "prepare_production_proxy", args);
+            case "link_http_site": calls.push({ command: "linkHttpSite", args }); return mockCommandHandler(mockHandlers.linkHttpSite, "link_http_site", args);
+            case "deploy_http_site": calls.push({ command: "deployHttpSite", args }); return mockCommandHandler(mockHandlers.deployHttpSite, "deploy_http_site", args);
+            case "rollback_http_site": calls.push({ command: "rollbackHttpSite", args }); return mockCommandHandler(mockHandlers.rollbackHttpSite, "rollback_http_site", args);
+            case "list_http_sites": calls.push({ command: "listHttpSites", args }); return mockCommandHandler(mockHandlers.listHttpSites, "list_http_sites", args);
+            case "remove_http_site": calls.push({ command: "removeHttpSite", args }); return mockCommandHandler(mockHandlers.removeHttpSite, "remove_http_site", args);
+            case "generate_site_workflow": calls.push({ command: "generateSiteWorkflow", args }); return mockCommandHandler(mockHandlers.generateSiteWorkflow, "generate_site_workflow", args);
+            case "export_site_workflow": calls.push({ command: "exportSiteWorkflow", args }); return mockCommandHandler(mockHandlers.exportSiteWorkflow, "export_site_workflow", args);
+            case "configure_site_deployment_key": calls.push({ command: "configureSiteDeploymentKey", args }); return mockCommandHandler(mockHandlers.configureSiteDeploymentKey, "configure_site_deployment_key", args);
+            case "generate_site_app_secret": calls.push({ command: "generateSiteAppSecret", args }); return mockCommandHandler(mockHandlers.generateSiteAppSecret, "generate_site_app_secret", args);
+            case "get_site_app_secret_status": calls.push({ command: "getSiteAppSecretStatus", args }); return mockCommandHandler(mockHandlers.getSiteAppSecretStatus, "get_site_app_secret_status", args);
+            case "publish_site_app_secret": calls.push({ command: "publishSiteAppSecret", args }); return mockCommandHandler(mockHandlers.publishSiteAppSecret, "publish_site_app_secret", args);
+            case "declare_site_secret_incident": calls.push({ command: "declareSiteSecretIncident", args }); return mockCommandHandler(mockHandlers.declareSiteSecretIncident, "declare_site_secret_incident", args);
+            case "add_custom_server": calls.push({ command: "addCustomServer", args }); return mockCommandHandler(mockHandlers.addCustomServer, "add_custom_server", args);
+            case "add_provider_server": calls.push({ command: "addProviderServer", args }); return mockCommandHandler(mockHandlers.addProviderServer, "add_provider_server", args);
+            case "refresh_server_ip": calls.push({ command: "refreshServerIp", args }); return mockCommandHandler(mockHandlers.refreshServerIp, "refresh_server_ip", args);
+            case "rename_server": calls.push({ command: "renameServer", args }); return mockCommandHandler(mockHandlers.renameServer, "rename_server", args);
+            case "delete_server": calls.push({ command: "deleteServer", args }); return mockCommandHandler(mockHandlers.deleteServer, "delete_server", args);
+            case "list_server_regions": calls.push({ command: "listServerRegions", args }); return mockCommandHandler(mockHandlers.listServerRegions, "list_server_regions", args);
+            case "list_server_sizes": calls.push({ command: "listServerSizes", args }); return mockCommandHandler(mockHandlers.listServerSizes, "list_server_sizes", args);
+            case "get_servers_for_integration": calls.push({ command: "getServersForIntegration", args }); return mockCommandHandler(mockHandlers.getServersForIntegration, "get_servers_for_integration", args);
+            case "list_cloudflare_zones": calls.push({ command: "listCloudflareZones", args }); return mockCommandHandler(mockHandlers.listCloudflareZones, "list_cloudflare_zones", args);
+            case "provision_server": calls.push({ command: "provisionServer", args }); return mockCommandHandler(mockHandlers.provisionServer, "provision_server", args);
+            case "reprovision_server": calls.push({ command: "reprovisionServer", args }); return mockCommandHandler(mockHandlers.reprovisionServer, "reprovision_server", args);
+            case "cancel_provisioning": calls.push({ command: "cancelProvisioning", args }); return mockCommandHandler(mockHandlers.cancelProvisioning, "cancel_provisioning", args);
+            case "configure_server_dns_provider": calls.push({ command: "configureServerDnsProvider", args }); return mockCommandHandler(mockHandlers.configureServerDnsProvider, "configure_server_dns_provider", args);
+            case "retry_server_rotation": calls.push({ command: "retryServerRotation", args }); return mockCommandHandler(mockHandlers.retryServerRotation, "retry_server_rotation", args);
+            case "detect_installed_ides": calls.push({ command: "detectInstalledIdes", args }); return mockCommandHandler(mockHandlers.detectInstalledIdes, "detect_installed_ides", args);
+            case "open_in_ide": calls.push({ command: "openInIde", args }); return mockCommandHandler(mockHandlers.openInIde, "open_in_ide", args);
+            case "get_settings": calls.push({ command: "getSettings", args }); return mockCommandHandler(mockHandlers.getSettings, "get_settings", args);
+            case "update_settings": calls.push({ command: "updateSettings", args }); return mockCommandHandler(mockHandlers.updateSettings, "update_settings", args);
+            case "get_shell_warnings": calls.push({ command: "getShellWarnings", args }); return mockCommandHandler(mockHandlers.getShellWarnings, "get_shell_warnings", args);
+            case "dismiss_uncovered_shell": calls.push({ command: "dismissUncoveredShell", args }); return mockCommandHandler(mockHandlers.dismissUncoveredShell, "dismiss_uncovered_shell", args);
+            case "generate_age_key": calls.push({ command: "generateAgeKey", args }); return mockCommandHandler(mockHandlers.generateAgeKey, "generate_age_key", args);
+            case "import_from_mnemonic": calls.push({ command: "importFromMnemonic", args }); return mockCommandHandler(mockHandlers.importFromMnemonic, "import_from_mnemonic", args);
+            case "has_age_key": calls.push({ command: "hasAgeKey", args }); return mockCommandHandler(mockHandlers.hasAgeKey, "has_age_key", args);
+            case "get_age_public_key": calls.push({ command: "getAgePublicKey", args }); return mockCommandHandler(mockHandlers.getAgePublicKey, "get_age_public_key", args);
+            case "create_user_blob": calls.push({ command: "createUserBlob", args }); return mockCommandHandler(mockHandlers.createUserBlob, "create_user_blob", args);
+            case "get_user_blob": calls.push({ command: "getUserBlob", args }); return mockCommandHandler(mockHandlers.getUserBlob, "get_user_blob", args);
+            case "update_user_blob": calls.push({ command: "updateUserBlob", args }); return mockCommandHandler(mockHandlers.updateUserBlob, "update_user_blob", args);
+            case "has_user_blob": calls.push({ command: "hasUserBlob", args }); return mockCommandHandler(mockHandlers.hasUserBlob, "has_user_blob", args);
+            case "import_user_blob_from_file": calls.push({ command: "importUserBlobFromFile", args }); return mockCommandHandler(mockHandlers.importUserBlobFromFile, "import_user_blob_from_file", args);
+            case "pick_blob_file": calls.push({ command: "pickBlobFile", args }); return mockCommandHandler(mockHandlers.pickBlobFile, "pick_blob_file", args);
+            case "export_user_blob": calls.push({ command: "exportUserBlob", args }); return mockCommandHandler(mockHandlers.exportUserBlob, "export_user_blob", args);
+            case "create_team": calls.push({ command: "createTeam", args }); return mockCommandHandler(mockHandlers.createTeam, "create_team", args);
+            case "list_teams": calls.push({ command: "listTeams", args }); return mockCommandHandler(mockHandlers.listTeams, "list_teams", args);
+            case "get_team": calls.push({ command: "getTeam", args }); return mockCommandHandler(mockHandlers.getTeam, "get_team", args);
+            case "update_team": calls.push({ command: "updateTeam", args }); return mockCommandHandler(mockHandlers.updateTeam, "update_team", args);
+            case "delete_team": calls.push({ command: "deleteTeam", args }); return mockCommandHandler(mockHandlers.deleteTeam, "delete_team", args);
+            case "resolve_current_team": calls.push({ command: "resolveCurrentTeam", args }); return mockCommandHandler(mockHandlers.resolveCurrentTeam, "resolve_current_team", args);
+            case "select_team": calls.push({ command: "selectTeam", args }); return mockCommandHandler(mockHandlers.selectTeam, "select_team", args);
+            case "remove_member": calls.push({ command: "removeMember", args }); return mockCommandHandler(mockHandlers.removeMember, "remove_member", args);
+            case "update_member_role": calls.push({ command: "updateMemberRole", args }); return mockCommandHandler(mockHandlers.updateMemberRole, "update_member_role", args);
+            case "update_member": calls.push({ command: "updateMember", args }); return mockCommandHandler(mockHandlers.updateMember, "update_member", args);
+            case "acknowledge_credential_rotation": calls.push({ command: "acknowledgeCredentialRotation", args }); return mockCommandHandler(mockHandlers.acknowledgeCredentialRotation, "acknowledge_credential_rotation", args);
+            case "create_invitation": calls.push({ command: "createInvitation", args }); return mockCommandHandler(mockHandlers.createInvitation, "create_invitation", args);
+            case "confirm_invitation": calls.push({ command: "confirmInvitation", args }); return mockCommandHandler(mockHandlers.confirmInvitation, "confirm_invitation", args);
+            case "cancel_invitation": calls.push({ command: "cancelInvitation", args }); return mockCommandHandler(mockHandlers.cancelInvitation, "cancel_invitation", args);
+            case "join_team": calls.push({ command: "joinTeam", args }); return mockCommandHandler(mockHandlers.joinTeam, "join_team", args);
+            case "get_sync_node_id": calls.push({ command: "getSyncNodeId", args }); return mockCommandHandler(mockHandlers.getSyncNodeId, "get_sync_node_id", args);
+            case "get_team_sync_status": calls.push({ command: "getTeamSyncStatus", args }); return mockCommandHandler(mockHandlers.getTeamSyncStatus, "get_team_sync_status", args);
+            default:
+                calls.push({ command: cmd, args });
+                throw new Error(`No mock handler registered for command '${cmd}'`);
+        }
+    }, { shouldMockEvents: true });
+    return Object.freeze({
+        calls,
+        clear: () => {
+            calls.length = 0;
+        },
+    });
+}
+
+function mockCommandHandler(handler: ((args: any) => unknown) | undefined, name: string, args: unknown): unknown {
+    if (handler === undefined) throw new Error(`No mock handler registered for command '${name}'`);
+    return handler(args);
 }

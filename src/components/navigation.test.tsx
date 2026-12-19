@@ -1,10 +1,11 @@
 import { linked, deployed } from "@/test/production";
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { createRouter, createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { routeTree } from "@/routeTree.gen";
 
+import { sent } from "@/test/calls";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { project } from "@/test/project";
 import { useServiceOpsStore } from "@/stores/service-operations";
@@ -33,14 +34,16 @@ import {
 } from "@/lib/query-keys";
 import { chooseOption } from "@/test/select";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
-import type {
-  PhpConfig,
-  ProjectPodState,
-  ServiceCredentials,
-  IdeInfo,
-  TunnelState,
-  ProviderInfo,
-  VpEnvList,
+import {
+  mockCommands,
+  type MockCommandHandlers,
+  type PhpConfig,
+  type ProjectPodState,
+  type ServiceCredentials,
+  type IdeInfo,
+  type TunnelState,
+  type ProviderInfo,
+  type VpEnvList,
 } from "@/bindings";
 import type {
   CaddyStatusResponse,
@@ -58,6 +61,21 @@ import type {
 } from "@/types";
 import { catalogUnit, fullProject, IDENTITY, modeStatus } from "@/test/units";
 import { MACOS_BUILDS, mockPlatform } from "@/test/platform";
+import { mockPlugins } from "@/test/plugins";
+
+/** What the native workspace of a project reads as it opens. */
+const workspace = {
+  projectProcesses: () => [],
+  manualProcesses: () => [],
+  getNativeOctaneState: () => ({ state: "off" }),
+} satisfies Partial<MockCommandHandlers>;
+const composer: CompanionToolInfo = {
+  version: "2.8",
+  is_installed: true,
+  latest_version: "2.9",
+  update_available: true,
+};
+
 let restore = () => {};
 afterEach(async () => {
   cleanup();
@@ -68,16 +86,14 @@ afterEach(async () => {
 });
 async function mount(
   options: {
-    response?: (command: string, args: unknown) => unknown;
+    handlers?: Partial<MockCommandHandlers>;
+    plugins?: Parameters<typeof mockPlugins>[0];
     hasTeam?: boolean;
     additionalTeams?: (typeof team)[];
-    onboarding?: boolean;
   } = {},
 ) {
   const teams = options.hasTeam === false ? [] : [team, ...(options.additionalTeams ?? [])];
-  const settings = { ...SETTINGS, onboardingCompleted: !options.onboarding };
   restore = mockPlatform("macos");
-  const calls: string[] = [];
   const mode = modeStatus([]);
   const caddy: CaddyStatusResponse = { status: "stopped", startupError: null };
   const empty: GarageStatusResponse & ReverbStatusResponse & TypesenseStatusResponse = {
@@ -91,44 +107,12 @@ async function mount(
     node: [],
     package_managers: { npm: [], pnpm: [], yarn: [], bun: [] },
   };
-  const composer: CompanionToolInfo = {
-    version: "2.8",
-    is_installed: true,
-    latest_version: "2.9",
-    update_available: true,
-  };
-  mockIPC(
-    (cmd, args) => {
-      calls.push(cmd);
-      const answer = options.response?.(cmd, args);
-      if (answer !== undefined) return answer;
-      if (cmd === "list_teams") return teams;
-      if (cmd === "resolve_current_team") return team;
-      if (cmd === "get_settings") return settings;
-      if (cmd === "get_mode_status") return mode;
-      if (cmd === "get_native_builds") return MACOS_BUILDS;
-      if (cmd === "get_caddy_status") return caddy;
-      if (cmd === "update_composer") return null;
-      if (cmd === "get_composer_info") return composer;
-      if (cmd === "get_compiler") return null;
-      if (cmd === "get_vp_status") return "Missing";
-      if (cmd === "check_vp_update") return { latest_version: null, update_available: false };
-      if (cmd === "vp_env_list_remote" || cmd === "vp_env_list") return env;
-      if (
-        cmd === "get_garage_status" ||
-        cmd === "get_reverb_status" ||
-        cmd === "get_typesense_status"
-      )
-        return empty;
-      if (cmd === "plugin:autostart|is_enabled") return false;
-      return [];
-    },
-    { shouldMockEvents: true },
-  );
+  const { calls } = mockCommands({ listTeams: () => teams, ...options.handlers });
+  mockPlugins(options.plugins ?? {});
   const client = testQueryClient();
   client.setQueryData(projectKeys.list(), []);
   client.setQueryData(watchedDirectoryKeys.list(), []);
-  client.setQueryData(settingsKeys.all, settings);
+  client.setQueryData(settingsKeys.all, SETTINGS);
   client.setQueryData(teamKeys.list(), teams);
   client.setQueryData(teamKeys.currentTeam(), teams[0] ?? null);
   client.setQueryData(teamKeys.detail(team.id), { ...team, members: [member] });
@@ -191,7 +175,9 @@ function mockTextWidths() {
 }
 
 test("only clipped project titles enter the tab order and reveal their full text on focus", async () => {
-  const { router, client } = await mount();
+  const { router, client } = await mount({
+    handlers: { ...workspace, detectInstalledIdes: () => [], getAllTunnelStatuses: () => ({}) },
+  });
   const local = { ...project, name: "Shop for professional customers in western Europe" };
   client.setQueryData(projectKeys.list(), [local]);
   client.setQueryData(projectKeys.detail(local.id), local);
@@ -218,7 +204,9 @@ test("only clipped project titles enter the tab order and reveal their full text
   }
 });
 test("the folder tooltip follows clipping without losing keyboard focus", async () => {
-  const { router, client } = await mount();
+  const { router, client } = await mount({
+    handlers: { ...workspace, detectInstalledIdes: () => [], getAllTunnelStatuses: () => ({}) },
+  });
   client.setQueryData(projectKeys.list(), [project]);
   client.setQueryData(projectKeys.detail(project.id), project);
   const layout = mockTextWidths();
@@ -248,7 +236,14 @@ test("the folder tooltip follows clipping without losing keyboard focus", async 
 });
 
 test("Back from a direct project entry opens the list and focuses its row", async () => {
-  const { router, client } = await mount();
+  const { router, client } = await mount({
+    handlers: {
+      ...workspace,
+      detectInstalledIdes: () => [],
+      getAllTunnelStatuses: () => ({}),
+      projectActivity: () => ({}),
+    },
+  });
   const local = { ...project, path: "C:\\work\\north\\client-app", name: "North client app" };
   client.setQueryData(projectKeys.list(), [local]);
   client.setQueryData(projectKeys.detail(local.id), local);
@@ -265,7 +260,7 @@ test("Back from a direct project entry opens the list and focuses its row", asyn
   expect(router.state.location.pathname).toBe("/projects");
 });
 test("navigation opens the directory manager from the empty projects page", async () => {
-  const { router } = await mount();
+  const { router } = await mount({ handlers: { getNativeBuilds: () => MACOS_BUILDS } });
   await screen.findByText("No Projects");
   for (const button of screen.getAllByRole("button", { name: "Manage Directories" })) {
     fireEvent.click(button);
@@ -297,7 +292,18 @@ const destinations = [
   ["Projects", "/projects"],
 ] as const;
 test("all sidebar links reach their page title with a single active destination", async () => {
-  const { router } = await mount();
+  const { router } = await mount({
+    handlers: {
+      getNativeBuilds: () => MACOS_BUILDS,
+      getMailpitLogs: () => [],
+      getCaddyLogs: () => [],
+      getComposerInfo: () => composer,
+      getShellWarnings: () => [],
+      getCompiler: () => null,
+      checkVpUpdate: () => ({ latest_version: null, update_available: false }),
+    },
+    plugins: { "plugin:autostart|is_enabled": () => false },
+  });
   for (const label of ["Production", "Languages", "Services"])
     expect(screen.getByText(label).textContent).toBe(label);
   for (const [name, path] of destinations) {
@@ -334,12 +340,12 @@ test("arrow keys move across sidebar groups without opening a different page", a
 test("the sidebar tracks a toolchain download after the user leaves the page", async () => {
   let finish = () => {};
   const { client } = await mount({
-    response: (command) => {
-      if (command === "prepare_project_go") {
-        return new Promise<null>((resolve) => {
+    handlers: {
+      getCompiler: () => null,
+      prepareProjectGo: () =>
+        new Promise<null>((resolve) => {
           finish = () => resolve(null);
-        });
-      }
+        }),
     },
   });
   const goProject: Project = { ...project, server: "laravel-go" };
@@ -372,8 +378,10 @@ async function closeDialog(name = "Cancel") {
 test("a failed refresh keeps a translated read-only project list and can retry", async () => {
   let failed = true;
   const { client } = await mount({
-    response: (cmd) => {
-      if (cmd === "list_projects") {
+    handlers: {
+      getAllTunnelStatuses: () => ({}),
+      projectActivity: () => ({}),
+      listProjects: () => {
         if (failed)
           throw {
             kind: "database",
@@ -381,7 +389,7 @@ test("a failed refresh keeps a translated read-only project list and can retry",
             args: { detail: "locked" },
           };
         return [project];
-      }
+      },
     },
   });
   client.setQueryData(projectKeys.list(), [project]);
@@ -402,7 +410,13 @@ test.each([true, false])(
   async (present) => {
     const refresh = Promise.withResolvers<Project[]>();
     const { client, router } = await mount({
-      response: (cmd) => (cmd === "list_projects" ? refresh.promise : undefined),
+      handlers: {
+        ...workspace,
+        detectInstalledIdes: () => [],
+        projectActivity: () => ({}),
+        getAllTunnelStatuses: () => ({}),
+        listProjects: () => refresh.promise,
+      },
     });
     const others = Array.from({ length: 6 }, (_, i) => ({
       ...project,
@@ -467,7 +481,14 @@ test.each([true, false])(
 );
 
 test("a server can be reached from its row and all four dialogs cancel back to it or the list", async () => {
-  const { client, router } = await mount();
+  const { client, router } = await mount({
+    handlers: {
+      listSshAgentIdentities: () => [],
+      listServerRegions: () => [],
+      listServerSizes: () => [],
+      listHttpSites: () => [],
+    },
+  });
   await go("Servers");
   await screen.findByText("No servers");
   const vps: Integration = {
@@ -521,14 +542,13 @@ test("a server can be reached from its row and all four dialogs cancel back to i
   expect(screen.queryByTitle("Rename server") === null).toBe(true);
 });
 test("team menu navigates to both choices, the team detail and its named member dialogs", async () => {
-  const changes: unknown[] = [];
-  await mount({
-    response: (cmd, args) => {
-      if (cmd === "update_member_role") {
-        changes.push(args);
+  const { calls } = await mount({
+    handlers: {
+      updateMemberRole: () => {
         throw new Error("role refused");
-      }
+      },
     },
+    plugins: { "plugin:log|log": () => {} },
   });
   fireEvent.keyDown(button(/My team/), { key: "ArrowDown" });
   const manage = await screen.findByRole("menuitem", { name: "Manage teams" });
@@ -550,7 +570,7 @@ test("team menu navigates to both choices, the team detail and its named member 
     fireEvent.keyDown(button("Role, Camille, Member"), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("menuitem", { name }));
     await waitFor(() =>
-      expect(changes.at(-1)).toEqual({
+      expect(sent(calls, "updateMemberRole").at(-1)).toEqual({
         teamId: team.id,
         publicKey: member.publicKey,
         role: name.toLowerCase(),
@@ -580,19 +600,18 @@ test("the dashboard exposes its logs and can retry a Caddy start before stopping
   let running = false,
     starts = 0;
   const { calls } = await mount({
-    response: (cmd) => {
-      if (cmd === "get_caddy_logs") return ["demo caddy"];
-      if (cmd === "start_caddy") {
+    handlers: {
+      getCaddyLogs: () => ["demo caddy"],
+      startCaddy: () => {
         if (++starts === 1) return start.promise;
         running = true;
         return null;
-      }
-      if (cmd === "stop_caddy") {
+      },
+      stopCaddy: () => {
         running = false;
         return null;
-      }
-      if (cmd === "get_caddy_status")
-        return { status: running ? "running" : "stopped", startupError: null };
+      },
+      getCaddyStatus: () => ({ status: running ? "running" : "stopped", startupError: null }),
     },
   });
   await go("Dashboard");
@@ -614,25 +633,23 @@ test("the dashboard exposes its logs and can retry a Caddy start before stopping
   fireEvent.click(stop);
   await screen.findByRole("button", { name: "Start Caddy" });
   expect(starts).toBe(2);
-  expect(calls.includes("stop_caddy")).toBe(true);
+  expect(sent(calls, "stopCaddy")).toHaveLength(1);
 });
 test("mail exposes local variables and clears its log without opening an external site", async () => {
-  const urls: unknown[] = [];
+  const urls: string[] = [];
   const { calls } = await mount({
-    response: (cmd, args) => {
-      if (cmd === "get_mailpit_logs") return ["demo mail"];
-      if (cmd === "plugin:opener|open_url") urls.push(args);
-    },
+    handlers: { getMailpitLogs: () => ["demo mail"], clearMailpitLogs: () => {} },
+    plugins: { "plugin:opener|open_url": ({ url }) => void urls.push(url) },
   });
   await go("Mail");
   await screen.findByText("demo mail");
   fireEvent.click(button("Open Mailpit"));
-  expect(urls[0]).toMatchObject({ url: "https://mail.dev.localhost" });
+  expect(urls).toEqual(["https://mail.dev.localhost"]);
   fireEvent.click(button("Environment Variables"));
   await screen.findByText(/MAIL_PORT=1025/);
   await closeDialog("Close");
   fireEvent.click(button("Clear logs"));
-  await waitFor(() => expect(calls.includes("clear_mailpit_logs")).toBe(true));
+  await waitFor(() => expect(sent(calls, "clearMailpitLogs")).toHaveLength(1));
 });
 test("an empty catalogue can fail on refresh, retry, and open the chosen provider", async () => {
   let reads = 0;
@@ -643,11 +660,13 @@ test("an empty catalogue can fail on refresh, retry, and open the chosen provide
     capabilities: ["dns"],
   };
   const { client } = await mount({
-    response: (cmd) => {
-      if (cmd === "get_providers") {
+    handlers: {
+      getProviders: () => {
         if (++reads === 1) throw new Error("offline");
         return [provider];
-      }
+      },
+      listIntegrations: () => [],
+      getProviderCapabilities: () => provider.capabilities,
     },
   });
   await go("Integrations");
@@ -667,9 +686,12 @@ test("an empty catalogue can fail on refresh, retry, and open the chosen provide
 });
 test("settings cards and first launch are reachable under the application layout", async () => {
   const { client } = await mount({
-    response: (cmd) => {
-      if (cmd === "update_settings") throw new Error("offline");
+    handlers: {
+      updateSettings: () => {
+        throw new Error("offline");
+      },
     },
+    plugins: { "plugin:autostart|is_enabled": () => false },
   });
   await go("Settings");
   await screen.findByRole("switch", { name: "Launch at login" });
@@ -710,9 +732,7 @@ for (const [title, service] of [
     title + " routes open service controls and forget the delete-data option after cancellation",
     async () => {
       const { client, router, calls } = await mount({
-        response: (cmd) => {
-          if (cmd === "get_service_logs") return ["demo service"];
-        },
+        handlers: { getServiceLogs: () => ["demo service"], clearServiceLogs: () => {} },
       });
       await go(title);
       fireEvent.click(button(title === "Caches" ? "Add Cache" : "Add Database"));
@@ -733,7 +753,7 @@ for (const [title, service] of [
       expect(router.state.location.pathname).toBe("/" + title.toLowerCase() + "/" + service.id);
       await screen.findByText("demo service");
       fireEvent.click(button("Clear logs"));
-      await waitFor(() => expect(calls.includes("clear_service_logs")).toBe(true));
+      await waitFor(() => expect(sent(calls, "clearServiceLogs")).toHaveLength(1));
       fireEvent.click(button("Environment Variables"));
       await screen.findByText("DEMO=example");
       await closeDialog("Close");
@@ -748,23 +768,30 @@ for (const [title, service] of [
       fireEvent.click(button("Remove"));
       expect(toggle().getAttribute("aria-checked")).toBe("false");
       await closeDialog();
-      expect(calls.includes("remove_service")).toBe(false);
+      expect(sent(calls, "removeService")).toHaveLength(0);
     },
   );
 }
 test("project list actions start, open and stop just the chosen project without reading logs", async () => {
   const requests: Array<[string, unknown]> = [];
   let running = false;
-  const { client } = await mount({
-    response: (cmd, args) => {
-      requests.push([cmd, args]);
-      if (cmd === "start_project_processes" || cmd === "stop_project_processes") {
-        running = cmd === "start_project_processes";
+  const { client, calls } = await mount({
+    handlers: {
+      getAllTunnelStatuses: () => ({}),
+      startProjectProcesses: (args) => {
+        requests.push(["startProjectProcesses", args]);
+        running = true;
         return null;
-      }
-      if (cmd === "project_activity")
-        return running ? { [project.id]: { compiled: { state: "running" }, ports: {} } } : {};
+      },
+      stopProjectProcesses: (args) => {
+        requests.push(["stopProjectProcesses", args]);
+        running = false;
+        return null;
+      },
+      projectActivity: () =>
+        running ? { [project.id]: { compiled: { state: "running" }, ports: {} } } : {},
     },
+    plugins: { "plugin:opener|open_url": ({ url }) => void requests.push(["openUrl", url]) },
   });
   const local: Project = { ...project, server: "laravel-go" };
   const longName = "another-project-with-a-very-long-name-to-test-the-list";
@@ -777,26 +804,20 @@ test("project list actions start, open and stop just the chosen project without 
   });
   fireEvent.click(await screen.findByRole("button", { name: "Start app" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open site app" }));
-  await waitFor(() =>
-    expect(requests.some(([cmd]) => cmd === "plugin:opener|open_url")).toBe(true),
-  );
+  await waitFor(() => expect(requests.some(([cmd]) => cmd === "openUrl")).toBe(true));
   fireEvent.click(button("Stop app"));
   await screen.findByRole("button", { name: "Start app" });
   expect(button("Start " + longName).hasAttribute("disabled")).toBe(false);
-  expect(
-    requests.filter(
-      ([cmd]) => cmd.endsWith("project_processes") || cmd === "plugin:opener|open_url",
-    ),
-  ).toEqual([
-    ["start_project_processes", { id: project.id, name: null }],
-    ["plugin:opener|open_url", expect.objectContaining({ url: project.local_url })],
-    ["stop_project_processes", { id: project.id, name: null }],
+  expect(requests).toEqual([
+    ["startProjectProcesses", { id: project.id, name: null }],
+    ["openUrl", project.local_url],
+    ["stopProjectProcesses", { id: project.id, name: null }],
   ]);
-  expect(requests.some(([cmd]) => cmd === "list_http_sites")).toBe(false);
+  expect(sent(calls, "listHttpSites")).toHaveLength(0);
 });
 
 test("project and production links stay reachable while processes start, run and stop", async () => {
-  const { client } = await mount();
+  const { client } = await mount({ handlers: { getAllTunnelStatuses: () => ({}) } });
   const local: Project = { ...project, server: "laravel-rust" };
   await act(async () => {
     client.setQueryData(projectKeys.list(), [local]);
@@ -844,12 +865,18 @@ const servingPhp: PhpVersion = {
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
   const stopped = Promise.withResolvers<null>();
   const proxy = Promise.withResolvers<string>();
-  const requests: Array<[string, unknown]> = [];
-  const { client, router } = await mount({
-    response: (cmd, args) => {
-      requests.push([cmd, args]);
-      if (cmd === "start_quick_tunnel") return proxy.promise;
-      if (cmd === "stop_quick_tunnel") return stopped.promise;
+  const opened: string[] = [];
+  const revealed: string[][] = [];
+  const { client, router, calls } = await mount({
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      startQuickTunnel: () => proxy.promise,
+      stopQuickTunnel: () => stopped.promise,
+    },
+    plugins: {
+      "plugin:opener|open_url": ({ url }) => void opened.push(url),
+      "plugin:opener|reveal_item_in_dir": ({ paths }) => void revealed.push(paths),
     },
   });
   const editors: IdeInfo[] = [
@@ -870,11 +897,8 @@ test("a local project opens from its row and exposes only the current tunnel lin
   expect(router.state.location.pathname).toBe("/projects/project");
   fireEvent.click(button("Show folder"));
   fireEvent.click(screen.getByTitle(local.local_url));
-  expect(requests).toContainEqual(["plugin:opener|reveal_item_in_dir", { paths: [local.path] }]);
-  expect(requests).toContainEqual([
-    "plugin:opener|open_url",
-    expect.objectContaining({ url: local.local_url }),
-  ]);
+  expect(revealed).toEqual([[local.path]]);
+  expect(opened).toEqual([local.local_url]);
   fireEvent.click(button("Share"));
   const popup = within(await screen.findByRole("dialog"));
   expect(popup.getByText("Password settings are saved for this project.")).toBeTruthy();
@@ -903,10 +927,7 @@ test("a local project opens from its row and exposes only the current tunnel lin
   expect(button("Copy public link").title).toBe("Copy public link");
   fireEvent.click(button("Copy public link"));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(active.url));
-  expect(requests).toContainEqual([
-    "plugin:opener|open_url",
-    expect.objectContaining({ url: active.url }),
-  ]);
+  expect(opened).toEqual([local.local_url, active.url]);
   client.setQueryData(phpKeys.versions(), [{ ...servingPhp, fpm_status: "stopped" }]);
   await screen.findByRole("radio", { name: /Stopped.*Link active/ });
   await screen.findByText("Link active · server stopped");
@@ -919,24 +940,28 @@ test("a local project opens from its row and exposes only the current tunnel lin
   fireEvent.click(button("Stop sharing"));
   await screen.findByText("Stopping sharing…");
   expect(screen.queryByTitle(active.url) === null).toBe(true);
-  expect(requests).toContainEqual(["start_quick_tunnel", { projectId: project.id, build: false }]);
-  expect(requests).toContainEqual(["stop_quick_tunnel", { projectId: project.id }]);
+  expect(sent(calls, "startQuickTunnel")).toEqual([{ projectId: project.id, build: false }]);
+  expect(sent(calls, "stopQuickTunnel")).toEqual([{ projectId: project.id }]);
   stopped.resolve(null);
   await screen.findByRole("button", { name: "Share" });
 });
 
 test("project preferences, PHP, sharing and mode changes use the project that was opened", async () => {
-  const requests: Array<[string, unknown]> = [];
   const local = { ...project, sharing_password: "fake" };
-  const { client } = await mount({
-    response: (cmd, args) => {
-      requests.push([cmd, args]);
-      if (cmd === "get_project" || cmd === "acknowledge_project_mode_notice") return local;
-      if (cmd === "set_project_mode") return null;
-      if (cmd === "plan_native_switch") return EMPTY_NATIVE_PLAN;
-      if (cmd === "update_project") return { ...local, php_version: "8.4" };
-      if (cmd === "update_settings") return { ...SETTINGS, preferredIde: "vscode" };
-      if (cmd === "open_in_ide" || cmd === "set_sharing_password") return null;
+  const { client, calls } = await mount({
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      getProject: () => local,
+      acknowledgeProjectModeNotice: () => local,
+      getModeStatus: () => modeStatus([]),
+      listPhpVersions: () => [servingPhp],
+      planNativeSwitch: () => EMPTY_NATIVE_PLAN,
+      setProjectMode: () => null,
+      updateProject: () => ({ ...local, php_version: "8.4" }),
+      updateSettings: () => ({ ...SETTINGS, preferredIde: "vscode" }),
+      openInIde: () => null,
+      setSharingPassword: () => null,
     },
   });
   const editors: IdeInfo[] = [
@@ -956,8 +981,8 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   await go(/app.dev.localhost/, local.name);
   await chooseOption("PHP", /8.4/);
   await chooseOption("PHP", /Default/);
-  expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "8.4" }]);
-  expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "default" }]);
+  expect(sent(calls, "updateProject")).toContainEqual({ id: local.id, phpVersion: "8.4" });
+  expect(sent(calls, "updateProject")).toContainEqual({ id: local.id, phpVersion: "default" });
   const editorMenu = button("Open in Editor");
   editorMenu.focus();
   fireEvent.keyDown(editorMenu, { key: "ArrowDown" });
@@ -966,29 +991,29 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   expect(button("Open in Editor") === editorMenu).toBe(true);
   await waitFor(() => expect(document.activeElement === editorMenu).toBe(true));
   fireEvent.click(shortcut);
-  await waitFor(() => expect(requests.filter(([cmd]) => cmd === "open_in_ide").length).toBe(2));
+  await waitFor(() => expect(sent(calls, "openInIde")).toHaveLength(2));
   fireEvent.keyDown(button("Open in Editor"), { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Cursor" }));
   await waitFor(() =>
-    expect(requests).toContainEqual(["open_in_ide", { ide: "cursor", path: local.path }]),
+    expect(sent(calls, "openInIde")).toContainEqual({ ide: "cursor", path: local.path }),
   );
   fireEvent.click(button("Share"));
   const popover = await screen.findByRole("dialog");
   fireEvent.click(button("Renew password"));
   await waitFor(() =>
-    expect(requests).toContainEqual([
-      "set_sharing_password",
-      { projectId: project.id, enabled: true },
-    ]),
+    expect(sent(calls, "setSharingPassword")).toContainEqual({
+      projectId: project.id,
+      enabled: true,
+    }),
   );
   const toggle = screen.getByRole("switch", { name: "Password" });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   fireEvent.click(toggle);
   await waitFor(() =>
-    expect(requests).toContainEqual([
-      "set_sharing_password",
-      { projectId: project.id, enabled: false },
-    ]),
+    expect(sent(calls, "setSharingPassword")).toContainEqual({
+      projectId: project.id,
+      enabled: false,
+    }),
   );
   fireEvent.keyDown(popover, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
@@ -1013,12 +1038,13 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   ).toBe("false");
   fireEvent.click(button("Switch to Container mode"));
   await waitFor(() =>
-    expect(requests).toContainEqual([
-      "set_project_mode",
-      { projectId: project.id, mode: "container", planAccepted: false },
-    ]),
+    expect(sent(calls, "setProjectMode")).toContainEqual({
+      projectId: project.id,
+      mode: "container",
+      planAccepted: false,
+    }),
   );
-  expect(requests.filter(([cmd]) => cmd === "update_settings").length).toBe(2);
+  expect(sent(calls, "updateSettings")).toHaveLength(2);
 });
 
 test("PHP refresh, shell notice, removal cancellation and configuration keep the intended version", async () => {
@@ -1039,25 +1065,27 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
   };
   const config: PhpConfig = { uploadMaxFilesize: 32, memoryLimit: 128 };
   let reads = 0,
+    writes = 0,
     dismissed = false;
-  const writes: unknown[] = [];
   const { calls } = await mount({
-    response: (cmd, args) => {
-      if (cmd === "get_shell_warnings") return dismissed ? [] : [warning];
-      if (cmd === "dismiss_uncovered_shell") {
+    handlers: {
+      getComposerInfo: () => composer,
+      updateComposer: () => null,
+      getShellWarnings: () => (dismissed ? [] : [warning]),
+      dismissUncoveredShell: () => {
         dismissed = true;
         return null;
-      }
-      if (cmd === "list_php_versions") return [php];
-      if (cmd === "get_php_config") {
+      },
+      listPhpVersions: () => [php],
+      openPhpConfigDir: () => null,
+      getPhpConfig: () => {
         if (++reads === 1) throw new Error("config unavailable");
         return config;
-      }
-      if (cmd === "update_php_config") {
-        writes.push(args);
-        if (writes.length === 1) throw new Error("write refused");
+      },
+      updatePhpConfig: () => {
+        if (++writes === 1) throw new Error("write refused");
         return null;
-      }
+      },
     },
   });
   await go("PHP");
@@ -1066,18 +1094,18 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
   await waitFor(() => expect(screen.queryByText("/demo/bin") === null).toBe(true));
   expect(dismissed).toBe(true);
   fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  await waitFor(() => expect(calls.includes("update_composer")).toBe(true));
+  await waitFor(() => expect(sent(calls, "updateComposer")).toHaveLength(1));
   fireEvent.click(button("Refresh"));
   fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
   await screen.findByText("Remove PHP version");
   await closeDialog();
-  expect(calls.includes("remove_php_version")).toBe(false);
+  expect(sent(calls, "removePhpVersion")).toHaveLength(0);
   fireEvent.click(button("Settings"));
   await screen.findByText("config unavailable");
   fireEvent.click(button("Settings"));
   await screen.findByText("PHP 8.4 Configuration");
   fireEvent.click(button("Open Config Folder"));
-  await waitFor(() => expect(calls.includes("open_php_config_dir")).toBe(true));
+  await waitFor(() => expect(sent(calls, "openPhpConfigDir")).toHaveLength(1));
   await closeDialog();
   fireEvent.click(button("Settings"));
   const upload = await screen.findByLabelText("Max Upload Size (MB)");
@@ -1094,7 +1122,7 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
   fireEvent.click(button("Save"));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
   const params = { version: "8.4", config: { uploadMaxFilesize: 128, memoryLimit: 512 } };
-  expect(writes).toEqual([params, params]);
+  expect(sent(calls, "updatePhpConfig")).toEqual([params, params]);
 });
 test("JavaScript page handles a missing tool and exposes per-version choices after refresh", async () => {
   const env: VpEnvList = {
@@ -1107,17 +1135,25 @@ test("JavaScript page handles a missing tool and exposes per-version choices aft
   let ready = false;
   let offline = false;
   const { client, calls } = await mount({
-    response: (cmd) => {
-      if (cmd === "vp_env_list_remote" && offline) throw new Error("offline");
-      if (cmd === "install_vp") throw new Error("install refused");
-      if (cmd === "get_vp_status" && ready) return { Ready: { version: "1.0.0" } };
-      if (cmd === "vp_env_list") return env;
+    handlers: {
+      checkVpUpdate: () => ({ latest_version: null, update_available: false }),
+      vpEnvListRemote: () => {
+        if (offline) throw new Error("offline");
+        return { node: [], package_managers: { npm: [], pnpm: [], bun: [], yarn: [] } };
+      },
+      installVp: () => {
+        throw new Error("install refused");
+      },
+      getVpStatus: () => (ready ? { Ready: { version: "1.0.0" } } : "Missing"),
+      vpEnvList: () => env,
+      vpEnvDefault: () => null,
+      vpEnvUnsetDefault: () => null,
     },
   });
   await go("JavaScript");
   await screen.findByText("Vite+ not installed");
   fireEvent.click(button("Install"));
-  await waitFor(() => expect(calls.includes("install_vp")).toBe(true));
+  await waitFor(() => expect(sent(calls, "installVp")).toHaveLength(1));
   await screen.findByText("install refused");
   ready = true;
   fireEvent.click(button("Refresh"));
@@ -1131,10 +1167,10 @@ test("JavaScript page handles a missing tool and exposes per-version choices aft
   await screen.findByText(/Remove Node.* version/);
   await closeDialog();
   fireEvent.click(button("Set as default"));
-  await waitFor(() => expect(calls.includes("vp_env_default")).toBe(true));
+  await waitFor(() => expect(sent(calls, "vpEnvDefault")).toHaveLength(1));
   await waitFor(() => expect(button("Clear default").hasAttribute("disabled")).toBe(false));
   fireEvent.click(button("Clear default"));
-  await waitFor(() => expect(calls.includes("vp_env_unset_default")).toBe(true));
+  await waitFor(() => expect(sent(calls, "vpEnvUnsetDefault")).toHaveLength(1));
   fireEvent.click(screen.getByRole("tab", { name: /npm/i }));
   await screen.findByText("No versions available.");
   offline = true;
@@ -1159,18 +1195,18 @@ test("container dashboard and project logs follow their selected unit and a nati
     copyDue: { database: true, cache: false },
     carriesSchemaDump: false,
   };
-  const attempts: unknown[] = [];
   const { client, calls } = await mount({
-    response: (cmd, args) => {
-      if (cmd === "get_mode_status") return status;
-      if (cmd === "get_project_container_state") return pod;
-      if (cmd === "set_project_container_state") {
-        attempts.push(args);
-        return null;
-      }
-      if (cmd === "plan_native_switch") return { ...EMPTY_NATIVE_PLAN, phpInstall: "8.4" };
-      if (cmd === "get_unit_logs") return ["sample unit", (args as { service: string }).service];
-      if (cmd === "reconcile_containers") return null;
+    handlers: {
+      projectActivity: () => ({}),
+      detectInstalledIdes: () => [],
+      getAllTunnelStatuses: () => ({}),
+      getCaddyLogs: () => [],
+      getModeStatus: () => status,
+      getProjectContainerState: () => pod,
+      setProjectContainerState: () => null,
+      planNativeSwitch: () => ({ ...EMPTY_NATIVE_PLAN, phpInstall: "8.4" }),
+      getUnitLogs: ({ service }) => ["sample unit", service],
+      reconcileContainers: () => null,
     },
   });
   await act(async () => {
@@ -1191,7 +1227,7 @@ test("container dashboard and project logs follow their selected unit and a nati
   await screen.findByText("fadogen-network Logs");
   await screen.findByText("sample unit");
   fireEvent.click(button("Reconcile the containers"));
-  await waitFor(() => expect(calls.includes("reconcile_containers")).toBe(true));
+  await waitFor(() => expect(sent(calls, "reconcileContainers")).toHaveLength(1));
   await go("Projects");
   fireEvent.click(button("Manage Directories"));
   await closeDialog("Close");
@@ -1206,12 +1242,12 @@ test("container dashboard and project logs follow their selected unit and a nati
   expect(screen.queryByText("fadogen-app-pod.service") === null).toBe(true);
   fireEvent.click(button("Pod"));
   fireEvent.click(button("Copy now"));
-  await waitFor(() => expect(attempts.length).toBe(1));
+  await waitFor(() => expect(sent(calls, "setProjectContainerState")).toHaveLength(1));
   const toggle = screen.getByRole("switch", { name: "Pod" });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   fireEvent.click(toggle);
   await waitFor(() =>
-    expect(attempts).toEqual([
+    expect(sent(calls, "setProjectContainerState")).toEqual([
       { projectId: project.id, enabled: true },
       { projectId: project.id, enabled: false },
     ]),
@@ -1222,7 +1258,7 @@ test("container dashboard and project logs follow their selected unit and a nati
   await screen.findByText("Install and switch");
   fireEvent.click(button("Cancel"));
   await waitFor(() => expect(screen.queryByText("Install and switch") === null).toBe(true));
-  expect(calls.includes("set_project_mode")).toBe(false);
+  expect(sent(calls, "setProjectMode")).toHaveLength(0);
 });
 test("a server waiting for its IP only displays provisioning information to members", async () => {
   const waiting: Server = { ...server, managedUsername: null, status: "waiting_for_ip", ip: "" };
@@ -1237,7 +1273,13 @@ test("a server waiting for its IP only displays provisioning information to memb
   expect(screen.queryByTitle("Delete server") === null).toBe(true);
 });
 test("missing PHP and project name display validation errors and the installation link goes to PHP", async () => {
-  const { router } = await mount();
+  const { router } = await mount({
+    handlers: {
+      getNativeBuilds: () => MACOS_BUILDS,
+      getComposerInfo: () => composer,
+      getShellWarnings: () => [],
+    },
+  });
   await go("New Project");
   fireEvent.click(button("Create"));
   await waitFor(() =>
@@ -1255,17 +1297,22 @@ test("a database refresh and update stay on the list, a failed start can be dism
     support: { state: "deprecated", updatesEndOn: "2027-01-01" },
   };
   const { client, calls } = await mount({
-    response: (cmd) => {
-      if (cmd === "list_databases") return [db];
-      if (cmd === "update_service") return db;
-      if (cmd === "start_service") throw new Error("start refused");
+    handlers: {
+      listDatabases: () => [db],
+      updateService: () => db,
+      getServiceLogs: () => [],
+      startService: () => {
+        throw new Error("start refused");
+      },
+      clearDatastoreStartupError: () => null,
+      getDatastoreStartupErrors: () => ({}),
     },
   });
   await go("Databases");
   fireEvent.click(button("Refresh"));
   await screen.findByText("MariaDB 11");
   fireEvent.click(button("Update"));
-  await waitFor(() => expect(calls.includes("update_service")).toBe(true));
+  await waitFor(() => expect(sent(calls, "updateService")).toHaveLength(1));
   const store = useServiceOpsStore.getState();
   await act(async () => {
     client.setQueryData(datastoreKeys.databases(), [{ ...db, status: "downloading" }]);
@@ -1293,16 +1340,14 @@ test("a database refresh and update stay on the list, a failed start can be dism
 test("editor discovery retries and Octane uses the active project's id", async () => {
   const response = Promise.withResolvers<never>();
   let scans = 0;
-  let request: unknown;
   const { client, calls } = await mount({
-    response: (cmd, args) => {
-      if (cmd === "detect_installed_ides" && ++scans === 1) return response.promise;
-      if (cmd === "get_native_octane_state") return { state: "stopped" };
-      if (cmd === "set_project_octane") {
-        request = args;
-        return { ...project, octane: true };
-      }
-      if (cmd === "get_project") return project;
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      getAllTunnelStatuses: () => ({}),
+      detectInstalledIdes: () => (++scans === 1 ? response.promise : []),
+      getNativeOctaneState: () => ({ state: "stopped" }),
+      setProjectOctane: () => ({ ...project, octane: true }),
     },
   });
   await act(async () => {
@@ -1318,27 +1363,22 @@ test("editor discovery retries and Octane uses the active project's id", async (
   expect(scans).toBe(2);
   fireEvent.click(button("No Octane"));
   fireEvent.click(await screen.findByRole("switch", { name: "Laravel Octane" }));
-  await waitFor(() => expect(calls.includes("set_project_octane")).toBe(true));
-  expect(request).toEqual({ id: project.id, octane: true });
+  await waitFor(() =>
+    expect(sent(calls, "setProjectOctane")).toEqual([{ id: project.id, octane: true }]),
+  );
 });
 test("a rejected team selection restores the original team", async () => {
   const pending = Promise.withResolvers<never>();
   const other = { ...team, id: "b", name: "Other team" };
-  let request: unknown;
-  const { client } = await mount({
+  const { client, calls } = await mount({
     additionalTeams: [other],
-    response: (cmd, args) => {
-      if (cmd === "select_team") {
-        request = args;
-        return pending.promise;
-      }
-    },
+    handlers: { selectTeam: () => pending.promise, resolveCurrentTeam: () => team },
   });
 
   fireEvent.keyDown(button(/My team/), { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("menuitem", { name: /Other team/ }));
   await screen.findByRole("button", { name: /Other team/ });
-  expect(request).toEqual({ id: other.id });
+  expect(sent(calls, "selectTeam")).toEqual([{ id: other.id }]);
   pending.reject(new Error("refused"));
   await screen.findByRole("button", { name: /My team/ });
   expect(client.getQueryData(teamKeys.currentTeam())).toEqual(team);
@@ -1353,10 +1393,11 @@ test.each([
 ] as const)("the PHP version of a %s project on port %p shows: %p", async (kind, port, shown) => {
   const local: Project = { ...project, server: kind, manual_port: port };
   const { client } = await mount({
-    response: (cmd) => {
-      if (cmd === "get_project") return local;
-      if (cmd === "list_projects") return [local];
-      if (cmd === "project_proxy_notice") return null;
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      detectInstalledIdes: () => [],
+      projectProxyNotice: () => null,
     },
   });
   await act(async () => {
@@ -1373,7 +1414,13 @@ test.each([
 
 test("the project toolbar opens production for the selected project and team", async () => {
   const { client } = await mount({
-    response: (cmd) => (cmd === "list_http_sites" ? [deployed] : undefined),
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      detectInstalledIdes: () => [],
+      getAllTunnelStatuses: () => ({}),
+      listHttpSites: () => [deployed],
+    },
   });
   client.setQueryData(teamKeys.currentTeam(), {
     ...team,
@@ -1396,14 +1443,19 @@ test("the project toolbar opens production for the selected project and team", a
 test("a watched project that disappears while open loses its controls", async () => {
   const local: Project = { ...project, server: "laravel-rust" };
   const { client, calls } = await mount({
-    response: (cmd) => {
-      if (cmd === "get_project")
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      detectInstalledIdes: () => [],
+      getAllTunnelStatuses: () => ({}),
+      projectProxyNotice: () => null,
+      getProject: () => {
         throw {
           kind: "projectNotFound",
           message: "Project not found: {{id}}",
           args: { id: local.id },
         };
-      if (cmd === "project_proxy_notice") return null;
+      },
     },
   });
   client.removeQueries({ queryKey: phpKeys.versions() });
@@ -1412,7 +1464,7 @@ test("a watched project that disappears while open loses its controls", async ()
   await screen.findByText(local.local_url);
   await go(/app.dev.localhost/, local.name);
   await screen.findByRole("button", { name: "Start" });
-  expect(calls).not.toContain("list_php_versions");
+  expect(sent(calls, "listPhpVersions")).toHaveLength(0);
   await client.invalidateQueries({ queryKey: projectKeys.detail(local.id) });
   await screen.findByText("Project Not Found");
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
@@ -1423,12 +1475,15 @@ test("a watched project that disappears while open loses its controls", async ()
 test("a failed PHP lookup can be retried inside the workspace", async () => {
   let failed = true;
   const { client } = await mount({
-    response: (cmd) => {
-      if (cmd === "list_php_versions") {
+    handlers: {
+      ...workspace,
+      projectActivity: () => ({}),
+      detectInstalledIdes: () => [],
+      getAllTunnelStatuses: () => ({}),
+      listPhpVersions: () => {
         if (failed) throw new Error("offline");
         return [servingPhp];
-      }
-      if (cmd === "project_proxy_notice") return null;
+      },
     },
   });
   client.removeQueries({ queryKey: phpKeys.versions() });

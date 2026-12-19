@@ -1,12 +1,13 @@
 import { withRouter } from "@/test/router";
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { NativeBuilds, ServiceCredentials } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type NativeBuilds, type ServiceCredentials } from "@/bindings";
 import { modeKeys, singletonServiceKeys } from "@/lib/query-keys";
 import { resetServiceOperations } from "@/test/datastore";
 import { MACOS_BUILDS, WINDOWS_BUILDS, mockPlatform } from "@/test/platform";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { modeStatus } from "@/test/units";
 import type { ServiceRunStatus } from "@/types";
 import { garagePage } from "./garage-page";
 import { typesensePage } from "./typesense-page";
@@ -61,11 +62,12 @@ type Page = (typeof PAGES)[number];
 
 /** `published` is the version the catalogue offers when it differs from
  *  the installed archive, the same version for a repackaged one. */
-function statusOf(page: Page, status: ServiceRunStatus, published?: string) {
+function statusOf<P extends Page>(page: P, status: ServiceRunStatus, published?: string) {
+  const config: P["config"] | null = status === "not_installed" ? null : page.config;
   return {
     status,
     startupError: null,
-    config: status === "not_installed" ? null : page.config,
+    config,
     latestVersion: published ?? null,
     updateAvailable: published !== undefined,
   };
@@ -91,19 +93,12 @@ async function renderPage(
   const seeded =
     cached ?? (typeof builds === "object" && !(builds instanceof Promise) ? builds : undefined);
   restorePlatform = mockPlatform(seeded?.[page.id] === false ? "macos" : "windows");
-  mockIPC((cmd) => {
-    switch (cmd) {
-      case "get_native_builds":
-        return typeof builds === "function" ? builds() : builds;
-      case `get_${page.id}_status`:
-        return statusOf(page, status, published);
-      case `get_${page.id}_credentials`:
-        return CREDENTIALS;
-      case `get_${page.id}_logs`:
-        return [];
-      default:
-        return null;
-    }
+  mockCommands({
+    getNativeBuilds: () => (typeof builds === "function" ? builds() : builds),
+    // What the install dialog asks once it opens.
+    validateServicePort: () => ({ status: "available" }),
+    listDatabases: () => [],
+    listCaches: () => [],
   });
   const client = testQueryClient();
   client.setQueryData(singletonServiceKeys[page.id](), statusOf(page, status, published));
@@ -279,10 +274,10 @@ describe.each([...PAGES])("the $name page, over facts an earlier read cached", (
 describe("the loader of a shared service's page", () => {
   test("starts reading the facts without waiting for them", async () => {
     const reading = Promise.withResolvers<NativeBuilds>();
-    mockIPC((cmd) => {
-      if (cmd === "get_native_builds") return reading.promise;
-      if (cmd === "get_garage_status") return statusOf(PAGES[0], "not_installed");
-      return null;
+    mockCommands({
+      getNativeBuilds: () => reading.promise,
+      getGarageStatus: () => statusOf(PAGES[0], "not_installed"),
+      getModeStatus: () => modeStatus([]),
     });
     const client = testQueryClient();
 
