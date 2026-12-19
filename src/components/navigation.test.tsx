@@ -1506,6 +1506,7 @@ test("the project filter reveals unrecognized folders and keeps their place acro
     server: "custom" as const,
     watched_directory_id: "sites",
     name: "Notes",
+    path: "/work/Notes",
     local_url: "https://notes.dev.localhost",
     unrecognized: true,
   };
@@ -1521,17 +1522,26 @@ test("the project filter reveals unrecognized folders and keeps their place acro
   client.setQueryData(projectKeys.detail(folder.id), folder);
   await screen.findByText(project.local_url);
   const toggle = () => screen.getByRole("switch", { name: "Show unrecognized folders" });
-  expect(screen.queryByText(folder.local_url) === null).toBe(true);
+  expect(screen.queryByText(folder.path) === null).toBe(true);
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle());
-  await screen.findByText(folder.local_url);
+  await screen.findByText(folder.path);
   expect(screen.getByText(project.local_url)).toBeTruthy();
-  await go(/Notes · Development/, folder.name);
+  expect(screen.queryByText(folder.local_url) === null).toBe(true);
+  const row = screen.getByText("Unrecognized folder").closest("li")!;
+  expect(row.dataset.project).toBe(folder.id);
+  expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  expect(within(row).getByRole("link").dataset.target).toBe("project");
+  await go(/Notes .*Unrecognized folder Details/, folder.name);
   fireEvent.click(button("Back"));
-  await screen.findByText(folder.local_url);
+  await screen.findByText(folder.path);
   expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect(
+    document.activeElement ===
+      screen.getByRole("link", { name: /Notes .*Unrecognized folder Details/ }),
+  ).toBe(true);
   fireEvent.click(toggle());
-  await waitFor(() => expect(screen.queryByText(folder.local_url) === null).toBe(true));
+  await waitFor(() => expect(screen.queryByText(folder.path) === null).toBe(true));
   expect(screen.getByText(project.local_url)).toBeTruthy();
 });
 
@@ -1555,5 +1565,6 @@ test("a watched folder appears when a marker arrives and the filter handles an e
   client.setQueryData(projectKeys.list(), [folder]);
   await screen.findByText("No projects detected");
   fireEvent.click(screen.getByRole("switch", { name: "Show unrecognized folders" }));
-  await screen.findByText(project.local_url);
+  await screen.findByText(project.path);
+  expect(screen.queryByText(project.local_url) === null).toBe(true);
 });

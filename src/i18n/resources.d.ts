@@ -941,6 +941,7 @@ export default interface Resources {
     "Unknown version": "Unknown version",
     "Unlink site": "Unlink site",
     "Unlink {{domain}} from {{server}}?": "Unlink {{domain}} from {{server}}?",
+    "Unrecognized folder": "Unrecognized folder",
     "Update": "Update",
     "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.": "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
     "Update Podman to {{minimum}} or later yourself, with the installer from podman.io, Homebrew on macOS or winget on Windows, then come back here.": "Update Podman to {{minimum}} or later yourself, with the installer from podman.io, Homebrew on macOS or winget on Windows, then come back here.",

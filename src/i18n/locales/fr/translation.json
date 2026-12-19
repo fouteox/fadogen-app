@@ -976,6 +976,7 @@
   "Unknown version": "Version inconnue",
   "Unlink {{domain}} from {{server}}?": "Délier {{domain}} du serveur {{server}} ?",
   "Unlink site": "Délier le site",
+  "Unrecognized folder": "Dossier non reconnu",
   "Update": "Mettre à jour",
   "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.": "Mettez vous-même Podman à jour vers {{minimum}} ou plus récent avec le gestionnaire de paquets de votre distribution, puis revenez ici.",
   "Update Podman to {{minimum}} or later yourself, with the installer from podman.io, Homebrew on macOS or winget on Windows, then come back here.": "Mettez vous-même Podman à jour vers {{minimum}} ou plus récent, avec l'installeur de podman.io, Homebrew sous macOS ou winget sous Windows, puis revenez ici.",

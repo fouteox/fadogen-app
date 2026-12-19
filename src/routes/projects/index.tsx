@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { FolderPlus, Plus, Folder } from "lucide-react";
+import { ChevronRight, FolderPlus, Plus, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
@@ -18,6 +18,7 @@ import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialo
 import { useProjects, useProjectActivity } from "@/hooks/queries/use-projects";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import {
+  isUnrecognizedFolder,
   projectLinks,
   projectListSearch,
   serverActivity,
@@ -46,7 +47,7 @@ function ProjectsPage() {
 
   const hasNoProjects = projects.length === 0;
   const restore = useProjectReturn(!error && !isFetching && !hasNoProjects);
-  const activity = useProjectActivity(!hasNoProjects);
+  const activity = useProjectActivity(entries.length > folderCount);
 
   const toolbarActions = (
     <>
@@ -114,10 +115,14 @@ function ProjectsPage() {
               aria-label={t("Local Projects")}
               className="min-h-0 flex-1 divide-y overflow-y-auto"
             >
-              {projects.map(({ id, name, local_url }) => (
-                <li key={id} className="px-4 py-2 text-sm wrap-anywhere">
-                  <strong>{name}</strong>
-                  <p className="text-muted-foreground">{local_url}</p>
+              {projects.map((project) => (
+                <li key={project.id} className="px-4 py-2 text-sm wrap-anywhere">
+                  <strong>{project.name}</strong>
+                  <p className="text-muted-foreground">
+                    {isUnrecognizedFolder(project, team?.deploymentSites)
+                      ? project.path
+                      : project.local_url}
+                  </p>
                 </li>
               ))}
             </ul>
@@ -143,15 +148,51 @@ function ProjectsPage() {
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <ul {...restore} aria-label={t("Local Projects")} className="divide-y divide-border/70">
-            {projects.map((project) => (
-              <ProjectRow
-                key={project.id}
-                project={project}
-                links={projectLinks(project.id, team?.deploymentSites)}
-                activity={serverActivity(project, activity.data?.[project.id])}
-                activityAvailable={activity.isSuccess}
-              />
-            ))}
+            {projects.map((project) =>
+              isUnrecognizedFolder(project, team?.deploymentSites) ? (
+                <li key={project.id} data-project={project.id} className="px-4 py-2">
+                  <Link
+                    data-target="project"
+                    to="/projects/$id"
+                    params={{ id: project.id }}
+                    className="group grid grid-cols-1 items-center gap-x-3 gap-y-1 rounded-md py-1 hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem]"
+                  >
+                    <span className="flex min-w-0 items-center gap-3 px-1">
+                      <Folder
+                        aria-hidden="true"
+                        className="h-5 w-9 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere">
+                          {project.name}
+                        </span>
+                        <span
+                          title={project.path}
+                          className="truncate-start text-xs text-muted-foreground group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere group-focus-visible:[direction:ltr]"
+                        >
+                          {project.path}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="px-1 text-[0.8125rem] text-muted-foreground">
+                      {t("Unrecognized folder")}
+                    </span>
+                    <span className="flex items-center gap-1 px-1 text-sm @min-[38rem]/projects:justify-self-end">
+                      {t("Details")}{" "}
+                      <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
+                    </span>
+                  </Link>
+                </li>
+              ) : (
+                <ProjectRow
+                  key={project.id}
+                  project={project}
+                  links={projectLinks(project.id, team?.deploymentSites)}
+                  activity={serverActivity(project, activity.data?.[project.id])}
+                  activityAvailable={activity.isSuccess}
+                />
+              ),
+            )}
           </ul>
         </div>
       )}
