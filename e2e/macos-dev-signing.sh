@@ -81,12 +81,12 @@ app=src-tauri/target/debug/fadogen
 run_fixture
 [[ "$(cat src-tauri/executed)" == write ]]
 codesign --verify --strict "$app"
-codesign -d -r- "$app" >"$tmp/first" 2>&1
+codesign -d -r- "$app" 2>&1 | grep '^designated => ' >"$tmp/first"
 grep -Fq 'identifier "app.fadogen.app.dev"' "$tmp/first"
 before=$(shasum -a 256 "$app")
 printf read >src-tauri/src/step
 run_fixture
 [[ "$(cat src-tauri/executed)" == read && "$before" != "$(shasum -a 256 "$app")" ]]
 codesign --verify --strict "$app"
-codesign -d -r- "$app" >"$tmp/second" 2>&1
+codesign -d -r- "$app" 2>&1 | grep '^designated => ' >"$tmp/second"
 diff "$tmp/first" "$tmp/second"
