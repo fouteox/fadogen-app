@@ -250,10 +250,10 @@ export function ProjectAddress({
             <span role="status" className="flex items-center gap-1.5 font-medium">
               <Globe className="size-3.5" />
               {ready
-                ? t("Link active")
+                ? t("Shared")
                 : serverStopped
-                  ? t("Link active · server stopped")
-                  : t("Link active · server unavailable")}
+                  ? t("Shared · server stopped")
+                  : t("Shared · server unavailable")}
             </span>
             <div className="flex min-w-0 flex-[1_1_15rem] items-center gap-1">
               <Tooltip>

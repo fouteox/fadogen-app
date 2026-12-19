@@ -63,11 +63,14 @@ test("a native PHP site opens directly and never offers to start shared PHP-FPM"
   const { client } = await mount(project, (c) => c.setQueryData(phpKeys.versions(), [php]));
   const opened: string[] = [];
   mockPlugins({ "plugin:opener|open_url": ({ url }) => void opened.push(url) });
-  const service = screen.getByRole("link", { name: "app · Development PHP" });
+  const service = screen.getByRole("link", { name: "app · Development Ready" });
   expect(service.getAttribute("href")).toBe("/projects/project?space=development");
-  expect(within(service).getByRole("img", { name: "PHP" }).getAttribute("fill")).toBe("#777BB4");
-  expect(service.querySelectorAll("svg")).toHaveLength(1);
+  expect(service.title).toBe("app · Development · Ready");
+  expect(within(service).getByText("app · Development").classList.contains("sr-only")).toBe(true);
   expect(service.textContent).not.toContain("PHP-FPM");
+  expect(screen.getByText("app.dev.localhost").title).toBe(project.local_url);
+  expect(within(service).queryByRole("img") === null).toBe(true);
+  expect(projectIcon("PHP").getAttribute("fill")).toBe("#777BB4");
   expect(service.classList.contains("text-muted-foreground")).toBe(true);
   expect(service.querySelector(".text-success") === null).toBe(true);
 
@@ -75,7 +78,7 @@ test("a native PHP site opens directly and never offers to start shared PHP-FPM"
   fireEvent.click(screen.getByRole("button", { name: "Open site app" }));
   await waitFor(() => expect(opened).toEqual(["https://app.dev.localhost"]));
   client.setQueryData(phpKeys.versions(), [{ ...php, fpm_status: "stopped" }]);
-  await screen.findByRole("link", { name: "app · Development PHP Stopped" });
+  await screen.findByRole("link", { name: "app · Development Stopped" });
   expect(screen.queryByRole("button", { name: "Start app" }) === null).toBe(true);
 });
 
@@ -86,8 +89,9 @@ test("a stopped Octane server uses the restart command instead of project proces
   );
   fireEvent.click(screen.getByRole("button", { name: "Start app" }));
   await screen.findByRole("button", { name: "Open site app" });
-  const running = screen.getByRole("link", { name: "app · Development PHP Running" });
+  const running = screen.getByRole("link", { name: "app · Development Running" });
   expect(running.classList.contains("text-success")).toBe(true);
+  projectIcon("PHP");
   expect(calls).toEqual([{ command: "restartNativeOctaneServer", args: { id: project.id } }]);
 });
 
@@ -107,7 +111,8 @@ test("a container awaiting data copy keeps the start gesture in the project", as
     );
   });
   screen.getByRole("link", { name: "Details app" });
-  screen.getByRole("link", { name: "app · Development PHP Stopped" });
+  projectIcon("PHP");
+  screen.getByRole("link", { name: "app · Development Stopped" });
   expect(screen.queryByRole("button", { name: "Start app" }) === null).toBe(true);
   client.setQueryData(modeKeys.projectContainerState(local.id), {
     ...pod,
@@ -123,26 +128,30 @@ test("project setup errors stay with the failing row", async () => {
   expect(document.activeElement?.getAttribute("href")).toBe("/projects/project?space=development");
 });
 
+function projectIcon(label: string) {
+  const identity = screen.getByRole("link", { name: /app.dev.localhost/ });
+  const icon = within(identity).getByRole("img", { name: label });
+  expect(screen.getAllByRole("img")).toHaveLength(1);
+  expect(icon.parentElement?.title).toBe(label);
+  expect(icon.parentElement?.classList.contains("shrink-0")).toBe(true);
+  expect(icon.getAttribute("viewBox")).toBe("0 0 24 24");
+  expect(icon.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
+  return icon;
+}
+
 test.each([
   ["laravel-rust", "Rust", "#000000"],
   ["laravel-go", "Go", "#00ADD8"],
   ["custom", "Custom", null],
-] as const)(
-  "%s identifies the project once in its development link",
-  async (server, label, fill) => {
-    await mount({ ...project, server, manual_port: server === "custom" ? 3000 : null }, () => {});
-    const development = screen.getByRole("link", { name: `app · Development ${label} Stopped` });
-    expect(development.getAttribute("title")).toBe(`Development · ${label}`);
-    const icon = within(development).getByRole("img", { name: label });
-    if (fill) expect(icon.getAttribute("fill")).toBe(fill);
-    else expect(icon.classList.contains("lucide-code-xml")).toBe(true);
-    expect(screen.getAllByRole("img")).toHaveLength(1);
-    expect(
-      screen.getByRole("link", { name: /app.dev.localhost/ }).querySelector("svg") === null,
-    ).toBe(true);
-    screen.getByRole("button", { name: "Start app" });
-  },
-);
+] as const)("%s identifies the language beside the project name", async (server, label, fill) => {
+  await mount({ ...project, server, manual_port: server === "custom" ? 3000 : null }, () => {});
+  const development = screen.getByRole("link", { name: "app · Development Stopped" });
+  expect(within(development).queryByRole("img") === null).toBe(true);
+  const icon = projectIcon(label);
+  if (fill) expect(icon.getAttribute("fill")).toBe(fill);
+  else expect(icon.classList.contains("lucide-code-xml")).toBe(true);
+  screen.getByRole("button", { name: "Start app" });
+});
 
 test("an unrecognized folder never claims to be PHP when it falls back to FPM", async () => {
   await mount(
@@ -150,7 +159,35 @@ test("an unrecognized folder never claims to be PHP when it falls back to FPM", 
     (c) => c.setQueryData(phpKeys.versions(), []),
     "fr",
   );
-  const link = screen.getByRole("link", { name: /Développement.*Personnalisé/ });
-  within(link).getByRole("img", { name: "Personnalisé" });
+  const link = screen.getByRole("link", { name: /Développement/ });
+  projectIcon("Personnalisé");
   expect(link.textContent).not.toContain("PHP");
+});
+
+test("the public sharing label follows the project name and disappears when the tunnel closes", async () => {
+  const local = {
+    ...project,
+    name: "ma-boutique",
+    local_url: "http://ma-boutique.dev.localhost:8080",
+  };
+  const { client } = await mount(
+    local,
+    (c) => {
+      c.setQueryData(phpKeys.versions(), []);
+      c.setQueryData(tunnelKeys.statuses(), {
+        [local.id]: { status: "running", url: "https://preview.example.org" },
+      });
+    },
+    "fr",
+  );
+  const identity = screen.getByRole("link", {
+    name: /ma-boutique Partagé http:\/\/ma-boutique.dev.localhost:8080/,
+  });
+  const name = within(identity).getByText("ma-boutique");
+  const shared = within(identity).getByText("Partagé");
+  expect(name.nextElementSibling === shared).toBe(true);
+  expect(shared.title).toBe("Partagé publiquement");
+  expect(within(identity).getByText("ma-boutique.dev.localhost:8080").title).toBe(local.local_url);
+  client.setQueryData(tunnelKeys.statuses(), {});
+  await waitFor(() => expect(shared.isConnected).toBe(false));
 });

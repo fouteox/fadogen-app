@@ -49,7 +49,7 @@ export function StateIcon({ state }: { state: IndicatorState }) {
     starting: [LoaderCircle, t("Starting"), "text-info motion-safe:animate-spin"],
     removing: [CircleAlert, t("Removal pending"), "text-warning"],
     linked: [Link2, t("Linked"), "text-info"],
-    shared: [Globe, t("Link active"), "text-violet-700 dark:text-violet-300"],
+    shared: [Globe, t("Shared"), "text-violet-700 dark:text-violet-300"],
     unlinked: [Circle, t("Server not linked"), "text-muted-foreground"],
     unknown: [CircleHelp, t("Unknown"), "text-muted-foreground"],
   } as const;
