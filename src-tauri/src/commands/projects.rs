@@ -13,6 +13,7 @@ use crate::domain::projects::generation::{
     emit_generation_progress, resolve_env_service_ports,
 };
 use crate::domain::projects::generation::{delivery, laravel_cli};
+use crate::domain::projects::listing::ProjectListEntry;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::domain::projects::server::ProjectServer;
@@ -105,10 +106,10 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     deletion::remove_watched_directory(id, state).await
 }
 
-/// Lists all projects.
+/// Lists all projects and marks unrecognized watched folders.
 #[tauri::command]
-pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
-    Ok(state.projects.service.list_projects().await?)
+pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectListEntry>> {
+    Ok(state.projects.service.list_entries().await?)
 }
 
 /// Gets a single project by ID.

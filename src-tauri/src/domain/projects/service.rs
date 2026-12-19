@@ -58,6 +58,11 @@ impl ProjectService {
         self.project_repo.get_all().await
     }
 
+    /// The UI can reveal all entries, including unrecognized folders.
+    pub async fn list_entries(&self) -> Result<Vec<super::listing::ProjectListEntry>> {
+        self.project_repo.list_entries().await
+    }
+
     /// Gets a project by ID.
     pub async fn get_project(&self, id: &str) -> Result<Project> {
         self.project_repo.get_by_id(id).await
