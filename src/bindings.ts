@@ -1175,7 +1175,7 @@ setting: string;
  */
 command: string };
 
-export type Ide = "vscode" | "cursor" | "phpstorm";
+export type Ide = "vscode" | "vscodium" | "cursor" | "windsurf" | "zed" | "sublimetext" | "phpstorm" | "webstorm" | "goland" | "rustrover" | "intellijidea";
 
 export type IdeInfo = {
 	id: Ide,

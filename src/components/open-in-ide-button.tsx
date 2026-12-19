@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, ChevronDown, Check } from "lucide-react";
+import { ChevronDown, Check } from "lucide-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,7 @@ import { useInstalledIdes } from "@/hooks/queries/use-ide";
 import { openInIde } from "@/lib/api";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/lib/utils";
+import { IdeIcon } from "./ide-icon";
 import type { IdeInfo } from "@/types";
 
 interface OpenInIdeButtonProps {
@@ -37,6 +38,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
       return true;
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to open editor")));
+      void editors.refetch();
       return false;
     }
   };
@@ -51,8 +53,9 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
     }
   };
 
-  if (editors.isLoading) return <span role="status">{t("Loading...")}</span>;
-  if (editors.isError && !installedIdes.length)
+  if (editors.isLoading || (editors.isFetching && !editors.isFetchedAfterMount))
+    return <span role="status">{t("Loading...")}</span>;
+  if (editors.isError)
     return (
       <Button variant="outline" size="sm" onClick={() => editors.refetch()}>
         {t("Retry")}
@@ -80,7 +83,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
                 className="min-w-0 shrink rounded-r-none"
                 onClick={() => handleOpen(preferredInstalled)}
               >
-                <ArrowUpRight aria-hidden className="size-3.5" />
+                <IdeIcon ide={preferredInstalled.id} />
                 <span className="truncate">{preferredInstalled.displayName}</span>
               </Button>
             }
@@ -88,7 +91,11 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
           <TooltipContent className="wrap-anywhere">{label}</TooltipContent>
         </Tooltip>
       )}
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) void editors.refetch({ cancelRefetch: false });
+        }}
+      >
         <DropdownMenuTrigger
           render={
             <Button
@@ -102,13 +109,18 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
             </Button>
           }
         />
-        <DropdownMenuContent align="end">
-          {installedIdes.map((ide) => (
-            <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
-              {ide.id === preferredIde && <Check className="size-3.5" />}
-              <span className="wrap-anywhere">{ide.displayName}</span>
-            </DropdownMenuItem>
-          ))}
+        <DropdownMenuContent align="end" className="min-w-44">
+          {editors.isFetching ? (
+            <DropdownMenuItem disabled>{t("Loading...")}</DropdownMenuItem>
+          ) : (
+            installedIdes.map((ide) => (
+              <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
+                <IdeIcon ide={ide.id} />
+                <span className="wrap-anywhere">{ide.displayName}</span>
+                {ide.id === preferredIde && <Check aria-hidden className="ml-auto size-3.5" />}
+              </DropdownMenuItem>
+            ))
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

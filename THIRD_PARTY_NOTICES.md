@@ -222,7 +222,10 @@ in the Ubuntu archive.
 
 ## Brand icons
 
-The technology and provider icons in [src/components/icons.tsx](src/components/icons.tsx) come
-from [Simple Icons](https://simpleicons.org), released under CC0-1.0. The names and logos remain
+The technology and provider icons in [src/components/icons.tsx](src/components/icons.tsx)
+and the [editor icons](src/components/ide-icon.tsx) come from [Simple Icons](https://simpleicons.org),
+released under CC0-1.0. Editor paths and colors use [16.41.0](https://github.com/simple-icons/simple-icons/tree/16.41.0).
+Visual Studio Code uses [11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0).
+RustRover uses the JetBrains mark. The names and logos remain
 trademarks of their owners. Fadogen shows them to identify the software and services it works
 with, and their use implies no affiliation or endorsement.

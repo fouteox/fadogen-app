@@ -871,6 +871,7 @@ test("a local project opens from its row and exposes only the current tunnel lin
     handlers: {
       ...workspace,
       projectActivity: () => ({}),
+      detectInstalledIdes: () => editors,
       startQuickTunnel: () => proxy.promise,
       stopQuickTunnel: () => stopped.promise,
     },
@@ -959,6 +960,7 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
       planNativeSwitch: () => EMPTY_NATIVE_PLAN,
       setProjectMode: () => null,
       updateProject: () => ({ ...local, php_version: "8.4" }),
+      detectInstalledIdes: () => editors,
       updateSettings: () => ({ ...SETTINGS, preferredIde: "vscode" }),
       openInIde: () => null,
       setSharingPassword: () => null,

@@ -22,6 +22,8 @@ pub async fn detect_installed_ides() -> Vec<IdeInfo> {
 }
 
 #[tauri::command]
-pub fn open_in_ide(ide: Ide, path: String) -> Result<()> {
-    ide.open(&path)
+pub async fn open_in_ide(ide: Ide, path: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || ide.open(&path))
+        .await
+        .map_err(std::io::Error::other)?
 }
