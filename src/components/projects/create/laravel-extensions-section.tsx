@@ -5,7 +5,12 @@ import { withForm } from "@/hooks/form";
 import { useNativeBuilds } from "@/hooks/queries/use-mode";
 import { nativeBuildWarning } from "@/lib/native-builds";
 import { isWindows } from "@/lib/platform";
-import { choices, driverFields, needsRedis } from "@/lib/schemas/laravel-extensions";
+import {
+  canQueueSearch,
+  choices,
+  driverFields,
+  needsRedis,
+} from "@/lib/schemas/laravel-extensions";
 import {
   databaseOptions,
   modeOptions,
@@ -25,6 +30,7 @@ export const LaravelExtensionsSection = withForm({
     const supportsOctane = useStore(form.store, (s) => s.values.phpVersion !== "8.2") && php;
     const features = laravelFeatureDefs(t);
     const labels = {
+      logChannel: t("Log channel"),
       cacheStore: t("Cache"),
       sessionDriver: t("Sessions"),
       queueConnection: t("Queue"),
@@ -91,6 +97,34 @@ export const LaravelExtensionsSection = withForm({
                 )}
               />
             )}
+            {!php && (
+              <form.AppField
+                name="extra.runtime"
+                children={(field) => (
+                  <field.OptionCardGroupField
+                    label={t("Execution mode")}
+                    columns={3}
+                    options={[
+                      {
+                        value: "watch",
+                        label: t("Live reload"),
+                        description: t("Restart the Laravel server when source files change"),
+                      },
+                      {
+                        value: "direct",
+                        label: t("Direct"),
+                        description: t("Run the Laravel server without a file watcher"),
+                      },
+                      {
+                        value: "release",
+                        label: t("Optimized"),
+                        description: t("Run the optimized build without a file watcher"),
+                      },
+                    ]}
+                  />
+                )}
+              />
+            )}
             {supportsOctane && (
               <form.AppField
                 name="extra.octane"
@@ -123,6 +157,42 @@ export const LaravelExtensionsSection = withForm({
                 )}
               />
             ))}
+            {!php && (
+              <form.AppField
+                name="extra.sms"
+                children={(field) => (
+                  <field.OptionCardGroupField
+                    label="SMS"
+                    columns={3}
+                    options={[
+                      { value: "default", label: t("CLI default") },
+                      { value: "log", label: "log" },
+                      { value: "telnyx", label: "Telnyx" },
+                    ]}
+                  />
+                )}
+              />
+            )}
+            <form.AppField
+              name="extra.encryptSessions"
+              children={(field) => (
+                <field.FeatureCardField
+                  label={t("Encrypt sessions")}
+                  description="SESSION_ENCRYPT=true"
+                />
+              )}
+            />
+            {canQueueSearch(extra.search, extra.queueConnection) && (
+              <form.AppField
+                name="extra.queueSearch"
+                children={(field) => (
+                  <field.FeatureCardField
+                    label={t("Queue search indexing")}
+                    description={php ? "SCOUT_QUEUE=true" : "SEARCH_QUEUE=true"}
+                  />
+                )}
+              />
+            )}
             {needsRedis(extra) && (
               <form.AppField
                 name="extra.valkey"

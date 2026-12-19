@@ -1358,6 +1358,11 @@ export type LaravelExtensions_Deserialize = {
 	octane: boolean,
 	horizon: boolean,
 	ssr: boolean,
+	runtime?: string | null,
+	logChannel?: string | null,
+	sms?: string | null,
+	encryptSessions?: boolean | null,
+	queueSearch?: boolean | null,
 	outdatedDatastoreChoices?: OutdatedDatastoreChoices,
 };
 
@@ -1380,6 +1385,11 @@ export type LaravelExtensions_Serialize = {
 	octane: boolean,
 	horizon: boolean,
 	ssr: boolean,
+	runtime: string | null,
+	logChannel: string | null,
+	sms: string | null,
+	encryptSessions: boolean | null,
+	queueSearch: boolean | null,
 	outdatedDatastoreChoices: OutdatedDatastoreChoices,
 };
 

@@ -2,6 +2,11 @@ import { z } from "zod/v4";
 import type { LaravelExtensions_Deserialize, OutdatedDatastoreChoices } from "@/bindings";
 
 export const drivers = {
+  logChannel: {
+    common: ["default", "stderr", "daily"],
+    php: ["stack", "single", "monthly", "slack", "papertrail", "syslog", "errorlog", "null"],
+    compiled: ["stdout", "stderr,daily", "laravel-cloud-socket"],
+  },
   cacheStore: {
     common: ["default", "database", "redis", "failover"],
     php: ["file", "storage", "array", "octane", "memcached", "dynamodb"],
@@ -43,6 +48,11 @@ export function choices(field: DriverField, php: boolean, octane: boolean): stri
 
 export const extensionSchema = z.object({
   enabled: z.boolean(),
+  logChannel: z.string(),
+  sms: z.enum(["default", "log", "telnyx"]),
+  runtime: z.enum(["watch", "direct", "release"]),
+  queueSearch: z.boolean(),
+  encryptSessions: z.boolean(),
   mode: z.enum(["native", "container"]),
   database: z.enum(["sqlite", "mysql", "mariadb", "postgresql"]),
   cacheStore: z.string(),
@@ -62,6 +72,11 @@ export const extensionSchema = z.object({
 type ExtensionForm = z.infer<typeof extensionSchema>;
 export const extensionDefaults: ExtensionForm = {
   enabled: false,
+  logChannel: "default",
+  sms: "default",
+  runtime: "watch",
+  queueSearch: false,
+  encryptSessions: false,
   mode: "native",
   database: "postgresql",
   cacheStore: "default",
@@ -88,6 +103,13 @@ export function needsRedis(
   );
 }
 
+export function canQueueSearch(search: string, queue: string) {
+  return (
+    ["typesense", "meilisearch", "algolia", "turbopuffer"].includes(search) &&
+    !["sync", "discard"].includes(queue)
+  );
+}
+
 export function laravelExtensions(
   values: { extra: ExtensionForm; framework: string; phpVersion: string; cliDatabase: string },
   outdatedDatastoreChoices?: OutdatedDatastoreChoices,
@@ -103,12 +125,21 @@ export function laravelExtensions(
     sessionDriver: active("sessionDriver"),
     queueConnection: active("queueConnection"),
   };
+  const logChannel = active("logChannel");
+  const search = active("search");
   return {
     ...connection,
+    ...(logChannel !== "default" ? { logChannel } : {}),
+    ...(extra.encryptSessions ? { encryptSessions: true } : {}),
+    ...(extra.queueSearch && canQueueSearch(search, connection.queueConnection)
+      ? { queueSearch: true }
+      : {}),
+    ...(!php && extra.runtime !== "watch" ? { runtime: extra.runtime } : {}),
+    ...(!php && extra.sms !== "default" ? { sms: extra.sms } : {}),
     mode: php && values.cliDatabase !== "sqlsrv" ? extra.mode : "native",
     ...(php ? {} : { database: extra.database }),
     broadcast: active("broadcast"),
-    search: active("search"),
+    search,
     disk: active("disk"),
     mailer: active("mailer"),
     valkey: needsRedis(connection) && extra.valkey,

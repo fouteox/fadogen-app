@@ -21,7 +21,7 @@ for (const framework of ["laravel", "rust", "go"] as const) {
           extra: { ...extra, [key]: driver, octane: php },
         });
         expect(request).toMatchObject(plain);
-        expect(request.extensions?.[key]).toBe(driver);
+        expect(request.extensions?.[key] ?? "default").toBe(driver);
       }
     }
   });
@@ -91,4 +91,32 @@ test("stale PHP and compiled settings never leak into a different execution mode
       extra: { ...mixed, queueConnection: "redis" },
     }),
   ).toEqual([]);
+});
+
+test("the selected search and queue drivers decide whether queued indexing is available", () => {
+  for (const framework of ["laravel", "go", "rust"] as const) {
+    const php = framework === "laravel";
+    for (const search of choices("search", php, false)) {
+      for (const queueConnection of choices("queueConnection", php, false)) {
+        const request = toLaravelCliRequest({
+          ...base,
+          framework,
+          extra: {
+            ...extra,
+            queueConnection,
+            search,
+            queueSearch: true,
+            runtime: "release",
+            sms: "telnyx",
+          },
+        });
+        const indexed =
+          ["typesense", "meilisearch", "algolia", "turbopuffer"].includes(search) &&
+          !["discard", "sync"].includes(queueConnection);
+        expect(request.extensions?.queueSearch).toBe(indexed ? true : undefined);
+        expect(request.extensions?.runtime).toBe(php ? undefined : "release");
+        expect(request.extensions?.sms).toBe(php ? undefined : "telnyx");
+      }
+    }
+  }
 });

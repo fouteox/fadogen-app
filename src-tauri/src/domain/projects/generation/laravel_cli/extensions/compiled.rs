@@ -104,6 +104,17 @@ pub(super) fn scripts(
         .get_mut("scripts")
         .and_then(|s| s.as_object_mut())
         .ok_or_else(|| invalid("Missing Laravel npm scripts"))?;
+    let command = match (language, extra.runtime.as_deref()) {
+        (Language::Rust, Some("direct")) => Some("cargo run --quiet --"),
+        (Language::Rust, Some("release")) => Some("cargo run --quiet --release --"),
+        (Language::Go, Some("direct")) => Some("go run ."),
+        (Language::Go, Some("release")) => Some("go run -trimpath -ldflags=\"-s -w\" ."),
+        _ => None,
+    };
+    if let Some(program) = command {
+        scripts.insert("dev:server".into(), program.into());
+        scripts.insert("dev:queue".into(), format!("{program} queue:work").into());
+    }
     let mut jobs = vec!["server"];
     if matches!(extra.queue_connection.as_str(), "discard" | "sync") {
         scripts.remove("dev:queue");
@@ -111,12 +122,15 @@ pub(super) fn scripts(
         jobs.push("queue");
     }
     if extra.scheduler {
-        let schedule = if language == Language::Rust {
-            "cargo run --quiet -- schedule:work"
+        let program = command.unwrap_or(if language == Language::Rust {
+            "cargo run --quiet --"
         } else {
-            "go run . schedule:work"
-        };
-        scripts.insert("dev:schedule".into(), schedule.into());
+            "go run ."
+        });
+        scripts.insert(
+            "dev:schedule".into(),
+            format!("{program} schedule:work").into(),
+        );
         jobs.push("schedule");
     }
     jobs.push("vite");
@@ -166,16 +180,13 @@ impl Installation<'_> {
         }
         if db == Database::Sqlite {
             fs::create_dir_all(root.join("storage/app"))?;
-            use std::io::Write;
-            let mut ignore = fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(root.join(".gitignore"))?;
-            writeln!(ignore, "\n/storage/**/database.sqlite*")?;
         }
         values.extend(database_values(language, db, self.ports, self.url));
         packages::update_project_env(root, values, "Laravel configuration").await?;
-        if extra.scheduler || matches!(extra.queue_connection.as_str(), "sync" | "discard") {
+        if matches!(extra.runtime.as_deref(), Some("direct" | "release"))
+            || extra.scheduler
+            || matches!(extra.queue_connection.as_str(), "sync" | "discard")
+        {
             let path = root.join("package.json");
             fs::write(
                 &path,

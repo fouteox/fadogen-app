@@ -582,6 +582,9 @@ for (const language of ["rust", "go", "php"] as const) {
       for (const value of ["mysql", "sqlite", "postgresql", "mariadb"])
         choose("extra.database", value);
       fireEvent.click(screen.getByText("Inertia SSR"));
+      choose("extra.runtime", "direct");
+      choose("extra.runtime", "release");
+      choose("extra.sms", "telnyx");
       choose("extra.cacheStore", "memory");
     }
     choose("extra.queueConnection", "redis");
@@ -591,6 +594,9 @@ for (const language of ["rust", "go", "php"] as const) {
     choose("extra.broadcast", "reverb");
     choose("extra.disk", "garage");
     choose("extra.search", "typesense");
+    fireEvent.click(screen.getByText(php ? "SCOUT_QUEUE=true" : "SEARCH_QUEUE=true"));
+    fireEvent.click(screen.getByText("SESSION_ENCRYPT=true"));
+    choose("extra.logChannel", "daily");
     choose("extra.sessionDriver", "file");
     choose("extra.mailer", "log");
     enable();
@@ -631,6 +637,10 @@ for (const language of ["rust", "go", "php"] as const) {
             horizon: php,
             octane: php,
             ssr: !php,
+            encryptSessions: true,
+            queueSearch: true,
+            logChannel: "daily",
+            ...(php ? {} : { runtime: "release", sms: "telnyx" }),
             scheduler: true,
             broadcast: "reverb",
             search: "typesense",

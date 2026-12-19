@@ -79,7 +79,7 @@ async fn compare_real_laravel_starters() {
             "mode":"native","cacheStore":"database","sessionDriver":"file",
             "queueConnection":"sync","valkey":false,"scheduler":true,
             "broadcast":"log","search":"default","disk":"local","mailer":"log",
-            "octane":false,"horizon":false,"ssr":false
+            "octane":false,"horizon":false,"ssr":!php,"encryptSessions":true,"logChannel":"stderr"
         }))
         .unwrap(),
     );
@@ -130,6 +130,17 @@ async fn compare_real_laravel_starters() {
     for task in ["migrate:status", "schedule:list", "cache:clear"] {
         check_command(&actual, request.language, &[task]);
     }
+    check_health(&actual, request.language).await;
+    if !php {
+        let mut npm = silent_cmd(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        let result = npm
+            .current_dir(&actual)
+            .args(["run", "build:ssr"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "SSR build failed: {result:?}");
+        assert!(actual.join("bootstrap/ssr/app.js").is_file());
+    }
     assert!(fs::metadata(actual.join(database)).unwrap().len() > 0);
     let scripts =
         fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
@@ -161,24 +172,26 @@ async fn compare_real_laravel_starters() {
                     engine
                 }
                 .into();
-            } else {
-                let file = if request.language == Language::Go {
-                    "bootstrap/app.go"
-                } else {
-                    "Cargo.toml"
-                };
-                fs::copy(expected.join(file), actual.join(file)).unwrap();
-                fs::copy(expected.join("package.json"), actual.join("package.json")).unwrap();
             }
-            fs::copy(expected.join(".env"), actual.join(".env")).unwrap();
-            if php {
-                fs::copy(expected.join("composer.json"), actual.join("composer.json")).unwrap();
+            // Each driver starts from the original dependencies. In particular
+            // go mod tidy drops PostgreSQL when the SQLite starter is built.
+            let reset: &[&str] = match request.language {
+                Language::Go => &["bootstrap/app.go", "go.mod", "go.sum", "package.json"],
+                Language::Rust => &["Cargo.toml", "Cargo.lock", "package.json"],
+                Language::Php => &["composer.json", "bootstrap/app.php"],
+            };
+            for file in reset.iter().copied().chain([".env"]) {
+                fs::copy(expected.join(file), actual.join(file)).unwrap();
             }
             let extra = request.extensions.as_mut().unwrap();
             if !php {
                 extra.database = Some(serde_json::from_value(serde_json::json!(engine)).unwrap());
             }
             extra.queue_connection = "redis".into();
+            if !php {
+                extra.runtime = Some("direct".into());
+                extra.sms = Some("log".into());
+            }
             extra.session_driver = "redis".into();
             extra.cache_store = "redis".into();
             let ports = EnvServicePorts {
@@ -205,6 +218,7 @@ async fn compare_real_laravel_starters() {
             if php {
                 check_command(&actual, request.language, &["migrate", "--force"]);
             }
+            check_health(&actual, request.language).await;
             check_command(&actual, request.language, &["migrate:status"]);
             check_command(&actual, request.language, &["cache:clear"]);
             check_command(
@@ -232,4 +246,61 @@ fn check_command(root: &Path, language: Language, args: &[&str]) {
     };
     let result = command.current_dir(root).args(args).output().unwrap();
     assert!(result.status.success(), "{language:?} {args:?}: {result:?}");
+}
+
+async fn check_health(root: &Path, language: Language) {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    let mut command = match language {
+        Language::Php => {
+            let mut command = silent_cmd("php");
+            command
+                .arg("-S")
+                .arg(address.to_string())
+                .arg("public/index.php");
+            command
+        }
+        Language::Go => silent_cmd(root.join(if cfg!(windows) { "app.exe" } else { "app" })),
+        Language::Rust => silent_cmd(root.join("target/debug").join(if cfg!(windows) {
+            "demo.exe"
+        } else {
+            "demo"
+        })),
+    };
+    command
+        .current_dir(root)
+        .env("SERVER_HOST", "127.0.0.1")
+        .env("SERVER_PORT", address.port().to_string());
+    drop(socket);
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let response = silent_cmd("curl")
+        .args([
+            "--noproxy",
+            "*",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--retry-connrefused",
+            "--retry",
+            "5",
+            "--retry-delay",
+            "1",
+            "--max-time",
+            "5",
+            "--write-out",
+            "%{http_code}",
+            "--output",
+            "-",
+        ])
+        .arg(format!("http://{address}/up"))
+        .output()
+        .unwrap();
+    let _ = child.kill().await;
+    assert!(
+        response.status.success() && response.stdout.ends_with(b"200"),
+        "{language:?} /up: {response:?}"
+    );
 }

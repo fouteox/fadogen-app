@@ -47,6 +47,11 @@ pub struct LaravelExtensions {
     pub octane: bool,
     pub horizon: bool,
     pub ssr: bool,
+    pub runtime: Option<String>,
+    pub log_channel: Option<String>,
+    pub sms: Option<String>,
+    pub encrypt_sessions: Option<bool>,
+    pub queue_search: Option<bool>,
     #[serde(default)]
     pub outdated_datastore_choices: OutdatedDatastoreChoices,
 }

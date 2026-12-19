@@ -41,6 +41,41 @@ impl LaravelExtensions {
     }
 }
 
+// The broadcasting installer writes imports even with --without-node.
+// Keep a deployable package.json when the user skipped local Node entirely.
+pub(super) fn echo_manifest(content: &str) -> Result<String> {
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(content).map_err(|e| invalid(&e.to_string()))?;
+    let has = |package: &str| {
+        ["dependencies", "devDependencies"]
+            .iter()
+            .any(|key| manifest[*key].get(package).is_some())
+    };
+    let mut packages = vec![("laravel-echo", "^2.6.3"), ("pusher-js", "^8.6.0")];
+    if has("vue") {
+        packages.push(("@laravel/echo-vue", "^2.6.3"));
+    } else if has("react") {
+        packages.push(("@laravel/echo-react", "^2.6.3"));
+    }
+    packages.retain(|(name, _)| !has(name));
+    if packages.is_empty() {
+        return Ok(content.into());
+    }
+    let dev = manifest
+        .as_object_mut()
+        .ok_or_else(|| invalid("Invalid package.json"))?
+        .entry("devDependencies")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("Invalid devDependencies"))?;
+    for (name, version) in packages {
+        dev.insert(name.into(), version.into());
+    }
+    serde_json::to_string_pretty(&manifest)
+        .map(|s| s + "\n")
+        .map_err(|e| invalid(&e.to_string()))
+}
+
 impl Installation<'_> {
     pub(super) async fn php(
         &self,
@@ -100,19 +135,19 @@ impl Installation<'_> {
             runner
                 .run(cmd, "Laravel Reverb", Some(self.emitter))
                 .await?;
-            if options.node != "no-node" && root.join("package.json").is_file() {
-                let mut npm = crate::infra::command::silent_cmd(if cfg!(windows) {
-                    "npm.cmd"
-                } else {
-                    "npm"
-                });
-                npm.current_dir(root).env("PATH", self.path).args([
-                    "install",
-                    "--ignore-scripts",
-                    "laravel-echo",
-                    "pusher-js",
+            let manifest = root.join("package.json");
+            if manifest.is_file() {
+                let content = std::fs::read_to_string(&manifest)?;
+                let updated = echo_manifest(&content)?;
+                if updated != content {
+                    std::fs::write(manifest, updated)?;
+                }
+                values.extend([
+                    ("VITE_REVERB_APP_KEY", r#""${REVERB_APP_KEY}""#.into()),
+                    ("VITE_REVERB_HOST", r#""${REVERB_HOST}""#.into()),
+                    ("VITE_REVERB_PORT", r#""${REVERB_PORT}""#.into()),
+                    ("VITE_REVERB_SCHEME", r#""${REVERB_SCHEME}""#.into()),
                 ]);
-                runner.run(npm, "Laravel Echo", Some(self.emitter)).await?;
             }
         }
         if extra.search != "default" {
@@ -131,6 +166,23 @@ impl Installation<'_> {
             proxies::configure_trusted_proxies(root).await?;
         }
         vite::configure_https(root, &tooling.server_cert, &tooling.server_key).await?;
+        if extra.broadcast == "reverb"
+            && options.node != "no-node"
+            && root.join("package.json").is_file()
+        {
+            for args in [
+                vec!["install", "--ignore-scripts"],
+                vec!["run", "--if-present", "build"],
+            ] {
+                let mut npm = crate::infra::command::silent_cmd(if cfg!(windows) {
+                    "npm.cmd"
+                } else {
+                    "npm"
+                });
+                npm.current_dir(root).env("PATH", self.path).args(args);
+                runner.run(npm, "Laravel Echo", Some(self.emitter)).await?;
+            }
+        }
         // Never run an existing project's migrations as a side effect of --force.
         if self.native.is_some() && !options.force {
             migrations::run_migrations(runner, tooling, root, self.emitter).await?;

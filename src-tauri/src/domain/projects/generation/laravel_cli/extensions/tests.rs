@@ -329,3 +329,191 @@ fn workers_and_scheduler_follow_the_queue_driver() {
         }
     }
 }
+
+#[test]
+fn application_settings_require_valid_providers_and_runtime_options() {
+    for language in ["go", "rust", "php"] {
+        let php = language == "php";
+        let req = request(
+            language,
+            json!({"encryptSessions":true,"search":"typesense","queueSearch":true,"logChannel":"daily"}),
+        );
+        req.args().unwrap();
+        let extra = req.extensions.unwrap();
+        let env: BTreeMap<_, _> = extra
+            .settings(req.language, &ports(), URL)
+            .into_iter()
+            .collect();
+        assert_eq!(env["SESSION_ENCRYPT"], "true");
+        assert_eq!(env["LOG_CHANNEL"], "daily");
+        assert_eq!(
+            env[if php { "SCOUT_QUEUE" } else { "SEARCH_QUEUE" }],
+            "true"
+        );
+        for options in [
+            json!({"runtime":"shell"}),
+            json!({"sms":"unknown"}),
+            json!({"logChannel":"daily\nRUN bad"}),
+            json!({"queueSearch":true}),
+            json!({"search":"typesense","queueSearch":true,"queueConnection":"sync"}),
+        ] {
+            assert!(request(language, options).args().is_err());
+        }
+        for channel in [
+            "default",
+            "daily",
+            "stderr",
+            "single",
+            "stack",
+            "monthly",
+            "slack",
+            "papertrail",
+            "syslog",
+            "errorlog",
+            "null",
+            "stdout",
+            "stderr,daily",
+            "laravel-cloud-socket",
+        ] {
+            let expected = match channel {
+                "default" | "daily" | "stderr" => true,
+                "stdout" | "stderr,daily" | "laravel-cloud-socket" => !php,
+                _ => php,
+            };
+            assert_eq!(
+                request(language, json!({"logChannel":channel}))
+                    .args()
+                    .is_ok(),
+                expected
+            );
+        }
+        for sender in ["log", "telnyx"] {
+            let req = request(language, json!({"sms":sender}));
+            assert_eq!(req.args().is_ok(), !php);
+            if !php {
+                let mut recipe = String::new();
+                req.extensions
+                    .unwrap()
+                    .delivery(req.language, &mut recipe, &mut String::new());
+                assert!(recipe.contains(&format!("ENV SMS_SENDER={sender}\n")));
+            }
+        }
+        for mode in ["watch", "direct", "release"] {
+            let req = request(language, json!({"runtime":mode,"scheduler":true}));
+            assert_eq!(req.args().is_ok(), !php);
+            if php {
+                continue;
+            }
+            let package = compiled::scripts(
+                r#"{"scripts":{"dev:server":"watcher","dev:queue":"worker","dev:vite":"vp dev"}}"#,
+                req.language,
+                &req.extensions.unwrap(),
+            )
+            .unwrap();
+            let package = serde_json::from_str::<Value>(&package).unwrap();
+            let scripts = &package["scripts"];
+            if mode == "watch" {
+                assert_eq!(scripts["dev:server"], "watcher");
+            } else {
+                let command = scripts["dev:server"].as_str().unwrap();
+                assert_eq!(command.starts_with("cargo"), language == "rust");
+                assert_eq!(
+                    command.contains("--release") || command.contains("-trimpath"),
+                    mode == "release"
+                );
+                assert_eq!(scripts["dev:queue"], format!("{command} queue:work"));
+                assert_eq!(scripts["dev:schedule"], format!("{command} schedule:work"));
+            }
+        }
+    }
+}
+
+#[test]
+fn composer_dependencies_cover_selected_adapters_without_unrelated_packages() {
+    assert!(
+        request("php", json!({}))
+            .extensions
+            .unwrap()
+            .composer_packages()
+            .is_empty()
+    );
+    for (key, option, package) in [
+        ("disk", "garage", "league/flysystem-aws-s3-v3:^3.0"),
+        ("disk", "s3", "league/flysystem-aws-s3-v3:^3.0"),
+        ("search", "typesense", "typesense/typesense-php"),
+        ("search", "database", "laravel/scout"),
+        ("search", "meilisearch", "meilisearch/meilisearch-php"),
+        ("search", "algolia", "algolia/algoliasearch-client-php"),
+        ("mailer", "postmark", "symfony/postmark-mailer"),
+        ("mailer", "roundrobin", "symfony/postmark-mailer"),
+        ("mailer", "resend", "resend/resend-php"),
+        ("mailer", "ses", "aws/aws-sdk-php"),
+        ("queueConnection", "sqs", "aws/aws-sdk-php"),
+        ("queueConnection", "beanstalkd", "pda/pheanstalk"),
+        ("sessionDriver", "dynamodb", "aws/aws-sdk-php"),
+        ("cacheStore", "dynamodb", "aws/aws-sdk-php"),
+    ] {
+        let req = request("php", json!({(key):option}));
+        req.args().unwrap();
+        let packages = req.extensions.unwrap().composer_packages();
+        assert!(packages.contains(&package));
+        assert_eq!(packages.contains(&"laravel/scout"), key == "search");
+    }
+}
+
+#[test]
+fn echo_handles_react_vue_plain_javascript_and_existing_constraints() {
+    for (framework, adapter) in [
+        ("react", "@laravel/echo-react"),
+        ("vue", "@laravel/echo-vue"),
+        ("svelte", ""),
+    ] {
+        let package = json!({"dependencies":{(framework):"*","pusher-js":"^8.1.0"},"scripts":{"build":"vite build"}});
+        let installed = php::echo_manifest(&package.to_string()).unwrap();
+        let result = serde_json::from_str::<Value>(&installed).unwrap();
+        assert_eq!(result["dependencies"], package["dependencies"]);
+        assert_eq!(result["scripts"], package["scripts"]);
+        assert!(result["devDependencies"]["laravel-echo"].is_string());
+        assert!(result["devDependencies"]["pusher-js"].is_null());
+        for name in ["@laravel/echo-react", "@laravel/echo-vue"] {
+            assert_eq!(result["devDependencies"][name].is_string(), adapter == name);
+        }
+        assert_eq!(php::echo_manifest(&installed).unwrap(), installed);
+    }
+    assert!(php::echo_manifest("[]").is_err());
+}
+
+#[tokio::test]
+async fn deferred_echo_rebuilds_the_lock_and_ignores_local_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let req = request(
+        "php",
+        json!({"broadcast":"reverb","octane":true,"scheduler":true,"queueConnection":"sync"}),
+    );
+    for (file, content) in [
+        (".env", "APP_KEY=sensitive"),
+        (".gitignore", "!.env"),
+        ("package-lock.json", "{}"),
+        ("package.json", r#"{"scripts":{"build":"vite build"}}"#),
+    ] {
+        std::fs::write(root.join(file), content).unwrap();
+    }
+    crate::domain::projects::generation::delivery::cli(root, &req)
+        .await
+        .unwrap();
+    let recipe = std::fs::read_to_string(root.join("Containerfile")).unwrap();
+    assert!(recipe.contains("npm install --ignore-scripts &&"));
+    assert!(recipe.contains("octane:start"));
+    assert!(!recipe.contains("sensitive"));
+    let guide = std::fs::read_to_string(root.join("DEPLOYMENT.md")).unwrap();
+    assert!(guide.contains("schedule:run"));
+    let repo = gix::open(root).unwrap();
+    assert!(
+        repo.head_tree()
+            .unwrap()
+            .lookup_entry_by_path(".env")
+            .unwrap()
+            .is_none()
+    );
+}

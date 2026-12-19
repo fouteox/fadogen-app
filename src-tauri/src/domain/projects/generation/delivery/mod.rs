@@ -260,7 +260,12 @@ pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<(
                 },
             )?;
             // --no-node skips local npm and can leave no lock. Build the production assets in CI.
-            if assets && !root.join("package-lock.json").try_exists()? {
+            let deferred_echo = options.node == "no-node"
+                && request
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|e| e.broadcast == "reverb");
+            if assets && (deferred_echo || !root.join("package-lock.json").try_exists()?) {
                 recipe = recipe.replace("npm ci &&", "npm install --ignore-scripts &&");
             }
             if options.database != "default" {
@@ -279,6 +284,27 @@ pub async fn cli(root: &Path, request: &super::laravel_cli::Request) -> Result<(
         extra.delivery(request.language, &mut recipe, &mut notes);
     }
     write(root, &recipe, &notes)?;
+    // A custom kit may not ignore its .env. Keep generated credentials and
+    // SQLite data out of both the initial commit and future commits.
+    let ignore = root.join(".gitignore");
+    match ignore.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            return Err(ProjectError::InvalidInput(
+                "Expected a regular .gitignore".into(),
+            ));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ignore)?;
+    writeln!(
+        file,
+        "\n/.env\n/database/database.sqlite*\n/storage/**/database.sqlite*"
+    )?;
+    drop(file);
     git_init::git_init(root).await
 }
 

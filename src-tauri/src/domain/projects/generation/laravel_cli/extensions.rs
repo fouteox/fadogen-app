@@ -23,6 +23,26 @@ impl LaravelExtensions {
         if php == self.database.is_some() {
             return Err(invalid("Select the database once for the target framework"));
         }
+        if let Some(runtime) = self.runtime.as_deref()
+            && (php || !matches!(runtime, "watch" | "direct" | "release"))
+        {
+            return Err(invalid("Invalid Laravel development command"));
+        }
+        if let Some(sms) = self.sms.as_deref()
+            && (php || !matches!(sms, "log" | "telnyx"))
+        {
+            return Err(invalid("Invalid Laravel SMS sender"));
+        }
+        if self.queue_search == Some(true)
+            && (!matches!(
+                self.search.as_str(),
+                "typesense" | "meilisearch" | "turbopuffer" | "algolia"
+            ) || matches!(self.queue_connection.as_str(), "sync" | "discard"))
+        {
+            return Err(invalid(
+                "Queued indexing needs an external search index and an asynchronous queue",
+            ));
+        }
         if !php && (self.mode != DevMode::Native || self.octane || self.horizon) {
             return Err(invalid(
                 "The PHP pod, Octane and Horizon require Laravel PHP",
@@ -56,6 +76,20 @@ impl LaravelExtensions {
                 || (if php { php_only } else { compiled }).contains(&value)
         };
         if !check(
+            self.log_channel.as_deref().unwrap_or("default"),
+            &["stderr", "daily"],
+            &[
+                "stack",
+                "single",
+                "monthly",
+                "slack",
+                "papertrail",
+                "syslog",
+                "errorlog",
+                "null",
+            ],
+            &["stdout", "stderr,daily", "laravel-cloud-socket"],
+        ) || !check(
             &self.cache_store,
             &["database", "redis", "failover"],
             &[
@@ -145,6 +179,41 @@ impl LaravelExtensions {
         }
     }
 
+    // Local and production settings share the same validated driver names.
+    // Only the local environment receives the managed ports and credentials.
+    fn driver_settings(&self, language: Language) -> impl Iterator<Item = (&'static str, &str)> {
+        let php = language == Language::Php;
+        let setting = |value| match value {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "default",
+        };
+        [
+            ("CACHE_STORE", self.cache_store.as_str()),
+            ("SESSION_DRIVER", self.session_driver.as_str()),
+            ("SESSION_ENCRYPT", setting(self.encrypt_sessions)),
+            ("QUEUE_CONNECTION", self.queue_connection.as_str()),
+            ("BROADCAST_CONNECTION", self.broadcast.as_str()),
+            ("FILESYSTEM_DISK", self.disk.as_str()),
+            ("MAIL_MAILER", self.mailer.as_str()),
+            ("SMS_SENDER", self.sms.as_deref().unwrap_or("default")),
+            (
+                "LOG_CHANNEL",
+                self.log_channel.as_deref().unwrap_or("default"),
+            ),
+            (
+                if php { "SCOUT_DRIVER" } else { "SEARCH_ENGINE" },
+                self.search.as_str(),
+            ),
+            (
+                if php { "SCOUT_QUEUE" } else { "SEARCH_QUEUE" },
+                setting(self.queue_search),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, driver)| *driver != "default")
+    }
+
     fn settings(
         &self,
         language: Language,
@@ -153,24 +222,9 @@ impl LaravelExtensions {
     ) -> Vec<(&'static str, String)> {
         let slug = env_config::project_slug(url);
         let mut values = vec![("APP_URL", url.to_owned())];
-        for (key, value) in [
-            ("CACHE_STORE", &self.cache_store),
-            ("SESSION_DRIVER", &self.session_driver),
-            ("QUEUE_CONNECTION", &self.queue_connection),
-            ("BROADCAST_CONNECTION", &self.broadcast),
-            ("FILESYSTEM_DISK", &self.disk),
-            ("MAIL_MAILER", &self.mailer),
-            (
-                if language == Language::Php {
-                    "SCOUT_DRIVER"
-                } else {
-                    "SEARCH_ENGINE"
-                },
-                &self.search,
-            ),
-        ] {
-            if value != "default" && value != "garage" {
-                values.push((key, value.clone()));
+        for (key, value) in self.driver_settings(language) {
+            if value != "garage" {
+                values.push((key, value.to_owned()));
             }
         }
         if self.needs_redis() {
@@ -284,22 +338,18 @@ impl LaravelExtensions {
     /// Production inherits driver choices, never the developer's credentials or ports.
     pub(crate) fn delivery(&self, language: Language, recipe: &mut String, notes: &mut String) {
         let php = language == Language::Php;
-        for (key, value) in [
-            ("CACHE_STORE", &self.cache_store),
-            ("SESSION_DRIVER", &self.session_driver),
-            ("QUEUE_CONNECTION", &self.queue_connection),
-            ("BROADCAST_CONNECTION", &self.broadcast),
-            ("FILESYSTEM_DISK", &self.disk),
-            ("MAIL_MAILER", &self.mailer),
-            (
-                if php { "SCOUT_DRIVER" } else { "SEARCH_ENGINE" },
-                &self.search,
-            ),
-        ] {
-            if value != "default" {
-                let value = if value == "garage" { "s3" } else { value };
-                recipe.push_str(&format!("ENV {key}={value}\n"));
-            }
+        for (key, value) in self.driver_settings(language) {
+            let value = if value == "garage" { "s3" } else { value };
+            recipe.push_str(&format!("ENV {key}={value}\n"));
+        }
+        if self.sms.as_deref() == Some("telnyx") {
+            notes
+                .push_str("Set SMS_FROM, TELNYX_KEY and TELNYX_MESSAGING_PROFILE_ID for Telnyx.\n");
+        }
+        if self.queue_connection == "cloud" {
+            notes.push_str(
+                "Laravel Cloud supplies LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG and the queue agent.\n",
+            );
         }
         let bin = if php { "php artisan" } else { "/app/web" };
         if let Some(db) = self.database {
@@ -340,7 +390,12 @@ impl LaravelExtensions {
             ));
         }
         if self.ssr {
-            *recipe=recipe.replace("npm run build\n","npm run build:ssr\n").replace("COPY --from=assets /app/public ./public","COPY --from=assets /app/public ./public\nCOPY --from=assets /app/bootstrap/ssr ./bootstrap/ssr");
+            let assets = "COPY --from=assets /app/public ./public";
+            let with_ssr =
+                format!("{assets}\nCOPY --from=assets /app/bootstrap/ssr ./bootstrap/ssr");
+            *recipe = recipe
+                .replace("npm run build\n", "npm run build:ssr\n")
+                .replace(assets, &with_ssr);
             notes.push_str("Run the generated bootstrap/ssr/app.js in a Node 24 companion process and enable INERTIA_SSR once reachable.\n");
         }
         if matches!(self.disk.as_str(), "garage" | "s3") {
