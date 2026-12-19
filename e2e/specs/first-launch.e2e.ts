@@ -519,6 +519,22 @@ describe("first launch", () => {
     try {
       await registerProject(db, "manual-app", "custom");
       await showsContent("Projects", ["manual-app"]);
+      const separateTargets = () =>
+        webviewCheck(`
+          const rows = [...document.querySelectorAll('li[data-project]')];
+          const separate = (a, b) => a.right <= b.left + 1 || a.bottom <= b.top + 1;
+          return rows.length > 0 && rows.every(row => {
+            const project = row.querySelector('[data-target="project"]');
+            const logo = project.querySelector('svg[role="img"]').getBoundingClientRect();
+            const name = project.querySelector('strong').getBoundingClientRect();
+            const status = row.querySelector('[data-target="development"]').getBoundingClientRect();
+            const action = row.querySelector('button, [data-target="details"]').getBoundingClientRect();
+            return logo.width >= 24 && Math.abs(logo.width - logo.height) <= 1
+              && logo.right < name.left && separate(project.getBoundingClientRect(), status)
+              && separate(status, action);
+          });
+        `);
+      expect(await separateTargets()).toBe(true);
       // At the minimum window width the fixed action column used to hide
       // both the project name and the address when text was enlarged.
       await browser.execute(`
@@ -529,10 +545,11 @@ describe("first launch", () => {
       `);
       try {
         await screenshot("project-list-text-200");
+        expect(await separateTargets()).toBe(true);
         const readable = await webviewCheck(`
           const row = document.querySelector('[data-project="manual-app"]');
           const project = row.querySelector('[data-target="project"]');
-          const name = project.querySelector('span > span');
+          const name = project.querySelector('strong');
           const address = project.querySelector('[title="https://manual-app.dev.localhost"]');
           return name.textContent === 'manual-app' && name.clientWidth >= name.scrollWidth
             && address.clientWidth >= 120 && row.scrollWidth <= row.clientWidth + 1;

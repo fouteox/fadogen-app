@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useIsMutating, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, CodeXml, Globe, Server } from "lucide-react";
+import { ChevronRight, CodeXml, Monitor, Server } from "lucide-react";
 import { toast } from "sonner";
 import type { Status } from "@/bindings";
 import type { Project } from "@/types";
@@ -116,12 +116,12 @@ interface RowProps extends ProjectRowProps {
 function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const { t } = useTranslation();
   const sharing = useTunnelState(project.id).status === "running";
-  const [Icon, language] = (
+  const [Icon, language, size] = (
     {
-      php: [PhpIcon, "PHP"],
-      "laravel-rust": [RustIcon, "Rust"],
-      "laravel-go": [GoIcon, "Go"],
-      custom: [CodeXml, t("Custom")],
+      php: [PhpIcon, "PHP", "size-9 dark:fill-[#a9ace0]"],
+      "laravel-rust": [RustIcon, "Rust", "size-6.5"],
+      "laravel-go": [GoIcon, "Go", "size-9"],
+      custom: [CodeXml, t("Custom"), "size-6 text-muted-foreground"],
     } as const
   )[project.server];
   const params = { id: project.id };
@@ -140,7 +140,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const [indicator, label, tone] = (
     {
       running: ["running", t("Running"), "text-success"],
-      served: [null, null, "text-muted-foreground hover:text-foreground"],
+      served: [null, t("Ready"), "text-muted-foreground hover:text-foreground"],
       preparing: ["preparing", t("Preparing"), "text-info"],
       starting: ["starting", t("Starting"), "text-info"],
       stopped: ["stopped", t("Stopped"), "text-muted-foreground"],
@@ -164,17 +164,37 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
         to="/projects/$id"
         params={params}
         title={project.name}
-        className={cn(linkStyle, "group flex min-w-0 items-center p-1")}
+        className={cn(linkStyle, "group flex min-w-0 items-center gap-2 p-1")}
       >
+        <span title={language} className="grid size-10 shrink-0 place-items-center">
+          <Icon
+            role="img"
+            aria-label={language}
+            className={size}
+            preserveAspectRatio="xMidYMid meet"
+          />
+        </span>
         <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere">
-            {project.name}
+          <span className="flex items-center gap-1.5">
+            <strong className="truncate text-sm font-semibold group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere">
+              {project.name}
+            </strong>
+            {sharing && (
+              <span
+                title={t("Shared publicly")}
+                className="shrink-0 text-xs text-violet-700 dark:text-violet-300"
+              >
+                {t("Shared")}
+              </span>
+            )}
           </span>
+          <span className="sr-only">{project.local_url}</span>
           <span
+            aria-hidden
             title={project.local_url}
             className="truncate-start text-xs text-muted-foreground group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere group-focus-visible:[direction:ltr]"
           >
-            {project.local_url}
+            {project.local_url.replace(/^https?:\/\//i, "")}
           </span>
         </span>
       </Link>
@@ -184,38 +204,30 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           to="/projects/$id"
           params={params}
           ref={development}
-          title={`${t("Development")} · ${language}`}
+          title={`${project.name} · ${t("Development")} · ${label}`}
           search={{ space: "development" }}
-          className={cn(linkStyle, "flex min-h-6 items-center gap-1.5 px-1 text-[0.8125rem]", tone)}
+          className={cn(
+            linkStyle,
+            "flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[0.8125rem]",
+            tone,
+          )}
         >
           <span className="sr-only">
             {project.name} · {t("Development")}
           </span>
-          <Icon
-            role="img"
-            aria-label={language}
-            className="size-6 shrink-0 text-muted-foreground"
-          />
-          {indicator && (
-            <>
-              <span aria-hidden>
-                <StateIcon state={indicator} />
-              </span>
-              <span className="truncate">{label}</span>
-            </>
-          )}
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden className="shrink-0">
+              {indicator ? <StateIcon state={indicator} /> : <Monitor className="size-3.5" />}
+            </span>
+            {label}
+            <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+          </span>
           {(pending || state === "starting") && (
             <span
               aria-hidden
-              className="ml-1 h-1 max-w-24 flex-1 overflow-hidden rounded-full bg-muted"
+              className="h-1 min-w-8 max-w-24 flex-1 overflow-hidden rounded-full bg-muted"
             >
               <span className="block h-full project-progress-indeterminate rounded-full bg-info" />
-            </span>
-          )}
-          {sharing && (
-            <span className="flex shrink-0 items-center gap-1 text-xs text-violet-700 dark:text-violet-300">
-              <Globe className="size-3.5" />
-              {t("Link active")}
             </span>
           )}
         </Link>
