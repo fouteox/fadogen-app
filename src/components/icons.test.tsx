@@ -20,3 +20,19 @@ describe("brand icon accessibility", () => {
     });
   }
 });
+
+describe("language brand colors", () => {
+  for (const [name, Icon, fill] of [
+    ["Rust", icons.RustIcon, "#000000"],
+    ["Go", icons.GoIcon, "#00ADD8"],
+  ] as const) {
+    test(`${name} keeps its brand color beside muted text`, () => {
+      const markup = renderToStaticMarkup(
+        createElement(Icon, { className: "size-5 text-muted-foreground" }),
+      );
+      expect(markup).toContain(`fill="${fill}"`);
+      expect(markup).toContain("size-5");
+      expect(markup).not.toContain("currentColor");
+    });
+  }
+});
