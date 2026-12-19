@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useTextOverflow } from "@/hooks/use-text-overflow";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft } from "lucide-react";
@@ -69,16 +69,7 @@ export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarPro
 }
 
 function ProjectTitle({ title }: { title: string }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const node = heading.current!;
-    const measure = () => setClipped(node.scrollWidth > node.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [title]);
+  const { ref: heading, clipped } = useTextOverflow<HTMLHeadingElement>(title);
   return (
     <Tooltip disabled={!clipped}>
       <TooltipTrigger
