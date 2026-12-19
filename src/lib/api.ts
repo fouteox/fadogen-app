@@ -101,6 +101,7 @@ export const setProjectContainerState = (projectId: string, enabled: boolean) =>
   commands.setProjectContainerState(projectId, enabled).then(unwrap);
 
 // Mailpit
+export const getMailpitStatus = () => commands.getMailpitStatus().then(unwrap);
 export const getMailpitLogs = () => commands.getMailpitLogs();
 export const clearMailpitLogs = () => commands.clearMailpitLogs();
 

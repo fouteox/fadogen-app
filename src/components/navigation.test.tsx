@@ -37,6 +37,7 @@ import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import {
   mockCommands,
   type MockCommandHandlers,
+  type MailpitStatusResponse_Serialize,
   type PhpConfig,
   type ProjectPodState,
   type ServiceCredentials,
@@ -69,6 +70,12 @@ const workspace = {
   manualProcesses: () => [],
   getNativeOctaneState: () => ({ state: "off" }),
 } satisfies Partial<MockCommandHandlers>;
+const mailpit: MailpitStatusResponse_Serialize = {
+  status: "running",
+  startupError: null,
+  smtpPort: 1025,
+  uiPort: 8025,
+};
 const composer: CompanionToolInfo = {
   version: "2.8",
   is_installed: true,
@@ -296,6 +303,7 @@ test("all sidebar links reach their page title with a single active destination"
     handlers: {
       getNativeBuilds: () => MACOS_BUILDS,
       getMailpitLogs: () => [],
+      getMailpitStatus: () => mailpit,
       getCaddyLogs: () => [],
       getComposerInfo: () => composer,
       getShellWarnings: () => [],
@@ -638,11 +646,16 @@ test("the dashboard exposes its logs and can retry a Caddy start before stopping
 test("mail exposes local variables and clears its log without opening an external site", async () => {
   const urls: string[] = [];
   const { calls } = await mount({
-    handlers: { getMailpitLogs: () => ["demo mail"], clearMailpitLogs: () => {} },
+    handlers: {
+      getMailpitStatus: () => mailpit,
+      getMailpitLogs: () => ["demo mail"],
+      clearMailpitLogs: () => {},
+    },
     plugins: { "plugin:opener|open_url": ({ url }) => void urls.push(url) },
   });
   await go("Mail");
   await screen.findByText("demo mail");
+  await waitFor(() => expect(button("Open Mailpit").hasAttribute("disabled")).toBe(false));
   fireEvent.click(button("Open Mailpit"));
   expect(urls).toEqual(["https://mail.dev.localhost"]);
   fireEvent.click(button("Environment Variables"));
@@ -650,6 +663,37 @@ test("mail exposes local variables and clears its log without opening an externa
   await closeDialog("Close");
   fireEvent.click(button("Clear logs"));
   await waitFor(() => expect(sent(calls, "clearMailpitLogs")).toHaveLength(1));
+});
+test("Mail shows the startup error and opens only once the real service is ready", async () => {
+  const urls: string[] = [];
+  const { client } = await mount({
+    handlers: {
+      getMailpitLogs: () => [],
+      getMailpitStatus: () => ({
+        ...mailpit,
+        status: "stopped",
+        startupError: {
+          kind: "portInUse",
+          message: "Port busy",
+          args: { port: 1025, processInfo: "other server" },
+        },
+      }),
+    },
+    plugins: { "plugin:opener|open_url": ({ url }) => void urls.push(url) },
+  });
+  await go("Mail");
+  await screen.findByText("Port 1025 is already in use by other server");
+  const open = () => button("Open Mailpit");
+  expect(open().hasAttribute("disabled")).toBe(true);
+  open().click();
+  expect(urls).toEqual([]);
+  client.setQueryData(singletonServiceKeys.mailpit(), { ...mailpit, status: "stopped" });
+  await waitFor(() => expect(screen.queryByText(/Port 1025 is already/) === null).toBe(true));
+  expect(open().hasAttribute("disabled")).toBe(true);
+  client.setQueryData(singletonServiceKeys.mailpit(), mailpit);
+  await waitFor(() => expect(open().hasAttribute("disabled")).toBe(false));
+  fireEvent.click(open());
+  expect(urls).toEqual(["https://mail.dev.localhost"]);
 });
 test("an empty catalogue can fail on refresh, retry, and open the chosen provider", async () => {
   let reads = 0;
