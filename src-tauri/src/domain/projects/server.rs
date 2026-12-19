@@ -34,6 +34,10 @@ pub async fn detect(root: &Path) -> io::Result<ProjectServer> {
     if matches_manifest(&root.join("go.mod"), requires_go).await? {
         return Ok(ProjectServer::LaravelGo);
     }
+    // A standalone PHP index is weaker evidence than a Laravel manifest.
+    if regular_file(&root.join("index.php")).await? {
+        return Ok(ProjectServer::Php);
+    }
     Ok(ProjectServer::Custom)
 }
 
@@ -142,10 +146,12 @@ mod detection_tests {
     use std::fs;
 
     #[tokio::test]
-    async fn php_entry_points_take_precedence_over_manifests() -> std::io::Result<()> {
+    async fn entry_points_and_laravel_manifests_have_stable_precedence() -> std::io::Result<()> {
         let project = tempfile::tempdir()?;
         let root = project.path();
         assert_eq!(detect(root).await?, ProjectServer::Custom);
+        fs::write(root.join("index.php"), "<?php")?;
+        assert_eq!(detect(root).await?, ProjectServer::Php);
         fs::write(root.join("go.mod"), include_bytes!("fixtures/go.mod"))?;
         assert_eq!(detect(root).await?, ProjectServer::LaravelGo);
         fs::write(

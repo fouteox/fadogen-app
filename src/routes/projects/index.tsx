@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ProjectRow } from "@/components/projects/project-row";
+import { Switch } from "@/components/ui/switch";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Empty,
@@ -16,12 +17,18 @@ import {
 import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
 import { useProjects, useProjectActivity } from "@/hooks/queries/use-projects";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
-import { projectLinks, serverActivity } from "@/lib/project-list";
+import {
+  projectLinks,
+  projectListSearch,
+  serverActivity,
+  visibleProjects,
+} from "@/lib/project-list";
 import { useProjectReturn } from "@/components/projects/use-project-return";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
+  validateSearch: projectListSearch,
   loader: ({ context: { queryClient } }) =>
     queryClient.query({ ...projectQueries.list(), staleTime: "static" }),
   component: ProjectsPage,
@@ -31,11 +38,14 @@ function ProjectsPage() {
   const { t } = useTranslation();
   const [isDirectoriesDialogOpen, setIsDirectoriesDialogOpen] = useState(false);
 
-  const { data: projects = [], error, refetch, isFetching } = useProjects();
+  const { folders = false } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const { data: entries = [], error, refetch, isFetching } = useProjects();
+  const team = useCurrentTeam();
+  const { projects, folderCount } = visibleProjects(entries, folders, team?.deploymentSites);
 
   const hasNoProjects = projects.length === 0;
   const restore = useProjectReturn(!error && !isFetching && !hasNoProjects);
-  const team = useCurrentTeam();
   const activity = useProjectActivity(!hasNoProjects);
 
   const toolbarActions = (
@@ -64,6 +74,21 @@ function ProjectsPage() {
   return (
     <div className="@container/projects flex min-h-0 min-w-0 flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
+      {(folderCount > 0 || folders) && (
+        <label className="flex items-center gap-2 border-b border-border/70 px-4 py-2 text-sm text-muted-foreground">
+          <Switch
+            checked={folders}
+            aria-label={t("Show unrecognized folders")}
+            onCheckedChange={(checked) =>
+              void navigate({ replace: true, search: checked ? { folders: true } : {} })
+            }
+          />
+          {t("Show unrecognized folders")}
+          <span aria-hidden="true" className="rounded-full bg-muted px-2 text-xs tabular-nums">
+            {folderCount}
+          </span>
+        </label>
+      )}
       {error ? (
         <>
           <div className="flex items-center justify-between gap-3 p-4">
@@ -104,8 +129,12 @@ function ProjectsPage() {
             <EmptyMedia variant="icon">
               <FolderPlus />
             </EmptyMedia>
-            <EmptyTitle>{t("No Projects")}</EmptyTitle>
-            <EmptyDescription>{t("Add a directory to watch for projects")}</EmptyDescription>
+            <EmptyTitle>{folderCount ? t("No projects detected") : t("No Projects")}</EmptyTitle>
+            <EmptyDescription>
+              {folderCount
+                ? t("Show unrecognized folders to inspect or configure them.")
+                : t("Add a directory to watch for projects")}
+            </EmptyDescription>
           </EmptyHeader>
           <Button variant="outline" onClick={() => setIsDirectoriesDialogOpen(true)}>
             {t("Manage Directories")}

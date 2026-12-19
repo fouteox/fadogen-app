@@ -29,3 +29,38 @@ pub(super) fn has_project_files(root: &Path) -> bool {
             ),
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_at_known_paths_count() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        assert!(!has_project_files(root));
+        for file in [
+            ".env",
+            "README.md",
+            ".git/config",
+            "node_modules/pkg/package.json",
+            "vendor/index.php",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "")?;
+        }
+        assert!(!has_project_files(root));
+        for marker in MARKERS {
+            let path = root.join(marker);
+            fs::create_dir_all(&path)?;
+            assert!(!has_project_files(root), "{marker}");
+            fs::remove_dir(&path)?;
+            fs::write(&path, "")?;
+            assert!(has_project_files(root), "{marker}");
+            fs::remove_file(path)?;
+            assert!(!has_project_files(root), "{marker}");
+        }
+        Ok(())
+    }
+}

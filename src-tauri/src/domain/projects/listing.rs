@@ -28,11 +28,12 @@ impl Candidate {
     fn classify(self) -> ProjectListEntry {
         let project = self.project;
         // PHP was also the original database default for plain directories.
-        // A custom server can be a PHP site with a root index or a JS app.
+        // A compiled Laravel server, by contrast, was explicitly identified.
         let unrecognized = project.watched_directory_id.is_some()
             && matches!(project.server, ProjectServer::Php | ProjectServer::Custom)
             && !self.has_process
             && project.mode == DevMode::Native
+            && !project.container_born_on
             && project.container_port.is_none()
             && !project.octane
             && project.sharing_password.is_none()
@@ -61,5 +62,132 @@ impl SqliteProjectRepository {
         })
         .await
         .map_err(std::io::Error::other)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::projects::{ProjectService, discovery::discovered, manual::ManualProcess};
+
+    async fn watched_folder(
+        pool: sqlx::SqlitePool,
+    ) -> (tempfile::TempDir, SqliteProjectRepository, Project) {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(pool.clone());
+        let watched = service
+            .create_watched_directory(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let repo = SqliteProjectRepository::new(pool);
+        let path = dir.path().join("notes");
+        std::fs::create_dir(&path).unwrap();
+        let app = repo
+            .create(
+                discovered(&path, &watched.id).unwrap(),
+                "https://notes.dev.localhost",
+                VERSION_DEFAULT,
+            )
+            .await
+            .unwrap();
+        (dir, repo, app)
+    }
+
+    #[sqlx::test]
+    async fn previous_php_defaults_are_ambiguous_but_configured_sites_stay_visible(
+        pool: sqlx::SqlitePool,
+    ) {
+        let (_dir, _, app) = watched_folder(pool).await;
+        let hidden = |project| {
+            Candidate {
+                project,
+                has_process: false,
+            }
+            .classify()
+            .unrecognized
+        };
+        assert!(hidden(Project {
+            server: ProjectServer::Php,
+            ..app.clone()
+        }));
+        for project in [
+            Project {
+                server: ProjectServer::LaravelRust,
+                ..app.clone()
+            },
+            Project {
+                server: ProjectServer::LaravelGo,
+                ..app.clone()
+            },
+            Project {
+                mode: DevMode::Container,
+                ..app.clone()
+            },
+            Project {
+                container_born_on: true,
+                ..app.clone()
+            },
+            Project {
+                container_port: Some(3010),
+                ..app.clone()
+            },
+            Project {
+                octane: true,
+                ..app.clone()
+            },
+            Project {
+                sharing_password: Some("example".into()),
+                ..app.clone()
+            },
+            Project {
+                php_version: "8.5".into(),
+                ..app
+            },
+        ] {
+            assert!(!hidden(project));
+        }
+    }
+
+    #[sqlx::test]
+    async fn only_unconfigured_watched_folders_are_flagged(pool: sqlx::SqlitePool) {
+        let (dir, repo, app) = watched_folder(pool).await;
+        let list = repo.list_entries().await.unwrap();
+        assert!(list[0].unrecognized);
+        let wire = serde_json::to_value(&list[0]).unwrap();
+        assert_eq!(wire["id"], app.id);
+        assert_eq!(wire["unrecognized"], true);
+
+        let worker = ManualProcess {
+            name: "worker".into(),
+            command: "program".into(),
+            port: None,
+            serves_domain: false,
+        };
+        repo.save_process(&app.id, None, &worker).await.unwrap();
+        let list = repo.list_entries().await.unwrap();
+        assert!(!list[0].unrecognized);
+        assert!(
+            serde_json::to_value(&list[0])
+                .unwrap()
+                .get("unrecognized")
+                .is_none()
+        );
+        repo.remove_process(&app.id, "worker").await.unwrap();
+        assert!(repo.list_entries().await.unwrap()[0].unrecognized);
+
+        let path = dir.path().join("explicit");
+        std::fs::create_dir(&path).unwrap();
+        let mut request = discovered(&path, app.watched_directory_id.as_deref().unwrap()).unwrap();
+        request.watched_directory_id = None;
+        let explicit = repo
+            .create(request, "https://explicit.dev.localhost", VERSION_DEFAULT)
+            .await
+            .unwrap();
+        let list = repo.list_entries().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].project.id, explicit.id);
+        assert!(!list[0].unrecognized);
+        assert_eq!(list[1].project.id, app.id);
+        assert!(list[1].unrecognized);
     }
 }

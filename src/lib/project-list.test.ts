@@ -10,6 +10,8 @@ import {
   podRowState,
   processRowState,
   projectLinks,
+  projectListSearch,
+  visibleProjects,
 } from "./project-list";
 
 test("links distinguish no team data, no link, and a pending removal among several sites", () => {
@@ -137,4 +139,32 @@ test("site shortcuts wait for a live server and leave consent on the project pag
   expect(
     canStartPod({ ...pod, switchedOn: true, copyDue: { database: false, cache: false } }),
   ).toBe(false);
+});
+
+test("the project list accepts only an explicit opt-in and keeps the original ordering", () => {
+  expect(projectListSearch({ folders: true })).toEqual({ folders: true });
+  for (const folders of [undefined, false, 1, "true", "false", null, []]) {
+    expect(projectListSearch({ folders })).toEqual({});
+  }
+  const folder = { ...project, id: "photos", unrecognized: true };
+  const custom = { ...project, id: "frontend", server: "custom" as const };
+  const entries = [folder, custom, project];
+  expect(visibleProjects(entries, false)).toEqual({ projects: [custom, project], folderCount: 1 });
+  expect(visibleProjects(entries, true)).toEqual({ projects: entries, folderCount: 1 });
+  expect(visibleProjects([], false)).toEqual({ projects: [], folderCount: 0 });
+});
+
+test("a folder linked to a deployment stays visible until the link is removed", () => {
+  const entries = [{ ...project, unrecognized: true }];
+  for (const link of [
+    site,
+    { ...site, environment: "preview" as const },
+    { ...site, removalRequested: true },
+  ]) {
+    expect(visibleProjects(entries, false, [link])).toEqual({ projects: entries, folderCount: 0 });
+  }
+  expect(visibleProjects(entries, false, [{ ...site, removed: true }])).toEqual({
+    projects: [],
+    folderCount: 1,
+  });
 });

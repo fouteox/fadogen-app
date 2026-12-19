@@ -286,8 +286,8 @@ export const commands = {
 	listWatchedDirectories: (options?: InvokeOptions) => typedError<WatchedDirectory[], AppError>(__TAURI_INVOKE("list_watched_directories", undefined, options)),
 	/** Removes a watched directory and its projects. */
 	removeWatchedDirectory: (id: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("remove_watched_directory", { id }, options)),
-	/** Lists all projects. */
-	listProjects: (options?: InvokeOptions) => typedError<Project_Serialize[], AppError>(__TAURI_INVOKE("list_projects", undefined, options)),
+	/** Lists all projects and marks unrecognized watched folders. */
+	listProjects: (options?: InvokeOptions) => typedError<ProjectListEntry_Serialize[], AppError>(__TAURI_INVOKE("list_projects", undefined, options)),
 	/** Gets a single project by ID. */
 	getProject: (id: string, options?: InvokeOptions) => typedError<Project_Serialize, AppError>(__TAURI_INVOKE("get_project", { id }, options)),
 	/** Updates a project's PHP version. */
@@ -2008,6 +2008,18 @@ export type ProjectGenerationProgress = {
 export type ProjectGenerationState = {
 	generating: boolean,
 };
+
+export type ProjectListEntry = ProjectListEntry_Serialize | ProjectListEntry_Deserialize;
+
+export type ProjectListEntry_Deserialize = {
+	/**  True only for a watched folder without project files or explicit configuration. */
+	unrecognized?: boolean,
+} & Project_Deserialize;
+
+export type ProjectListEntry_Serialize = {
+	/**  True only for a watched folder without project files or explicit configuration. */
+	unrecognized?: boolean,
+} & Project_Serialize;
 
 /**  What a project's page reads of its own deposit (ADR 0017). */
 export type ProjectPodState = {
@@ -3891,7 +3903,7 @@ export type MockCommandHandlers = {
     pickAndWatchDirectory: () => WatchedDirectory | Promise<WatchedDirectory>,
     listWatchedDirectories: () => WatchedDirectory[] | Promise<WatchedDirectory[]>,
     removeWatchedDirectory: (args: { id: string }) => null | Promise<null>,
-    listProjects: () => Project_Serialize[] | Promise<Project_Serialize[]>,
+    listProjects: () => ProjectListEntry_Serialize[] | Promise<ProjectListEntry_Serialize[]>,
     getProject: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
     updateProject: (args: { id: string; phpVersion: string | null }) => Project_Serialize | Promise<Project_Serialize>,
     detectProjectServer: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
