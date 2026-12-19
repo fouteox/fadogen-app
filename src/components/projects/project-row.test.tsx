@@ -57,7 +57,10 @@ test("a native PHP site opens directly and never offers to start shared PHP-FPM"
     update_available: false,
   };
   const { calls, client } = await mount(project, (c) => c.setQueryData(phpKeys.versions(), [php]));
-  screen.getByText("Served by PHP-FPM");
+  const service = screen.getByRole("link", { name: /Development.*Served by PHP-FPM/ });
+  expect(service.classList.contains("text-muted-foreground")).toBe(true);
+  expect(service.querySelector(".text-success") === null).toBe(true);
+  expect(service.querySelector("svg.lucide-monitor") !== null).toBe(true);
   screen.getByText(linked.configuration.domain);
   fireEvent.click(screen.getByRole("button", { name: "Open site app" }));
   await waitFor(() => expect(calls.includes("plugin:opener|open_url")).toBe(true));
@@ -73,6 +76,8 @@ test("a stopped Octane server uses the restart command instead of project proces
   );
   fireEvent.click(screen.getByRole("button", { name: "Start app" }));
   await screen.findByRole("button", { name: "Open site app" });
+  const running = screen.getByRole("link", { name: /Development.*Running/ });
+  expect(running.classList.contains("text-success")).toBe(true);
   expect(calls.includes("restart_native_octane_server")).toBe(true);
   expect(calls.includes("start_project_processes")).toBe(false);
 });
