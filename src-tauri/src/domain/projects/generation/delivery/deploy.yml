@@ -31,6 +31,7 @@ jobs:
           FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_DEPLOY_KEY }}
           FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}
         run: |
-          FADOGEN_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY,,}"
+          repository=$(printf '%s' "$GITHUB_REPOSITORY" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+          FADOGEN_REPOSITORY="ghcr.io/$repository"
           GITHUB_SHA="$REVISION"
           __SSH_SCRIPT__

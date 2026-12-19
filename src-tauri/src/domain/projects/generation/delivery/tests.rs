@@ -133,6 +133,31 @@ fn the_build_publishes_its_commit_and_rollback_reuses_deploy_without_building() 
 
 #[cfg(unix)]
 #[test]
+fn build_normalizes_the_registry_path_with_portable_shell_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "FROM scratch", "").unwrap();
+    let build = workflow_file(root, "build");
+    let step = &build["jobs"]["build"]["steps"][0];
+    let output = root.join("output");
+    let status = std::process::Command::new("/bin/sh")
+        .arg("-ec")
+        .arg(step["run"].as_str().unwrap())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GITHUB_REPOSITORY", "Alice/Shop")
+        .env("GITHUB_OUTPUT", &output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read_to_string(output).unwrap(),
+        "name=ghcr.io/alice/shop\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn rollback_sends_only_the_previous_image_and_rejects_non_commit_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
