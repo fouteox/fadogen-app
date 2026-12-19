@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/bindings";
 import type { AppError, CompilerLanguage, RustAction, ServiceType, VpComponent } from "@/bindings";
 import type {
@@ -13,7 +12,6 @@ import type {
   IntegrationType,
   ManualProcess,
   PhpConfig,
-  Project,
   Result,
   ReverbStatusResponse,
   ServerStrategy,
@@ -195,8 +193,8 @@ export const postOnboardingInit = () => commands.postOnboardingInit().then(unwra
 
 // Projects
 export const createLaravelCliProject = (
-  request: ReturnType<typeof import("@/lib/schemas/project-creation").toLaravelCliRequest>,
-) => invoke<Project>("create_laravel_cli_project", { request });
+  request: Parameters<typeof commands.createLaravelCliProject>[0],
+) => commands.createLaravelCliProject(request).then(unwrap);
 export const createLaravelProject = (request: CreateLaravelProjectRequest) =>
   commands.createLaravelProject(request).then(unwrap);
 export const createSymfonyProject = (request: CreateSymfonyProjectRequest) =>

@@ -336,6 +336,8 @@ export const commands = {
 	deleteProject: (id: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("delete_project", { id }, options)),
 	/** Checks if a project name is available in the given watched directory. */
 	checkProjectNameAvailable: (watchedDirectoryId: string, projectName: string, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("check_project_name_available", { watchedDirectoryId, projectName }, options)),
+	/** Creates a Laravel PHP, Rust or Go application with the official installer. */
+	createLaravelCliProject: (request: Request_Deserialize, options?: InvokeOptions) => typedError<Project_Serialize, AppError>(__TAURI_INVOKE("create_laravel_cli_project", { request }, options)),
 	/** Creates a new Laravel project via composer create-project + full configuration pipeline. */
 	createLaravelProject: (request: CreateLaravelProjectRequest_Deserialize, options?: InvokeOptions) => typedError<Project_Serialize, AppError>(__TAURI_INVOKE("create_laravel_project", { request }, options)),
 	/** Creates a new Symfony project via composer create-project + configuration pipeline. */
@@ -1329,6 +1331,8 @@ export type JoinTeamResult = {
 
 export type JsPackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
+export type Language = "php" | "rust" | "go";
+
 /**
  *  Backup of a local team for inclusion in the user blob.
  *  Preserves the raw encrypted blob (no re-encryption) so P2P sync
@@ -1753,6 +1757,20 @@ export type PhpConfig = {
 	memoryLimit: number,
 };
 
+export type PhpOptions = {
+	version: string,
+	database: string,
+	starter: string,
+	package: string,
+	authentication: string,
+	teams: boolean,
+	classComponents: boolean,
+	testing: string,
+	node: string,
+	boost: string,
+	force: boolean,
+};
+
 /**  Represents a PHP version with its status. */
 export type PhpVersion = PhpVersion_Serialize | PhpVersion_Deserialize;
 
@@ -2158,6 +2176,22 @@ export type ProxyNotice = {
 export type QueueBackend = "redis" | "valkey" | "database";
 
 export type QueueService = "none" | "native" | "horizon";
+
+export type Request = Request_Serialize | Request_Deserialize;
+
+export type Request_Deserialize = {
+	directory: string,
+	projectName: string,
+	language: Language,
+	php?: PhpOptions | null,
+};
+
+export type Request_Serialize = {
+	directory: string,
+	projectName: string,
+	language: Language,
+	php: PhpOptions | null,
+};
 
 /**
  *  Rotation state of an exposed credential, **derived** at the IPC boundary from
@@ -3817,6 +3851,7 @@ export type MockCommandHandlers = {
     acknowledgeProjectModeNotice: (args: { id: string }) => Project_Serialize | Promise<Project_Serialize>,
     deleteProject: (args: { id: string }) => null | Promise<null>,
     checkProjectNameAvailable: (args: { watchedDirectoryId: string; projectName: string }) => boolean | Promise<boolean>,
+    createLaravelCliProject: (args: { request: Request_Deserialize }) => Project_Serialize | Promise<Project_Serialize>,
     createLaravelProject: (args: { request: CreateLaravelProjectRequest_Deserialize }) => Project_Serialize | Promise<Project_Serialize>,
     createSymfonyProject: (args: { request: CreateSymfonyProjectRequest_Deserialize }) => Project_Serialize | Promise<Project_Serialize>,
     saveGithubToken: (args: { token: string }) => null | Promise<null>,
@@ -4114,6 +4149,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "acknowledge_project_mode_notice": calls.push({ command: "acknowledgeProjectModeNotice", args }); return mockCommandHandler(mockHandlers.acknowledgeProjectModeNotice, "acknowledge_project_mode_notice", args);
             case "delete_project": calls.push({ command: "deleteProject", args }); return mockCommandHandler(mockHandlers.deleteProject, "delete_project", args);
             case "check_project_name_available": calls.push({ command: "checkProjectNameAvailable", args }); return mockCommandHandler(mockHandlers.checkProjectNameAvailable, "check_project_name_available", args);
+            case "create_laravel_cli_project": calls.push({ command: "createLaravelCliProject", args }); return mockCommandHandler(mockHandlers.createLaravelCliProject, "create_laravel_cli_project", args);
             case "create_laravel_project": calls.push({ command: "createLaravelProject", args }); return mockCommandHandler(mockHandlers.createLaravelProject, "create_laravel_project", args);
             case "create_symfony_project": calls.push({ command: "createSymfonyProject", args }); return mockCommandHandler(mockHandlers.createSymfonyProject, "create_symfony_project", args);
             case "save_github_token": calls.push({ command: "saveGithubToken", args }); return mockCommandHandler(mockHandlers.saveGithubToken, "save_github_token", args);
