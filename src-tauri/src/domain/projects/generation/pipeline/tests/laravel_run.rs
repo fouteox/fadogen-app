@@ -100,7 +100,7 @@ async fn a_laravel_generation_runs_every_command_in_order_without_a_process() {
         .collect();
     assert_eq!(recorded, expected);
     // The last step commits the tree in process, without a command.
-    assert_eq!(worktree_files(&project), committed_tree(&project));
+    assert_delivery_committed(&project);
 
     // Every PHP command loads the php.ini of the project's version.
     let ini_env = crate::infra::paths::php_ini_env(Path::new("/conf/php/8.4"));
@@ -164,4 +164,51 @@ async fn a_generated_redis_horizon_scout_env_carries_the_slug_prefixes_the_switc
             "my-app-2-horizon:".into(),
         ])
     );
+}
+
+#[tokio::test]
+async fn a_custom_php_only_kit_never_gets_a_phantom_javascript_project() {
+    for manager in [
+        JsPackageManager::Bun,
+        JsPackageManager::Npm,
+        JsPackageManager::Pnpm,
+        JsPackageManager::Yarn,
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        let mut pipeline = native_pipeline(ScriptedCommands::new().oks(4));
+        pipeline.runner = pipeline.runner.with_scaffold(|path| {
+            seed_scaffolded_tree(path);
+            std::fs::remove_file(path.join("package.json")).unwrap();
+        });
+        pipeline.request.starter_kit = StarterKit::Custom;
+        pipeline.request.custom_starter_kit_repo = "team/php-only".into();
+        pipeline.request.js_package_manager = manager;
+        pipeline.request.testing_framework = TestingFramework::Phpunit;
+        pipeline.run(parent.path()).await.unwrap();
+        assert_eq!(
+            pipeline.runner.steps(),
+            [
+                "scaffold",
+                "post-root-package-install",
+                "key:generate",
+                "migrations"
+            ]
+        );
+        assert_delivery_committed(&project);
+        for name in [
+            "package.json",
+            "bun.lock",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "package-lock.json",
+        ] {
+            assert!(!project.join(name).exists(), "{manager:?} created {name}");
+        }
+        assert!(
+            !std::fs::read_to_string(project.join("Containerfile"))
+                .unwrap()
+                .contains("node:")
+        );
+    }
 }

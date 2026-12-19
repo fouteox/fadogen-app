@@ -1,3 +1,4 @@
+pub mod delivery;
 pub mod env_editor;
 pub mod gate;
 pub mod model;

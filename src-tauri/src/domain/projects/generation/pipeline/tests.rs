@@ -6,29 +6,7 @@ use crate::domain::projects::generation::scripted_commands::{
 };
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
-fn base_request() -> CreateLaravelProjectRequest {
-    CreateLaravelProjectRequest {
-        directory: "dir".into(),
-        project_name: "test".into(),
-        php_version: "8.4".into(),
-        mode: crate::domain::projects::DevMode::Native,
-        database: Database::Sqlite,
-        starter_kit: StarterKit::None,
-        custom_starter_kit_repo: String::new(),
-        authentication: Authentication::Native,
-        volt: false,
-        testing_framework: TestingFramework::Pest,
-        js_package_manager: JsPackageManager::Bun,
-        queue_service: QueueService::None,
-        queue_backend: QueueBackend::Redis,
-        task_scheduler: false,
-        reverb: false,
-        octane: false,
-        scout: false,
-        s3_storage: false,
-        outdated_datastore_choices: OutdatedDatastoreChoices::default(),
-    }
-}
+use crate::domain::projects::generation::model::fixtures::{base_request, base_symfony_request};
 
 fn test_tooling() -> GenerationTooling {
     GenerationTooling {
@@ -99,6 +77,24 @@ fn committed_tree(project: &Path) -> Vec<String> {
     paths
 }
 
+fn assert_delivery_committed(project: &Path) {
+    let files = committed_tree(project);
+    assert_eq!(worktree_files(project), files);
+    for required in [
+        "Containerfile",
+        ".dockerignore",
+        "renovate.json",
+        ".github/workflows/build.yml",
+        ".github/workflows/deploy.yml",
+        ".github/workflows/rollback.yml",
+    ] {
+        assert!(
+            files.iter().any(|file| file == required),
+            "missing {required} in HEAD"
+        );
+    }
+}
+
 /// Every file of the tree but the repository itself.
 fn worktree_files(project: &Path) -> Vec<String> {
     fn walk(dir: &Path, prefix: &str, paths: &mut Vec<String>) {
@@ -124,18 +120,6 @@ fn worktree_files(project: &Path) -> Vec<String> {
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(ToString::to_string).collect()
-}
-
-fn base_symfony_request() -> CreateSymfonyProjectRequest {
-    CreateSymfonyProjectRequest {
-        directory: "dir".into(),
-        project_name: "test".into(),
-        php_version: "8.4".into(),
-        mode: crate::domain::projects::DevMode::Native,
-        database: Database::Sqlite,
-        project_type: SymfonyProjectType::Webapp,
-        outdated_datastore_choices: OutdatedDatastoreChoices::default(),
-    }
 }
 
 fn symfony_pipeline(runner: ScriptedCommands) -> SymfonyPipeline<ScriptedCommands> {

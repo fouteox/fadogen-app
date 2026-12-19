@@ -55,7 +55,7 @@ async fn prepare_creation(
     {
         return Err(ProjectError::AlreadyExists(name.into()).into());
     }
-    if mode == DevMode::Container {
+    if mode == DevMode::Container || octane {
         crate::domain::services::mode::images::require_frankenphp_image(name, php_version)?;
     }
     // The form opens on the last mode chosen there. A failure only costs

@@ -5,17 +5,27 @@ use crate::domain::servers::error::Result;
 
 const SSH_SCRIPT: &str = include_str!("workflow-ssh.sh");
 
+pub(crate) fn expand(template: &str) -> String {
+    fn indent(source: &str, spaces: usize) -> String {
+        source
+            .lines()
+            .map(|line| format!("{:spaces$}{line}\n", ""))
+            .collect()
+    }
+    template
+        .replace(
+            "      - __BUILD_STEPS__:\n",
+            &indent(include_str!("build-steps.yml"), 6),
+        )
+        .replace("          __SSH_SCRIPT__\n", &indent(SSH_SCRIPT, 10))
+}
+
 pub fn render(site: &SiteRequest) -> Result<String> {
     site.validate()?;
-    let script = SSH_SCRIPT
-        .lines()
-        .map(|line| format!("          {line}\n"))
-        .collect::<String>();
-    Ok(include_str!("workflow.yml")
+    Ok(expand(include_str!("workflow.yml"))
         .replace("__SITE__", &site.id)
         .replace("__REPOSITORY__", &site.repository)
-        .replace("__TUNNEL__", if site.tunneled { "true" } else { "false" })
-        .replace("          __SSH_SCRIPT__\n", &script))
+        .replace("__TUNNEL__", if site.tunneled { "true" } else { "false" }))
 }
 
 /// The workflow of a preview environment: each labeled pull request of the
@@ -23,15 +33,10 @@ pub fn render(site: &SiteRequest) -> Result<String> {
 /// key, and removed once unlabeled or closed.
 pub fn render_preview(site: &SiteRequest) -> Result<String> {
     site.validate_preview()?;
-    let script = SSH_SCRIPT
-        .lines()
-        .map(|line| format!("          {line}\n"))
-        .collect::<String>();
-    Ok(include_str!("workflow-preview.yml")
+    Ok(expand(include_str!("workflow-preview.yml"))
         .replace("__SITE__", &site.id)
         .replace("__REPOSITORY__", &site.repository)
-        .replace("__DOMAIN__", &site.domain)
-        .replace("          __SSH_SCRIPT__\n", &script))
+        .replace("__DOMAIN__", &site.domain))
 }
 
 #[cfg(test)]

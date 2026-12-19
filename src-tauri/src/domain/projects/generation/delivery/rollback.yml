@@ -1,0 +1,18 @@
+name: Rollback
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA of a trusted, previously published image
+        type: string
+        required: true
+permissions: {}
+jobs:
+  rollback:
+    if: inputs.revision != ''
+    uses: ./.github/workflows/deploy.yml
+    with:
+      revision: ${{ inputs.revision }}
+    secrets:
+      FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_DEPLOY_KEY }}
+      FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}

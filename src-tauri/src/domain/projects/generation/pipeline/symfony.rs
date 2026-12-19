@@ -168,7 +168,10 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
                 // generation break, same reason as the Laravel step.
                 proxies::configure_symfony_trusted_proxies(project_path).await
             }
-            SymfonyStep::InitializingGit => git_init::git_init(project_path).await,
+            SymfonyStep::InitializingGit => {
+                super::super::delivery::symfony(project_path, &self.request)?;
+                git_init::git_init(project_path).await
+            }
         }
     }
 }

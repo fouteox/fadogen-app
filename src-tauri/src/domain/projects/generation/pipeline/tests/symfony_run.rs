@@ -9,7 +9,7 @@ async fn a_symfony_webapp_generation_requires_its_pack_inside_the_project() {
 
     let calls = pipeline.runner.calls();
     assert_eq!(pipeline.runner.steps(), ["scaffold", "scaffold:webapp"]);
-    assert_eq!(worktree_files(&project), committed_tree(&project));
+    assert_delivery_committed(&project);
     assert_eq!(
         calls[0].args,
         strings(&[
