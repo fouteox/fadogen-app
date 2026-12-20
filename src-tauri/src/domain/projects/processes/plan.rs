@@ -44,7 +44,7 @@ pub struct Process {
 }
 
 /// Whether `script` starts the development server of Vite.
-fn starts_vite(script: &str) -> bool {
+pub(super) fn starts_vite(script: &str) -> bool {
     let mut words = script.split_whitespace();
     match words.next() {
         Some("vite") => !matches!(words.next(), Some("build" | "preview" | "optimize")),
@@ -55,7 +55,7 @@ fn starts_vite(script: &str) -> bool {
 
 /// Whether an argument added at the end of `script` reaches Vite, and names the
 /// only config. A folder given to Vite holds a config of its own.
-fn takes_a_config(script: &str) -> bool {
+pub(super) fn takes_a_config(script: &str) -> bool {
     let mut words = script.split_whitespace().skip(1).peekable();
     words.next_if(|word| matches!(*word, "dev" | "serve"));
     let mut after_flag = false;

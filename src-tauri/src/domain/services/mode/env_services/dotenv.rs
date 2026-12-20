@@ -13,8 +13,25 @@ pub fn lookup(env: &str, key: &str, dialect: Dialect) -> Option<String> {
 /// `EntryParser` boundaries and resolve `${name}` references, see
 /// [`parse_value`].
 pub(super) fn parse_env(env: &str, dialect: Dialect) -> HashMap<String, String> {
+    read_env(env, dialect).0
+}
+
+/// Process discovery needs to distinguish an empty file from an incomplete
+/// edit. Keep the same expansion and precedence as service discovery.
+pub(crate) fn checked_env(env: &str, dialect: Dialect) -> Option<HashMap<String, String>> {
+    let (values, valid) = read_env(env, dialect);
+    valid.then_some(values)
+}
+
+// Count expanded bytes across all assignments, including overwritten keys.
+// A small file with repeated references can otherwise grow exponentially.
+const MAX_EXPANDED: usize = 1024 * 1024;
+
+fn read_env(env: &str, dialect: Dialect) -> (HashMap<String, String>, bool) {
     let mut values = HashMap::new();
-    let mut lines = env.lines();
+    let mut expanded = 0;
+    let mut valid = !env.contains('\0');
+    let mut lines = env.trim_start_matches('\u{feff}').lines();
     while let Some(line) = lines.next() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -22,48 +39,88 @@ pub(super) fn parse_env(env: &str, dialect: Dialect) -> HashMap<String, String> 
         }
         let line = line.trim_prefix("export ");
         let Some((key, value)) = line.split_once('=') else {
+            valid = false;
             continue;
         };
         let key = key.trim();
+        valid &= !key.is_empty()
+            && key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'));
         if key.is_empty() {
             continue;
         }
         // phpdotenv accepts quoted values spanning physical lines: as long
         // as the opening quote is unterminated, the next line belongs to
         // the value.
-        let mut value = value.to_string();
-        while quoted_value_is_unterminated(&value) {
-            let Some(next) = lines.next() else { break };
-            value.push('\n');
-            value.push_str(next);
+        let mut value = value.trim_start().to_string();
+        if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+            let mut part = &value[1..];
+            while !closes_quote(part, quote) {
+                let Some(next) = lines.next() else {
+                    valid = false;
+                    break;
+                };
+                value.push('\n');
+                value.push_str(next);
+                part = next;
+            }
         }
+        valid &= valid_value(&value, dialect);
         let value = parse_value(&value, &values, dialect);
+        expanded += value.len();
+        if expanded > MAX_EXPANDED {
+            return (HashMap::new(), false);
+        }
         values.insert(key.to_string(), value);
     }
-    values
+    (values, valid)
 }
 
-/// Whether `raw` opens a quote it never closes, so the value continues on
-/// the next physical line. Double quotes honour the `\"`/`\\` escapes.
-fn quoted_value_is_unterminated(raw: &str) -> bool {
-    let raw = raw.trim_start();
-    if let Some(rest) = raw.strip_prefix('\'') {
-        return !rest.contains('\'');
-    }
-    let Some(rest) = raw.strip_prefix('"') else {
-        return false;
+fn valid_value(raw: &str, dialect: Dialect) -> bool {
+    let raw = raw.trim();
+    let Some(quote @ ('\'' | '"')) = raw.chars().next() else {
+        return dialect == Dialect::Symfony
+            || !raw
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .contains(char::is_whitespace);
     };
-    let mut chars = rest.chars();
+    let mut chars = raw[1..].chars();
     while let Some(c) = chars.next() {
-        match c {
-            '"' => return false,
-            '\\' => {
-                let _ = chars.next();
+        if c == quote {
+            let tail = chars.as_str().trim_start();
+            return tail.is_empty() || tail.starts_with('#');
+        }
+        if quote == '"' && c == '\\' {
+            let escaped = chars.next();
+            if dialect == Dialect::Laravel
+                && !matches!(
+                    escaped,
+                    Some('"' | '\\' | '$' | 'f' | 'n' | 'r' | 't' | 'v')
+                )
+            {
+                return false;
             }
-            _ => {}
         }
     }
-    true
+    false
+}
+
+/// Scan each physical line once, even when the file ends inside a quote.
+fn closes_quote(line: &str, quote: char) -> bool {
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return true;
+        }
+        if quote == '"' && c == '\\' {
+            chars.next();
+        }
+    }
+    false
 }
 
 /// One value as phpdotenv's `EntryParser` state machine reads it. A quoted
@@ -94,7 +151,7 @@ fn parse_value(raw: &str, defined: &HashMap<String, String>, dialect: Dialect) -
     let chars: Vec<char> = unquoted.chars().collect();
     let mut out = String::with_capacity(unquoted.len());
     let mut i = 0;
-    while i < chars.len() {
+    while i < chars.len() && out.len() <= MAX_EXPANDED {
         if chars[i] == '$' {
             i = push_reference(&chars, i, defined, &mut out, dialect);
         } else {
@@ -110,7 +167,7 @@ fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>, dialect: D
     let chars: Vec<char> = rest.chars().collect();
     let mut out = String::with_capacity(rest.len());
     let mut i = 0;
-    while i < chars.len() {
+    while i < chars.len() && out.len() <= MAX_EXPANDED {
         match chars[i] {
             '"' => break,
             '\\' => {

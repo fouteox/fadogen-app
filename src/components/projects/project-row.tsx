@@ -3,10 +3,12 @@ import { useTranslation } from "react-i18next";
 import { useIsMutating, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, CodeXml, Monitor, Server } from "lucide-react";
+import { ChevronRight, CodeXml, Monitor, Server, Play, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
-import type { Status } from "@/bindings";
-import type { Project } from "@/types";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { processLabel } from "@/lib/development";
+import type { ProjectListEntry_Serialize, Status } from "@/bindings";
+
 import { StateIcon } from "@/components/projects/workspace-controls";
 import { GoIcon, PhpIcon, RustIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -34,7 +36,8 @@ import { projectKeys } from "@/lib/query-keys";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 interface ProjectRowProps {
-  project: Project;
+  project: ProjectListEntry_Serialize;
+  activeTools?: string[];
   links: ProjectLinks;
   activity?: Status;
   activityAvailable: boolean;
@@ -67,14 +70,14 @@ function ProcessRow(props: ProjectRowProps) {
 
 function PhpRow(props: ProjectRowProps) {
   const php = useQuery(phpQueries.versions());
-  return <Row {...props} state={phpRowState(props.project, php.data)} />;
+  return <PhpToolsRow {...props} state={phpRowState(props.project, php.data)} />;
 }
 
 function OctaneRow(props: ProjectRowProps) {
   const { data } = useNativeOctaneState(props.project.id);
   const restart = useRestartNativeOctane();
   return (
-    <Row
+    <PhpToolsRow
       {...props}
       state={octaneRowState(data)}
       pending={restart.isPending}
@@ -82,6 +85,37 @@ function OctaneRow(props: ProjectRowProps) {
       start={() => restart.mutate(props.project.id)}
     />
   );
+}
+
+function PhpToolsRow(props: RowProps) {
+  const { project, activeTools = [], activityAvailable } = props;
+  const { t } = useTranslation();
+  const action = useProcessAction(project.id);
+  const pending = useIsMutating({ mutationKey: projectKeys.processes(project.id) }) > 0;
+  const tools = project.development?.tools ?? [];
+  const live = activeTools.length > 0;
+  const label = live
+    ? t("Stop processes for {{name}}", { name: project.name })
+    : t("Start processes for {{name}}", { name: project.name });
+  const names = (live ? activeTools : tools).map((name) => processLabel(t, name)).join(", ");
+  const control =
+    live || tools.length ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={<Button size="sm" variant="ghost" className="gap-1.5 px-2" />}
+          disabled={pending || !activityAvailable || props.pending}
+          aria-label={label}
+          onClick={() => action.mutate({ start: !live, name: null })}
+        >
+          {live ? <Square className="size-3 fill-current" /> : <Play className="size-3.5" />}
+          {t("Processes")}
+        </TooltipTrigger>
+        <TooltipContent>
+          {label} · {names}
+        </TooltipContent>
+      </Tooltip>
+    ) : null;
+  return <Row {...props} toolControl={control} error={action.error ?? props.error} />;
 }
 
 function PodRow(props: ProjectRowProps) {
@@ -106,6 +140,7 @@ const linkStyle =
   "rounded-md hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring";
 
 interface RowProps extends ProjectRowProps {
+  toolControl?: React.ReactNode;
   state: RowState;
   pending?: boolean;
   error?: unknown;
@@ -113,7 +148,7 @@ interface RowProps extends ProjectRowProps {
   stop?: () => void;
 }
 
-function Row({ project, links, state, pending, error, start, stop }: RowProps) {
+function Row({ project, links, state, pending, error, start, stop, toolControl }: RowProps) {
   const { t } = useTranslation();
   const sharing = useTunnelState(project.id).status === "running";
   const [Icon, language, size] = (
@@ -157,7 +192,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   return (
     <li
       data-project={project.id}
-      className="grid grid-cols-1 items-center gap-x-3 gap-y-1 px-4 py-2 @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem]"
+      className="grid grid-cols-1 items-center gap-x-3 gap-y-1 px-4 py-2 @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_14.25rem]"
     >
       <Link
         data-target="project"
@@ -206,22 +241,28 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           ref={development}
           title={`${project.name} · ${t("Development")} · ${label}`}
           search={{ space: "development" }}
-          className={cn(
-            linkStyle,
-            "flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[0.8125rem]",
-            tone,
-          )}
+          className={cn(linkStyle, "flex min-h-6 items-center gap-x-2 px-1 text-[0.8125rem]", tone)}
         >
           <span className="sr-only">
             {project.name} · {t("Development")}
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
             <span aria-hidden className="shrink-0">
               {indicator ? <StateIcon state={indicator} /> : <Monitor className="size-3.5" />}
             </span>
-            {label}
+            <span className="truncate">{label}</span>
             <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
           </span>
+          {!!project.development?.issues.length && (
+            <span
+              className="inline-flex items-center gap-1 text-xs text-warning"
+              title={t("Development settings to check")}
+            >
+              <TriangleAlert className="size-3.5" aria-hidden />
+              <span className="sr-only">{t("Development settings to check")}</span>
+              {project.development.issues.length}
+            </span>
+          )}
           {(pending || state === "starting") && (
             <span
               aria-hidden
@@ -251,6 +292,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
         </Link>
       </div>
       <div className="flex flex-wrap justify-end gap-1 @max-[38rem]/projects:col-span-full">
+        {toolControl}
         {showStop && stop && (
           <Button
             size="sm"

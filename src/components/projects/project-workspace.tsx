@@ -1,3 +1,4 @@
+import { developmentIssue } from "@/lib/development";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutationState, useQuery } from "@tanstack/react-query";
@@ -16,6 +17,7 @@ import { useTunnelState } from "@/hooks/queries/use-tunnels";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
+import { projectQueries } from "@/lib/queries/projects";
 import { projectKeys } from "@/lib/query-keys";
 import { modeQueries } from "@/lib/queries/mode";
 import { membersOwedTheirData } from "@/lib/copy-due";
@@ -73,7 +75,16 @@ function NativeWorkspace(props: WorkspaceProps) {
   const pending = last?.status === "pending";
   const request = last?.variables as { start: boolean; name: string | null } | undefined;
   const change = (start: boolean, name: string | null = null) => action.mutate({ start, name });
-  const processesView = projectProcesses(project, processes.data ?? [], manual.data ?? []);
+  const projects = useQuery({ ...projectQueries.list(), enabled: isServedByPhp(project) });
+  const plan = isServedByPhp(project)
+    ? projects.data?.find((entry) => entry.id === id)?.development
+    : undefined;
+  const processesView = projectProcesses(
+    project,
+    processes.data ?? [],
+    manual.data ?? [],
+    isServedByPhp(project) && projects.isSuccess ? (plan?.tools ?? []) : undefined,
+  );
   const { rows, live, details } = processesView;
   const preparing =
     pending &&
@@ -102,6 +113,7 @@ function NativeWorkspace(props: WorkspaceProps) {
     last?.submittedAt,
   );
   const busy = pending || restart.isPending;
+  const php = isServedByPhp(project);
   return (
     <Workspace
       {...props}
@@ -111,8 +123,8 @@ function NativeWorkspace(props: WorkspaceProps) {
           ? undefined
           : start
       }
-      stop={live ? () => change(false) : undefined}
-      stopLabel={isServedByPhp(project) ? t("Stop processes") : t("Stop all")}
+      stop={live && !php ? () => change(false) : undefined}
+      stopLabel={t("Stop all")}
       startLabel={
         startAction === "octane"
           ? t("Start {{name}}", { name: "Octane" })
@@ -123,17 +135,42 @@ function NativeWorkspace(props: WorkspaceProps) {
       busy={busy}
       ready={state === "running"}
     >
+      {plan && plan.issues.length > 0 && (
+        <details className="mx-6 mb-2 max-h-32 shrink-0 overflow-y-auto rounded-lg bg-muted px-3 py-2 text-[13px]">
+          <summary className="cursor-pointer font-medium">
+            {t("Development settings to check")} ({plan.issues.length})
+          </summary>
+          <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground">
+            {plan.issues.map((issue) => (
+              <li key={issue}>{developmentIssue(t, issue, project.local_url)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {live && startAction === "processes" && (
         <p className="px-6 pb-2 text-[13px] text-muted-foreground">
           {t("Running processes will stay active.")}
         </p>
       )}
-      {showStartAll && (
-        <div className="flex items-center justify-between gap-2 px-6 pb-2 text-[13px]">
-          <span>{live ? t("Running processes will stay active.") : t("Processes")}</span>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => change(true)}>
-            {t("Start all")}
-          </Button>
+      {(showStartAll || (php && live)) && (
+        <div className="flex items-center gap-2 px-6 pb-2 text-[13px]">
+          <span className="mr-auto" role="status">
+            {live && showStartAll ? t("Running processes will stay active.") : t("Processes")}
+          </span>
+          {php && live && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => change(false)}>
+              {t("Stop processes")}
+            </Button>
+          )}
+          {showStartAll && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => change(true)}>
+              {php
+                ? live
+                  ? t("Start remaining processes")
+                  : t("Start processes")
+                : t("Start all")}
+            </Button>
+          )}
         </div>
       )}
       <ProjectProcesses
@@ -146,7 +183,14 @@ function NativeWorkspace(props: WorkspaceProps) {
         rows={rows}
         phpState={phpState}
         busy={busy}
-        error={processes.error ?? manual.error ?? last?.error ?? restart.error ?? octane.error}
+        error={
+          processes.error ??
+          manual.error ??
+          (isServedByPhp(project) ? projects.error : null) ??
+          last?.error ??
+          restart.error ??
+          octane.error
+        }
         change={change}
       />
     </Workspace>

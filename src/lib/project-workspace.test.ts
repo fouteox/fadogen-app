@@ -81,3 +81,20 @@ test("compiler state comes from the supervisor even after the journal rotates", 
   expect(waiting.output.at(-1)).toBe("ready");
   expect(waiting.problem).toBeUndefined();
 });
+
+test("PHP tools exist before their first launch, without a second HTTP server", () => {
+  const php = projectFixture();
+  const detected = ["dev:vite", "dev:queue", "dev:scheduler"];
+  const started = { name: "dev:vite", status: { state: "running" }, output: ["ready"] } as const;
+  const { rows, server, live } = projectProcesses(
+    php,
+    [{ ...started, output: ["ready"] }],
+    [],
+    detected,
+  );
+  expect(rows.map((p) => p.name)).toEqual(detected);
+  expect(rows[1].status.state).toBe("stopped");
+  expect(rows[0].output).toEqual(["ready"]);
+  expect(server).toBeUndefined();
+  expect(live).toBe(true);
+});

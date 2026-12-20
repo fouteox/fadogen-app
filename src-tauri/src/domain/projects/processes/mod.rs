@@ -1,4 +1,5 @@
 mod build;
+pub mod development;
 #[cfg(unix)]
 mod orphans;
 use super::error::{ProjectError, Result as ProjectResult};
@@ -41,6 +42,8 @@ pub struct ProcessView {
 pub struct ProjectActivity {
     compiled: Option<Status>,
     ports: BTreeMap<u16, Status>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    active: Vec<String>,
 }
 
 struct Record {
@@ -275,10 +278,27 @@ impl Supervisor {
                     .filter(|(name, _)| !name.starts_with("dev:"))
                     .filter_map(|(_, record)| Some((record.port?, record.status.clone())))
                     .collect();
-                if compiled.is_none() && ports.is_empty() {
+                let active: Vec<_> = records
+                    .iter()
+                    .filter(|(_, r)| {
+                        matches!(
+                            r.status,
+                            Status::Running | Status::Starting | Status::Paused
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if compiled.is_none() && ports.is_empty() && active.is_empty() {
                     return None;
                 }
-                Some((id.clone(), ProjectActivity { compiled, ports }))
+                Some((
+                    id.clone(),
+                    ProjectActivity {
+                        compiled,
+                        ports,
+                        active,
+                    },
+                ))
             })
             .collect()
     }
@@ -591,7 +611,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(supervisor.activity().is_empty());
+        assert_eq!(supervisor.activity()["shop"].active, ["server"]);
         supervisor.stop("shop", Some("server"));
         let stopped = supervisor.views("shop");
         assert_eq!(stopped[0].name, "queue");

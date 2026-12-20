@@ -1,0 +1,284 @@
+use super::*;
+use crate::domain::services::mode::env_services::{Dialect, checked_env};
+use base64::Engine;
+use std::collections::HashMap;
+
+type Settings = HashMap<String, String>;
+
+fn setting<'a>(env: &'a Settings, key: &str) -> Option<&'a str> {
+    env.get(key).map(|s| s.trim()).filter(|v| !v.is_empty())
+}
+
+fn valid_key(value: &str) -> bool {
+    if value.contains("${") {
+        return false;
+    }
+    let length = match value.strip_prefix("base64:") {
+        Some(raw) => base64::engine::general_purpose::STANDARD
+            .decode(raw)
+            .map_or(0, |v| v.len()),
+        None => value.len(),
+    };
+    length == 32
+}
+
+fn port(env: &Settings, key: &str) -> bool {
+    setting(env, key).is_none_or(|value| value.parse::<u16>().is_ok_and(|n| n > 0))
+}
+
+fn local(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+fn local_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|u| u.host_str().is_some_and(local))
+}
+
+fn valid_database(env: &Settings, root: &Path) -> bool {
+    if let Some(raw) = setting(env, "DB_URL").or_else(|| setting(env, "DATABASE_URL")) {
+        return local_url(raw);
+    }
+    let db = setting(env, "DB_DATABASE");
+    match setting(env, "DB_CONNECTION").unwrap_or("sqlite") {
+        "sqlite" => root
+            .join(db.unwrap_or("database/database.sqlite"))
+            .is_file(),
+        "mysql" | "mariadb" | "pgsql" | "sqlsrv" => {
+            port(env, "DB_PORT")
+                && setting(env, "DB_HOST").is_none_or(local)
+                && db.is_some_and(|s| !s.contains('$'))
+        }
+        _ => false,
+    }
+}
+
+fn queue(root: &Path, env: &Settings, result: &mut Detected) {
+    let connection = env
+        .get("QUEUE_CONNECTION")
+        .or_else(|| env.get("QUEUE_DRIVER"));
+    let Some(driver) = connection else { return };
+    match driver.trim().to_ascii_lowercase().as_str() {
+        "" | "null" | "(null)" | "sync" | "background" | "deferred" | "false" | "(false)" => return,
+        "database" if !valid_database(env, root) => return result.issue(DatabaseConfig),
+        "redis" => {
+            if !port(env, "REDIS_PORT")
+                || !setting(env, "REDIS_HOST").is_none_or(local)
+                || !setting(env, "REDIS_URL").is_none_or(local_url)
+            {
+                return result.issue(RedisConfig);
+            }
+            if root.join("vendor/laravel/horizon/composer.json").is_file() {
+                if cfg!(windows) {
+                    result.issue(MissingPcntl);
+                } else {
+                    return result.add("dev:horizon", ToolCommand::Php(&["artisan", "horizon"]));
+                }
+            }
+        }
+        "database" => {}
+        "beanstalkd" if setting(env, "BEANSTALKD_QUEUE_HOST").is_none_or(local) => {}
+        _ => return result.issue(QueueConfig),
+    }
+    result.add(
+        "dev:queue",
+        ToolCommand::Php(&["artisan", "queue:listen", "--tries=1", "--timeout=0"]),
+    );
+}
+
+fn scheduler_script(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(command) => {
+            let mut words = command.split_whitespace();
+            matches!(words.next(), Some("php" | "@php"))
+                && words.next() == Some("artisan")
+                && words.next() == Some("schedule:work")
+        }
+        serde_json::Value::Array(commands) => commands.iter().any(scheduler_script),
+        _ => false,
+    }
+}
+
+fn schedule(root: &Path) -> Result<bool, DevelopmentIssue> {
+    for path in [
+        "routes/console.php",
+        "app/Console/Kernel.php",
+        "bootstrap/app.php",
+    ] {
+        if let Some(body) = text(&root.join(path))?
+            && body.lines().any(|line| {
+                let code = line.split("//").next().unwrap_or("").trim();
+                !code.starts_with(['#', '*', '/'])
+                    && (code.contains("Schedule::")
+                        || code.contains("$schedule->")
+                        || code.contains("->withSchedule("))
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn reverb(root: &Path, env: &Settings, result: &mut Detected) {
+    if !root.join("vendor/laravel/reverb/composer.json").is_file()
+        || setting(env, "BROADCAST_CONNECTION").or_else(|| setting(env, "BROADCAST_DRIVER"))
+            != Some("reverb")
+    {
+        return;
+    }
+    // A managed proxy hostname or hosted endpoint already has a server.
+    if setting(env, "REVERB_HOST").is_some_and(|v| !local(v)) {
+        return;
+    }
+    if [
+        "REVERB_APP_ID",
+        "REVERB_APP_KEY",
+        "REVERB_APP_SECRET",
+        "REVERB_HOST",
+    ]
+    .iter()
+    .any(|k| setting(env, k).is_none_or(|v| v.contains('$')))
+        || !port(env, "REVERB_PORT")
+        || !port(env, "REVERB_SERVER_PORT")
+        || setting(env, "REVERB_PORT").unwrap_or("443")
+            != setting(env, "REVERB_SERVER_PORT").unwrap_or("8080")
+    {
+        result.issue(ReverbConfig);
+    } else {
+        result.add(
+            "dev:reverb",
+            ToolCommand::Php(&["artisan", "reverb:start", "--host=127.0.0.1"]),
+        );
+    }
+}
+
+fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
+    let Some(config) = text(&root.join("config/packages/messenger.yaml"))? else {
+        return Ok(());
+    };
+    if !config
+        .lines()
+        .any(|line| line.trim_start().starts_with("async:"))
+    {
+        return Ok(());
+    }
+    let base = text(&root.join(".env"))?.ok_or(MissingEnv)?;
+    let mut raw = base;
+    for name in [".env.local", ".env.dev", ".env.dev.local"] {
+        if let Some(extra) = text(&root.join(name))? {
+            raw.push('\n');
+            raw.push_str(&extra);
+        }
+    }
+    let env = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
+    if setting(&env, "APP_ENV") != Some("dev") {
+        return Err(UnsafeEnvironment);
+    }
+    let dsn = setting(&env, "MESSENGER_TRANSPORT_DSN").ok_or(QueueConfig)?;
+    if dsn.starts_with("sync://") || dsn.starts_with("in-memory://") {
+        return Ok(());
+    }
+    if !local_url(dsn)
+        && !(dsn.starts_with("doctrine://default")
+            && setting(&env, "DATABASE_URL")
+                .is_some_and(|db| db.starts_with("sqlite:") || local_url(db)))
+    {
+        return Err(QueueConfig);
+    }
+    result.add(
+        "dev:messenger",
+        ToolCommand::Php(&["bin/console", "messenger:consume", "async"]),
+    );
+    Ok(())
+}
+
+pub(super) fn detect(
+    root: &Path,
+    url: &str,
+    result: &mut Detected,
+) -> Result<(), DevelopmentIssue> {
+    let artisan = root.join("artisan").is_file();
+    if !artisan && !root.join("bin/console").is_file() {
+        return Ok(());
+    }
+    let Some(raw) = text(&root.join("composer.json"))? else {
+        return Ok(());
+    };
+    let pkg: serde_json::Value = serde_json::from_str(&raw).map_err(|_| InvalidComposer)?;
+    if !pkg.is_object() {
+        return Err(InvalidComposer);
+    }
+    let requires = |package: &str| {
+        pkg["require"][package].is_string() || pkg["require-dev"][package].is_string()
+    };
+    let laravel =
+        artisan && (requires("laravel/framework") || root.join("bootstrap/app.php").is_file());
+    if !laravel && !(root.join("bin/console").is_file() && requires("symfony/messenger")) {
+        return Ok(());
+    }
+    if !root.join("vendor/autoload.php").is_file() {
+        result.issue(MissingVendor);
+    }
+    if !laravel {
+        if result.summary.issues.contains(&MissingVendor) {
+            return Ok(());
+        }
+        return symfony(root, result);
+    }
+    if root.join("bootstrap/cache/config.php").is_file() {
+        return Err(CachedConfig);
+    }
+    let raw = text(&root.join(".env"))?.ok_or(MissingEnv)?;
+    let env = checked_env(&raw, Dialect::Laravel).ok_or(InvalidEnv)?;
+    if !matches!(
+        setting(&env, "APP_ENV"),
+        Some("local" | "dev" | "development")
+    ) {
+        return Err(UnsafeEnvironment);
+    }
+    if !setting(&env, "APP_KEY").is_some_and(valid_key) {
+        return Err(MissingKey);
+    }
+    if setting(&env, "APP_URL").is_none_or(|v| v.trim_end_matches('/') != url.trim_end_matches('/'))
+    {
+        result.issue(UrlMismatch);
+    }
+    if result.summary.issues.contains(&MissingVendor) {
+        return Ok(());
+    }
+    queue(root, &env, result);
+    if ["fadogen:schedule", "dev", "schedule"]
+        .iter()
+        .any(|key| scheduler_script(&pkg["scripts"][*key]))
+        || schedule(root)?
+    {
+        result.add(
+            "dev:scheduler",
+            ToolCommand::Php(&["artisan", "schedule:work"]),
+        );
+    }
+    if root.join("vendor/laravel/pail/composer.json").is_file() {
+        if cfg!(windows) {
+            result.issue(MissingPcntl);
+        } else {
+            result.add(
+                "dev:pail",
+                ToolCommand::Php(&["artisan", "pail", "--timeout=0"]),
+            );
+        }
+    }
+    reverb(root, &env, result);
+    if root
+        .join("vendor/inertiajs/inertia-laravel/composer.json")
+        .is_file()
+        && ["bootstrap/ssr/ssr.js", "bootstrap/ssr/ssr.mjs"]
+            .iter()
+            .any(|file| root.join(file).is_file())
+    {
+        result.add(
+            "dev:ssr",
+            ToolCommand::Php(&["artisan", "inertia:start-ssr"]),
+        );
+    }
+    Ok(())
+}

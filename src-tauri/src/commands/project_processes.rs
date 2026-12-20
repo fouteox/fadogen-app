@@ -7,6 +7,7 @@ use crate::domain::projects::{
     manual::ManualProcess,
     processes::{
         self, ProcessView,
+        development::{self, ToolCommand},
         plan::{self, Command},
     },
     repository::SqliteProjectRepository,
@@ -108,7 +109,7 @@ pub async fn start_project_processes(
         .as_ref()
         .is_some_and(|target| manual.iter().any(|entry| &entry.name == target))
     {
-        return start_manual(&state, &project, &manual, name.as_deref()).await;
+        return start_native_tools(&state, &project, &manual, name.as_deref()).await;
     }
     let root = Path::new(&project.path);
     let manifest = match tokio::fs::read_to_string(root.join("package.json")).await {
@@ -156,7 +157,7 @@ pub async fn start_project_processes(
     }
     drop(_mode);
     if name.is_none() {
-        start_manual(&state, &project, &manual, None).await?;
+        start_native_tools(&state, &project, &manual, None).await?;
     }
     Ok(())
 }
@@ -206,7 +207,7 @@ fn user_command(entry: &ManualProcess, project: &Project) -> std::process::Comma
     command
 }
 
-async fn start_manual(
+async fn start_native_tools(
     state: &AppState,
     project: &Project,
     manual: &[ManualProcess],
@@ -219,10 +220,65 @@ async fn start_manual(
         .await?;
     let _mode = state.mode_switch_lock.lock().await;
     let fresh = state.projects.service.get_project(&project.id).await?;
-    if fresh.mode != DevMode::Native || fresh.path != project.path {
+    if fresh.mode != DevMode::Native
+        || fresh.path != project.path
+        || fresh.server != project.server
+        || fresh.manual_port != project.manual_port
+    {
         return Err(ProjectError::InvalidInput("The project changed during setup".into()).into());
     }
     let processes = &state.projects.processes;
+    if fresh.supports_development_tools() && target.is_none_or(|name| name.starts_with("dev:")) {
+        // Never trust a cached plan or a script supplied by the WebView.
+        let root = std::path::PathBuf::from(&fresh.path);
+        let url = fresh.local_url.clone();
+        let overrides = manual
+            .iter()
+            .map(|m| (m.name.clone(), m.command.clone()))
+            .collect::<Vec<_>>();
+        let detected =
+            tokio::task::spawn_blocking(move || development::discover(&root, &url, &overrides))
+                .await
+                .map_err(std::io::Error::other)?;
+        if target.is_some_and(|name| !detected.launches.iter().any(|entry| entry.name == name))
+            || (detected.launches.is_empty() && manual.is_empty())
+        {
+            return Err(ProjectError::InvalidInput(
+                "No matching development process is ready. Check the project settings.".into(),
+            )
+            .into());
+        }
+        let mut prepared = Vec::new();
+        for entry in detected.launches {
+            if target.is_some_and(|name| name != entry.name)
+                || processes.is_running(&fresh.id, entry.name)
+            {
+                continue;
+            }
+            let command = match entry.command {
+                ToolCommand::Php(args) => {
+                    let version =
+                        super::services::native_octane::project_php_version(state, &fresh).await?;
+                    let mut php = crate::infra::paths::php_command(&version)?;
+                    php.args(args);
+                    php
+                }
+                ToolCommand::Script {
+                    manager,
+                    script,
+                    vite,
+                } => script_command(manager, script, vite)?,
+            };
+            let mut command = configure_tool(command, &fresh, entry.name, &path)?;
+            processes.identify(&mut command).await?;
+            prepared.push((entry.name, command));
+        }
+        for (name, cmd) in prepared {
+            processes
+                .start(&fresh.id, name, cmd, None)
+                .map_err(ProjectError::from)?;
+        }
+    }
     for entry in manual {
         if target.is_some_and(|name| name != entry.name)
             || processes.is_running(&project.id, &entry.name)
@@ -308,15 +364,7 @@ pub(crate) fn starter_command(
     port: Option<u16>,
 ) -> Result<std::process::Command> {
     let mut cmd = match &process.command {
-        Command::Npm(script) => {
-            let mut cmd = npm();
-            cmd.args(["run", script]);
-            if process.vite {
-                cmd.args(["--", "--config"])
-                    .arg(processes::vite::localhost_config().map_err(ProjectError::from)?);
-            }
-            cmd
-        }
+        Command::Npm(script) => script_command("npm", script, process.vite)?,
         Command::CargoRun => {
             let mut cmd = silent_cmd("cargo");
             cmd.arg("run");
@@ -332,11 +380,42 @@ pub(crate) fn starter_command(
         cmd.env("CARGO_TERM_PROGRESS_WHEN", "always")
             .env("CARGO_TERM_PROGRESS_WIDTH", "96");
     }
+    let mut cmd = configure_tool(cmd, project, &process.name, path)?;
+    if let Some(port) = port {
+        cmd.env("SERVER_HOST", "127.0.0.1")
+            .env("SERVER_PORT", port.to_string());
+    }
+    Ok(cmd)
+}
+
+fn script_command(manager: &str, script: &str, vite: bool) -> Result<std::process::Command> {
+    let mut cmd = match manager {
+        "npm" => npm(),
+        "pnpm" | "yarn" if cfg!(windows) => silent_cmd(format!("{manager}.cmd")),
+        _ => silent_cmd(manager),
+    };
+    cmd.args(["run", script]);
+    if vite {
+        if manager == "npm" {
+            cmd.arg("--");
+        }
+        cmd.arg("--config")
+            .arg(processes::vite::localhost_config().map_err(ProjectError::from)?);
+    }
+    Ok(cmd)
+}
+
+fn configure_tool(
+    mut cmd: std::process::Command,
+    project: &Project,
+    name: &str,
+    path: &std::ffi::OsStr,
+) -> Result<std::process::Command> {
     cmd.current_dir(&project.path)
         .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
         .env("APP_URL", &project.local_url)
         .env("PATH", path);
-    if process.name == "dev:vite" {
+    if name == "dev:vite" {
         // Vite resolves modules against long paths and returns 404 for its own
         // client when the working directory contains a Windows 8.3 alias.
         #[cfg(windows)]
@@ -346,10 +425,6 @@ pub(crate) fn starter_command(
             .env("VITE_DEV_SERVER_KEY", key);
     }
 
-    if let Some(port) = port {
-        cmd.env("SERVER_HOST", "127.0.0.1")
-            .env("SERVER_PORT", port.to_string());
-    }
     Ok(cmd)
 }
 

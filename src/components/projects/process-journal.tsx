@@ -1,3 +1,4 @@
+import { processLabel } from "@/lib/development";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
@@ -214,14 +215,7 @@ export function ProjectProcesses({
 }: ProcessPanelProps) {
   const { t } = useTranslation();
 
-  const label = (name: string) =>
-    name === "dev:server"
-      ? t("Server")
-      : name === "dev:queue"
-        ? t("Queue worker")
-        : name === "dev:vite"
-          ? "Vite"
-          : name;
+  const label = (name: string) => processLabel(t, name);
   const {
     panes,
     selected,
@@ -451,18 +445,9 @@ export function ProjectProcesses({
                 </p>
               )}
               {rows.length > 0 && (
-                <div className="flex flex-wrap justify-center gap-2">
-                  {rows.map((row) => (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      key={row.name}
-                      onClick={() => select(row.name)}
-                    >
-                      <span className="max-w-52 truncate">{label(row.name)}</span>
-                    </Button>
-                  ))}
-                </div>
+                <p className="max-w-sm text-muted-foreground">
+                  {t("Select a process above to control it and view its logs.")}
+                </p>
               )}
             </div>
           )}

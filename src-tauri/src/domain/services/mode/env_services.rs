@@ -23,6 +23,7 @@ mod database;
 mod dotenv;
 mod shared;
 use connection::{ConnectionUrl, parse_connection_url};
+pub(crate) use dotenv::checked_env;
 pub use dotenv::lookup;
 use dotenv::parse_env;
 /// The stateful services a project's `.env` asks for. The cache engine is

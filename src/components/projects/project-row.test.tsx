@@ -191,3 +191,25 @@ test("the public sharing label follows the project name and disappears when the 
   client.setQueryData(tunnelKeys.statuses(), {});
   await waitFor(() => expect(shared.isConnected).toBe(false));
 });
+
+test("PHP-FPM stays available while detected tools can be started independently", async () => {
+  const local = { ...project, development: { tools: ["dev:vite", "dev:queue"], issues: [] } };
+  await mount(local, (c) =>
+    c.setQueryData(phpKeys.versions(), [
+      {
+        version: "8.4",
+        short: "84",
+        is_default: true,
+        is_installed: true,
+        fpm_status: "running",
+        installed_patch: null,
+        latest_patch: null,
+        update_available: false,
+      },
+    ]),
+  );
+  screen.getByRole("button", { name: "Open site app" });
+  fireEvent.click(screen.getByRole("button", { name: "Start processes for app" }));
+  await screen.findByText("Missing compiler");
+  screen.getByRole("link", { name: "app · Development Ready" });
+});

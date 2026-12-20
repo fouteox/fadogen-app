@@ -15,7 +15,12 @@ export function projectSearch(search: Record<string, unknown>): {
   };
 }
 
-export function projectProcesses(project: Project, views: ProcessView[], manual: ManualProcess[]) {
+export function projectProcesses(
+  project: Project,
+  views: ProcessView[],
+  manual: ManualProcess[],
+  detected?: readonly string[],
+) {
   const compiled = hasProjectProcesses(project);
   const primary =
     project.manual_port !== null
@@ -27,7 +32,15 @@ export function projectProcesses(project: Project, views: ProcessView[], manual:
   const names = new Set([
     ...(primary ? [primary] : []),
     ...(compiled ? ["dev:server"] : []),
-    ...byName.keys(),
+    ...(detected ?? []),
+    ...views
+      .filter(
+        (row) =>
+          detected === undefined ||
+          !row.name.startsWith("dev:") ||
+          !canStartProcess(row.status.state),
+      )
+      .map((row) => row.name),
     ...manual.map((entry) => entry.name),
   ]);
   const rows = Array.from(

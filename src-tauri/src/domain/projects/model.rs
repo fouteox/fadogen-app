@@ -268,3 +268,14 @@ mod tests {
         assert!(validate_custom_starter_kit_repo("vendor/pkg:dev-main").is_ok());
     }
 }
+
+impl Project {
+    pub fn supports_development_tools(&self) -> bool {
+        self.mode == DevMode::Native
+            && self.manual_port.is_none()
+            && matches!(
+                self.server,
+                super::server::ProjectServer::Php | super::server::ProjectServer::Custom
+            )
+    }
+}

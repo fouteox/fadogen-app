@@ -146,6 +146,23 @@ async fn compare_real_laravel_starters() {
         fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
             .unwrap();
     assert!(scripts.contains("schedule:work"));
+    let check_tools = |redis: bool| {
+        let plan = crate::domain::projects::processes::development::discover(
+            &actual,
+            "https://demo.dev.localhost",
+            &[],
+        )
+        .summary;
+        let has = |name| plan.tools.iter().any(|tool| tool == name);
+        assert!(has("dev:scheduler"), "{plan:?}");
+        assert_eq!(has("dev:queue"), redis, "{plan:?}");
+        assert!(!has("dev:server"), "{plan:?}");
+    };
+    if php {
+        check_tools(false);
+        check_command(&actual, request.language, &["help", "schedule:work"]);
+        check_command(&actual, request.language, &["help", "queue:listen"]);
+    }
     assert!(php || !scripts.contains("dev:queue"));
     delivery::cli(&actual, &request).await.unwrap();
     let repo = gix::open(&actual).unwrap();
@@ -217,6 +234,7 @@ async fn compare_real_laravel_starters() {
             .unwrap();
             if php {
                 check_command(&actual, request.language, &["migrate", "--force"]);
+                check_tools(true);
             }
             check_health(&actual, request.language).await;
             check_command(&actual, request.language, &["migrate:status"]);

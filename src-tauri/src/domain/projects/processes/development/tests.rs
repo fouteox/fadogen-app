@@ -1,0 +1,328 @@
+use super::*;
+use DevelopmentIssue::*;
+use std::fs;
+use std::path::Path;
+use tempfile::{TempDir, tempdir};
+
+const URL: &str = "https://shop.dev.localhost";
+const ENV: &str =
+    "APP_ENV=local\nAPP_KEY=12345678901234567890123456789012\nAPP_URL=https://shop.dev.localhost\n";
+
+fn write(root: &Path, file: &str, body: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+fn laravel(settings: &str) -> TempDir {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "artisan", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^13"},"scripts":{"dev":["@php artisan dev"]}}"#,
+    );
+    write(root, ".env", &format!("{ENV}{settings}"));
+    dir
+}
+
+fn read(root: &Path) -> DevelopmentPlan {
+    discover(root, URL, &[]).summary
+}
+
+#[test]
+fn artisan_and_vite_are_independent_and_never_serve_a_second_site() {
+    let dir = laravel("QUEUE_CONNECTION=database\nDB_CONNECTION=sqlite");
+    let root = dir.path();
+    write(root, "database/database.sqlite", "");
+    write(
+        root,
+        "routes/console.php",
+        "Schedule::command('report')->daily();",
+    );
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"dev":"vp dev","build":"vp build","dev:server":"php artisan serve","dev:queue":"php artisan queue:listen"}}"#,
+    );
+    fs::create_dir(root.join("node_modules")).unwrap();
+    let plan = read(root);
+    assert_eq!(plan.tools, ["dev:vite", "dev:queue", "dev:scheduler"]);
+    assert!(plan.issues.is_empty());
+    let manual = [
+        ("assets".into(), "npm run dev".into()),
+        ("emails".into(), "php artisan queue:work --tries=2".into()),
+    ];
+    let custom = discover(root, URL, &manual);
+    assert_eq!(custom.summary.tools, ["dev:scheduler", "assets", "emails"]);
+    assert_eq!(custom.launches.len(), 1);
+}
+
+#[test]
+fn queue_selection_tracks_env_with_no_secret_in_the_report() {
+    for q in ["sync", "null", "(null)", "background", "deferred", ""] {
+        let dir = laravel(&format!("QUEUE_CONNECTION={q}"));
+        assert!(read(dir.path()).tools.is_empty(), "{q}");
+    }
+    let dir = laravel(
+        "QUEUE_DRIVER=redis\nQUEUE_CONNECTION=sync\nexport QUEUE_CONNECTION=\"redis\" # override\nREDIS_PASSWORD=secret42",
+    );
+    let root = dir.path();
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    write(root, "vendor/laravel/horizon/composer.json", "{}");
+    if !cfg!(windows) {
+        assert_eq!(read(root).tools, ["dev:horizon"]);
+    }
+    write(
+        root,
+        ".env",
+        &format!("{ENV}QUEUE_CONNECTION=redis\nREDIS_PORT=secret42"),
+    );
+    let report = read(root);
+    assert_eq!(report.issues, [RedisConfig]);
+    assert!(report.tools.is_empty());
+    assert!(!serde_json::to_string(&report).unwrap().contains("secret42"));
+}
+
+#[test]
+fn invalid_local_settings_block_artisan_and_are_rechecked() {
+    let dir = laravel("");
+    let root = dir.path();
+    write(root, "app/Console/Kernel.php", "$schedule->job(new Tick);");
+    for (settings, issue) in [
+        ("APP_ENV=local\nAPP_KEY=", MissingKey),
+        ("APP_ENV=production\nAPP_KEY=secret", UnsafeEnvironment),
+        ("APP_ENV=local\nAPP_KEY=\"unclosed", InvalidEnv),
+        ("APP_ENV=local\nBAD KEY=x", InvalidEnv),
+        ("APP_ENV=local\nAPP_KEY=\u{24}{UNDEFINED}", MissingKey),
+    ] {
+        write(root, ".env", settings);
+        let report = read(root);
+        assert!(report.tools.is_empty(), "{settings}");
+        assert!(report.issues.contains(&issue), "{report:?}");
+    }
+    fs::remove_file(root.join(".env")).unwrap();
+    assert!(read(root).issues.contains(&MissingEnv));
+    write(root, ".env", &format!("{ENV}APP_URL=http://localhost"));
+    let report = read(root);
+    assert_eq!(report.tools, ["dev:scheduler"]);
+    assert_eq!(report.issues, [UrlMismatch]);
+    write(root, "bootstrap/cache/config.php", "");
+    assert!(read(root).issues.contains(&CachedConfig));
+    assert!(read(root).tools.is_empty());
+}
+
+#[test]
+fn php_assets_respect_package_manager_and_skip_aggregates() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for script in [
+        "vite build",
+        "vite preview",
+        "npm run build",
+        "concurrently vite worker",
+        "php artisan serve",
+        "echo vite",
+        "vite && echo done",
+    ] {
+        write(
+            root,
+            "package.json",
+            &format!(r#"{{"scripts":{{"dev":"{script}"}}}}"#),
+        );
+        assert!(read(root).tools.is_empty(), "{script}");
+    }
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"dev":"vite --host localhost"}}"#,
+    );
+    assert_eq!(read(root).issues, [MissingDependencies]);
+    fs::create_dir(root.join("node_modules")).unwrap();
+    for (lock, manager) in [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+    ] {
+        write(root, lock, "");
+        let p = discover(root, URL, &[]);
+        assert_eq!(p.summary.tools, ["dev:vite"]);
+        assert!(matches!(p.launches[0].command, ToolCommand::Script{manager:m,..} if m==manager));
+        fs::remove_file(root.join(lock)).unwrap();
+    }
+    write(root, "yarn.lock", "");
+    write(root, "package-lock.json", "");
+    assert_eq!(read(root).issues, [AmbiguousManager]);
+    write(
+        root,
+        "package.json",
+        r#"{"packageManager":"pnpm@10.0.0","scripts":{"watch":"mix watch"}}"#,
+    );
+    assert_eq!(read(root).tools, ["dev:assets"]);
+    write(root, "package.json", "{");
+    assert_eq!(read(root).issues, [InvalidPackage]);
+}
+
+#[test]
+fn php_without_artisan_is_not_laravel_and_never_executes_manifest_code() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "index.php", "<?php throw new Exception();");
+    write(
+        root,
+        "composer.json",
+        r#"{"scripts":{"dev":"php artisan queue:work"}}"#,
+    );
+    assert_eq!(read(root), DevelopmentPlan::default());
+}
+
+#[test]
+fn the_fadogen_composer_schedule_is_enough_even_before_the_first_task() {
+    let dir = laravel("QUEUE_CONNECTION=sync");
+    let root = dir.path();
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^13"},"scripts":{"fadogen:schedule":"@php artisan schedule:work"}}"#,
+    );
+    assert_eq!(read(root).tools, ["dev:scheduler"]);
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^12"},"scripts":{"dev":["php artisan serve","php artisan schedule:work"]}}"#,
+    );
+    assert_eq!(read(root).tools, ["dev:scheduler"]);
+}
+
+#[test]
+fn local_integrations_are_independent_and_the_managed_proxy_has_no_second_reverb() {
+    let dir = laravel("");
+    let root = dir.path();
+    for file in [
+        "vendor/laravel/reverb/composer.json",
+        "vendor/inertiajs/inertia-laravel/composer.json",
+        "bootstrap/ssr/ssr.mjs",
+        "vendor/laravel/pail/composer.json",
+    ] {
+        write(root, file, "");
+    }
+    let base = format!(
+        "{ENV}BROADCAST_CONNECTION=reverb\nREVERB_PORT=8080\nREVERB_APP_ID=a\nREVERB_APP_KEY=b\nREVERB_APP_SECRET=secret\n"
+    );
+    for (host, expected) in [
+        ("localhost", true),
+        ("reverb.dev.localhost", false),
+        ("example.org", false),
+    ] {
+        write(root, ".env", &format!("{base}REVERB_HOST={host}"));
+        let plan = read(root);
+        assert_eq!(plan.tools.iter().any(|t| t == "dev:reverb"), expected);
+        assert!(plan.tools.iter().any(|t| t == "dev:ssr"));
+        assert_eq!(plan.tools.iter().any(|t| t == "dev:pail"), !cfg!(windows));
+    }
+    write(
+        root,
+        ".env",
+        &format!("{base}REVERB_HOST=127.0.0.1\nREVERB_SERVER_PORT=invalid"),
+    );
+    assert!(read(root).issues.contains(&ReverbConfig));
+}
+
+#[test]
+fn messenger_uses_dev_overrides_and_ignores_sync_and_production() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/messenger":"^7.2"}}"#,
+    );
+    write(
+        root,
+        "config/packages/messenger.yaml",
+        "framework:\n    messenger:\n        transports:\n            async: '%env(MESSENGER_TRANSPORT_DSN)%'",
+    );
+    write(root, ".env", "APP_ENV=dev\nMESSENGER_TRANSPORT_DSN=sync://");
+    assert!(read(root).tools.is_empty());
+    write(
+        root,
+        ".env.dev.local",
+        "MESSENGER_TRANSPORT_DSN=redis://localhost:6379/messages",
+    );
+    assert_eq!(read(root).tools, ["dev:messenger"]);
+    write(root, ".env.local", "APP_ENV=prod");
+    assert_eq!(read(root).issues, [UnsafeEnvironment]);
+}
+
+#[test]
+fn a_bad_manifest_does_not_hide_the_queue_and_a_bad_env_does_not_hide_vite() {
+    let dir = laravel("QUEUE_DRIVER=redis");
+    let root = dir.path();
+    write(root, "package.json", "[");
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"dev":"vite","dev:vite":"vite --config local.js"}}"#,
+    );
+    fs::create_dir(root.join("node_modules")).unwrap();
+    write(root, ".env", "BAD KEY=secret");
+    let result = discover(root, URL, &[]);
+    assert_eq!(result.summary.tools, ["dev:vite"]);
+    assert_eq!(result.summary.issues, [InvalidEnv]);
+    assert!(matches!(
+        result.launches[0].command,
+        ToolCommand::Script {
+            script: "dev:vite",
+            vite: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn database_queue_needs_local_configuration_and_nonzero_ports() {
+    for (values, ok) in [
+        ("DB_CONNECTION=sqlite", false),
+        ("DB_CONNECTION=mysql\nDB_DATABASE=shop\nDB_PORT=3306", true),
+        ("DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_PORT=0", false),
+        ("DB_URL=mysql://example.org/shop", false),
+        ("DB_URL=mysql://localhost/shop", true),
+        (
+            "DB_CONNECTION=mysql\nDB_HOST=remote.example\nDB_DATABASE=shop",
+            false,
+        ),
+    ] {
+        let dir = laravel(&format!("QUEUE_CONNECTION=database\n{values}"));
+        let report = read(dir.path());
+        assert_eq!(!report.tools.is_empty(), ok, "{values}");
+        assert_eq!(report.issues.contains(&DatabaseConfig), !ok);
+    }
+}
+
+#[test]
+fn discovery_rejects_excessive_expansion_and_non_regular_env_files() {
+    let dir = laravel("QUEUE_CONNECTION=redis");
+    let root = dir.path();
+    let mut raw = format!("{ENV}QUEUE_CONNECTION=redis\nA=one\n");
+    for _ in 0..20 {
+        raw.push_str("A=${A}${A}\n");
+    }
+    write(root, ".env", &raw);
+    assert_eq!(read(root).issues, [InvalidEnv]);
+    fs::remove_file(root.join(".env")).unwrap();
+    fs::create_dir(root.join(".env")).unwrap();
+    assert_eq!(read(root).issues, [Unreadable]);
+}
+
+#[test]
+fn the_default_laravel_cipher_requires_32_bytes() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nAPP_KEY=abcdefghijklmnop");
+    assert_eq!(read(dir.path()).issues, [MissingKey]);
+}

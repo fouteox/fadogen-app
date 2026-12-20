@@ -44,6 +44,7 @@ async function mount(
     views = views.map((v) => (v.name === name ? { ...v, status: { state } } : v));
   };
   const backend = mockCommands({
+    listProjects: () => [],
     getProject: ({ id }) => ({ ...project, id }),
     projectProxyNotice: () => null,
     detectInstalledIdes: () => [],
@@ -377,4 +378,27 @@ test("returning through production keeps a frozen reading offset until resuming 
   fireEvent.click(await screen.findByRole("button", { name: "Show latest logs" }));
   await screen.findByText("new request");
   expect(screen.queryByText("first request") === null).toBe(true);
+});
+
+test("PHP tools are usable before their first launch and the diagnostics explain the settings", async () => {
+  const { client, show, gestures } = await mount([]);
+  const php = { ...project, server: "php" as const };
+  client.setQueryData(projectKeys.list(), [
+    {
+      ...php,
+      development: { tools: ["dev:vite", "dev:queue", "dev:scheduler"], issues: ["urlMismatch"] },
+    },
+  ]);
+  show(php);
+  expect(await screen.findByRole("tab", { name: /Vite/ })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: /Queue worker/ })).toBeTruthy();
+  fireEvent.click(screen.getByText(/Development settings to check/));
+  expect(screen.getByText(/Set APP_URL/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Scheduler/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Start Scheduler" }));
+  await waitFor(() =>
+    expect(gestures()).toEqual([
+      { command: "startProjectProcesses", args: { id: "shop", name: "dev:scheduler" } },
+    ]),
+  );
 });

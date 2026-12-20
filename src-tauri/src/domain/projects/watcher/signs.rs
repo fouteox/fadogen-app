@@ -6,17 +6,45 @@ use std::path::{Path, PathBuf};
 
 /// Files the app reads in addition to the markers used for its list.
 fn signs() -> impl Iterator<Item = &'static str> {
-    MARKERS
-        .iter()
-        .copied()
-        .chain([".env", "bootstrap/app.go", "src/app.rs"])
+    MARKERS.iter().copied().chain([
+        ".env",
+        ".env.local",
+        ".env.dev",
+        ".env.dev.local",
+        "bootstrap/app.go",
+        "src/app.rs",
+        "bootstrap/app.php",
+        "bootstrap/cache/config.php",
+        "routes/console.php",
+        "app/Console/Kernel.php",
+        "vendor/autoload.php",
+        "node_modules",
+        ".pnp.cjs",
+        "npm-shrinkwrap.json",
+        "database/database.sqlite",
+        "bin/console",
+        "vendor/laravel/horizon/composer.json",
+        "vendor/laravel/reverb/composer.json",
+        "vendor/laravel/pail/composer.json",
+        "vendor/inertiajs/inertia-laravel/composer.json",
+        "bun.lock",
+        "bun.lockb",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "config/packages/messenger.yaml",
+        "bootstrap/ssr/ssr.js",
+        "bootstrap/ssr/ssr.mjs",
+    ])
 }
 
 /// The folders of a project that hold a sign, its root included.
 pub(super) fn folders(project: &Path) -> impl Iterator<Item = PathBuf> {
-    ["", "bootstrap", "public", "src"]
-        .map(|folder| project.join(folder))
+    signs()
+        .flat_map(|file| Path::new(file).ancestors().skip(1))
+        .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
+        .map(|folder| project.join(folder))
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,7 +81,7 @@ pub(super) fn read(directory: &Path, event: Event) -> Option<Change> {
             }
         } else if signs().any(|sign| {
             let sign = Path::new(sign);
-            inner == sign || (moved && sign.parent() == Some(inner))
+            inner == sign || (moved && sign.starts_with(inner))
         }) {
             projects.push(directory.join(name));
         }
@@ -97,7 +125,11 @@ mod tests {
         let created = EventKind::Create(CreateKind::Folder);
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
         assert_eq!(change(created, "shop/public"), shop);
-        assert_eq!(change(created, "shop/vendor"), None);
+        assert_eq!(change(created, "shop/vendor"), shop);
+        assert_eq!(change(created, "shop/node_modules"), shop);
+        assert_eq!(change(created, "shop/routes"), shop);
+        assert_eq!(change(created, "shop/vendor/laravel"), shop);
+        assert_eq!(change(created, "shop/vendor/unrelated"), None);
         assert!(matches!(change(created, "shop"), Some(Change::Entry(_))));
     }
 
