@@ -45,6 +45,27 @@ const SQL: &[&str] = &[
 ];
 const REDIS: &[&str] = &["redis", "rediss", "tcp", "tls"];
 
+fn transport_option(key: &str) -> bool {
+    matches!(
+        key,
+        "auto_setup"
+            | "use_notify"
+            | "check_delayed_interval"
+            | "get_notify_timeout"
+            | "redeliver_timeout"
+            | "table_name"
+            | "queue_name"
+            | "dbindex"
+            | "stream"
+            | "group"
+            | "consumer"
+            | "delete_after_ack"
+            | "delete_after_reject"
+    )
+}
+
+mod messenger;
+
 fn local_url(raw: &str, schemes: &[&str]) -> bool {
     url::Url::parse(raw).is_ok_and(|url| {
         schemes.contains(&url.scheme())
@@ -53,8 +74,20 @@ fn local_url(raw: &str, schemes: &[&str]) -> bool {
             && url.query_pairs().all(|(key, value)| match key.as_ref() {
                 "host" => local(&value),
                 "port" => valid_port(&value),
-                "url" | "driver" | "read" | "write" => false,
-                key => !key.starts_with("host[") && !key.starts_with("port["),
+                key => {
+                    matches!(
+                        key,
+                        "charset"
+                            | "serverVersion"
+                            | "sslmode"
+                            | "ssl"
+                            | "timeout"
+                            | "prefix"
+                            | "database"
+                            | "db"
+                            | "persistent"
+                    ) || transport_option(key)
+                }
             })
     })
 }
@@ -211,78 +244,6 @@ fn reverb(root: &Path, env: &Settings, result: &mut Detected) {
     }
 }
 
-fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
-    let Some(config) = text(&root.join("config/packages/messenger.yaml"))? else {
-        return Ok(());
-    };
-    // Alias expansion can be much larger than the input on disk.
-    use yaml_rust2::scanner::{Scanner, TokenType};
-    if Scanner::new(config.chars()).any(|token| matches!(token.1, TokenType::Alias(_))) {
-        return Err(QueueConfig);
-    }
-    let docs = yaml_rust2::YamlLoader::load_from_str(&config).map_err(|_| QueueConfig)?;
-    let [doc] = docs.as_slice() else {
-        return Err(QueueConfig);
-    };
-    let transport = &doc["framework"]["messenger"]["transports"]["async"];
-    if transport.is_badvalue() {
-        return Ok(());
-    }
-    if !doc["when@dev"]["framework"]["messenger"]["transports"]["async"].is_badvalue()
-        || !doc["imports"].is_badvalue()
-        || root.join("config/packages/dev/messenger.yaml").is_file()
-    {
-        return Err(QueueConfig);
-    }
-    let source = transport
-        .as_str()
-        .or_else(|| transport["dsn"].as_str())
-        .ok_or(QueueConfig)?;
-    if root.join(".env.local.php").is_file() {
-        return Err(CachedConfig);
-    }
-    let mut raw = text(&root.join(".env"))?.ok_or(MissingEnv)?;
-    for name in [".env.local", ".env.dev", ".env.dev.local"] {
-        // Symfony selects the environment before reading its specific files.
-        if name == ".env.dev" {
-            let base = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
-            if setting(&base, "APP_ENV") != Some("dev") {
-                return Err(UnsafeEnvironment);
-            }
-        }
-        if let Some(extra) = text(&root.join(name))? {
-            raw.push('\n');
-            raw.push_str(&extra);
-        }
-    }
-    let env = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
-    if setting(&env, "APP_ENV") != Some("dev") {
-        return Err(UnsafeEnvironment);
-    }
-    let dsn = if let Some(key) = source
-        .strip_prefix("%env(")
-        .and_then(|v| v.strip_suffix(")%"))
-    {
-        setting(&env, key).ok_or(QueueConfig)?
-    } else {
-        source
-    };
-    if dsn.starts_with("sync://") || dsn.starts_with("in-memory://") {
-        return Ok(());
-    }
-    let doctrine = dsn.split('?').next() == Some("doctrine://default")
-        && setting(&env, "DATABASE_URL")
-            .is_some_and(|db| db.starts_with("sqlite:") || local_url(db, SQL));
-    if !(doctrine || local_url(dsn, &["amqp", "amqps", "redis", "rediss"])) {
-        return Err(QueueConfig);
-    }
-    result.add(
-        "dev:messenger",
-        ToolCommand::Php(&["bin/console", "messenger:consume", "async"]),
-    );
-    Ok(())
-}
-
 pub(super) fn detect(
     root: &Path,
     url: &str,
@@ -315,7 +276,7 @@ pub(super) fn detect(
         if result.summary.issues.contains(&MissingVendor) {
             return Ok(());
         }
-        return symfony(root, result);
+        return messenger::detect(root, result);
     }
     if root.join("bootstrap/cache/config.php").is_file() {
         return Err(CachedConfig);

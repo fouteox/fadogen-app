@@ -260,6 +260,7 @@ async fn start_native_tools(
                     let version =
                         super::services::native_octane::project_php_version(state, &fresh).await?;
                     let mut php = crate::infra::paths::php_command(&version)?;
+                    detected.php_environment.apply(&mut php);
                     php.args(args);
                     php
                 }

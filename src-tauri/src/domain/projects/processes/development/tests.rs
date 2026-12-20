@@ -433,6 +433,14 @@ fn a_manual_worker_replaces_only_the_same_connection_and_queue() {
     let dir = laravel("QUEUE_CONNECTION=redis\nREDIS_QUEUE=main");
     for (args, replaces) in [
         ("--tries=1", true),
+        ("--tries 3", true),
+        (
+            "--sleep 2 --timeout 120 --memory 512 redis --queue main",
+            true,
+        ),
+        ("--tries 3 database --queue main", false),
+        ("--name emails --queue emails --tries 3", false),
+        ("redis --queue='main,emails' --max-jobs 25", true),
         ("redis", true),
         ("database --queue=main", false),
         ("redis --queue=main,emails", true),
@@ -510,6 +518,21 @@ fn messenger_checks_the_dsn_used_by_the_async_transport() {
             true,
         ),
         ("{ dsn: 'amqp://remote.example' }", false),
+        (
+            "{ dsn: 'amqp://localhost', options: { host: 'production.example' } }",
+            false,
+        ),
+        (
+            "{ dsn: '%env(LOCAL)%', options: { hosts: [redis://remote.example] } }",
+            false,
+        ),
+        (
+            "{ dsn: 'amqp://localhost', options: { auto_setup: false } }",
+            true,
+        ),
+        ("'redis://localhost?hosts[]=external.example'", false),
+        ("'redis://localhost?dbindex=1'", true),
+        ("'amqp://localhost?host=remote.example'", false),
     ] {
         write(
             root,
@@ -614,4 +637,33 @@ fn horizon_needs_a_supervisor_for_the_selected_environment() {
         );
         assert_eq!(read(root).tools, [tool], "{config}");
     }
+}
+
+#[test]
+fn the_php_child_cannot_inherit_a_different_queue_from_the_parent_shell() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nREDIS_HOST=localhost\nREDIS_PASSWORD=private");
+    let plan = discover(dir.path(), URL, &[]);
+    let mut command = std::process::Command::new("php");
+    command
+        .env("APP_ENV", "production")
+        .env("REDIS_URL", "redis://remote.example")
+        .env("PHPRC", "local.ini");
+    plan.php_environment.apply(&mut command);
+    let entries = command
+        .get_envs()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for key in [
+        "APP_ENV",
+        "QUEUE_CONNECTION",
+        "DB_QUEUE_CONNECTION",
+        "REDIS_URL",
+        "REDIS_HOST",
+    ] {
+        assert_eq!(entries.get(std::ffi::OsStr::new(key)), Some(&None));
+    }
+    assert_eq!(
+        entries[std::ffi::OsStr::new("PHPRC")],
+        Some(std::ffi::OsStr::new("local.ini"))
+    );
+    assert!(!format!("{entries:?}").contains("private"));
 }

@@ -57,6 +57,27 @@ impl<'a> Overrides<'a> {
             let mut args = words[index + 2..].iter().copied();
             let mut covered = true;
             while let Some(arg) = args.next() {
+                // Symfony Console accepts both --option=value and --option value.
+                // A separated value is not a positional connection name.
+                if matches!(
+                    arg,
+                    "--name"
+                        | "--tries"
+                        | "--sleep"
+                        | "--max-jobs"
+                        | "--max-time"
+                        | "--timeout"
+                        | "--rest"
+                        | "--memory"
+                        | "--delay"
+                        | "--backoff"
+                        | "--stop-when-empty-for"
+                ) {
+                    if args.next().is_none() {
+                        return false;
+                    }
+                    continue;
+                }
                 let queues = if arg == "--queue" {
                     let Some(value) = args.next() else {
                         return false;
@@ -66,7 +87,10 @@ impl<'a> Overrides<'a> {
                     arg.strip_prefix("--queue=")
                 };
                 if let Some(list) = queues {
-                    covered = list.split(',').any(|item| item == queue);
+                    covered = list
+                        .trim_matches(['\'', '"'])
+                        .split(',')
+                        .any(|item| item == queue);
                 } else if !arg.starts_with('-') && arg != driver {
                     return false;
                 }

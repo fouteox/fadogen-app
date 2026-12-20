@@ -44,6 +44,62 @@ use std::path::Path;
 pub struct Detected {
     pub summary: DevelopmentPlan,
     pub launches: Vec<Launch>,
+    pub php_environment: PhpEnvironment,
+}
+
+/// Framework dotenv loaders preserve variables from the parent shell. Let the
+/// project load the same settings we checked, without storing their values.
+#[derive(Default)]
+pub struct PhpEnvironment {
+    messenger_variable: Option<String>,
+}
+
+impl PhpEnvironment {
+    pub fn apply(&self, command: &mut std::process::Command) {
+        for key in [
+            "APP_ENV",
+            "APP_KEY",
+            "APP_CONFIG_CACHE",
+            "APP_BASE_PATH",
+            "LARAVEL_ENV",
+            "QUEUE_CONNECTION",
+            "QUEUE_DRIVER",
+            "DB_QUEUE_CONNECTION",
+            "DB_QUEUE",
+            "DB_CONNECTION",
+            "DB_DATABASE",
+            "DB_HOST",
+            "DB_PORT",
+            "DB_SOCKET",
+            "DB_URL",
+            "DATABASE_URL",
+            "REDIS_URL",
+            "REDIS_HOST",
+            "REDIS_PORT",
+            "REDIS_QUEUE_CONNECTION",
+            "REDIS_QUEUE",
+            "REDIS_DB",
+            "REDIS_CACHE_DB",
+            "BEANSTALKD_QUEUE_HOST",
+            "BEANSTALKD_QUEUE",
+            "REVERB_HOST",
+            "REVERB_PORT",
+            "REVERB_SERVER_PORT",
+            "REVERB_SERVER_HOST",
+            "REVERB_APP_ID",
+            "REVERB_APP_KEY",
+            "REVERB_APP_SECRET",
+            "BROADCAST_CONNECTION",
+            "BROADCAST_DRIVER",
+            "SYMFONY_DOTENV_PATH",
+            "MESSENGER_TRANSPORT_DSN",
+        ] {
+            command.env_remove(key);
+        }
+        if let Some(key) = &self.messenger_variable {
+            command.env_remove(key);
+        }
+    }
 }
 
 pub struct Launch {
