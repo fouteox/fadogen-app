@@ -1,4 +1,18 @@
 use super::*;
+use yaml_rust2::Yaml;
+
+// Flex moved Messenger out of the framework section in Symfony 8.2.
+// A second definition can change the DSN or its options.
+fn async_transport(config: &Yaml) -> Result<Option<&Yaml>, DevelopmentIssue> {
+    let nested = &config["framework"]["messenger"]["transports"]["async"];
+    let standalone = &config["messenger"]["transports"]["async"];
+    match (nested.is_badvalue(), standalone.is_badvalue()) {
+        (true, true) => Ok(None),
+        (false, true) => Ok(Some(nested)),
+        (true, false) => Ok(Some(standalone)),
+        (false, false) => Err(QueueConfig),
+    }
+}
 
 pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
     let Some(config) = text(&root.join("config/packages/messenger.yaml"))? else {
@@ -13,11 +27,11 @@ pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), Developme
     let [doc] = docs.as_slice() else {
         return Err(QueueConfig);
     };
-    let transport = &doc["framework"]["messenger"]["transports"]["async"];
-    if transport.is_badvalue() {
+    let Some(transport) = async_transport(doc)? else {
         return Ok(());
-    }
-    if !doc["when@dev"]["framework"]["messenger"]["transports"]["async"].is_badvalue()
+    };
+    if async_transport(&doc["when@dev"])?.is_some()
+        || !doc["when@dev"]["imports"].is_badvalue()
         || !doc["imports"].is_badvalue()
         || root.join("config/packages/dev/messenger.yaml").is_file()
     {

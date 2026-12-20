@@ -170,3 +170,45 @@ fn symfony_bridge_installs_and_dotenv_overrides_select_the_actual_consumer() {
     }
     assert_eq!(cases, 90);
 }
+
+#[test]
+fn messenger_accepts_both_flex_layouts_but_never_guesses_between_overrides() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(root, "vendor/symfony/messenger/composer.json", "{}");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/framework-bundle":"^8.2"}}"#,
+    );
+    write(
+        root,
+        ".env",
+        "APP_ENV=dev\nMESSENGER_TRANSPORT_DSN=redis://localhost:6379/messages",
+    );
+    let file = "config/packages/messenger.yaml";
+    let nested = "framework:\n    messenger:\n        transports:\n            async: '%env(MESSENGER_TRANSPORT_DSN)%'\n";
+    let standalone = "messenger:\n    transports:\n        async: '%env(MESSENGER_TRANSPORT_DSN)%'\n        sync: 'sync://'\n";
+    for config in [nested, standalone] {
+        write(root, file, config);
+        assert_eq!(read(root).tools, ["dev:messenger"]);
+        write(root, file, &config.replace("async:", "# async:"));
+        assert_eq!(read(root), DevelopmentPlan::default());
+        for other in [nested, standalone] {
+            let other = other.replace("%env(MESSENGER_TRANSPORT_DSN)%", "redis://remote.example");
+            let indented = other.replace('\n', "\n    ");
+            write(root, file, &format!("{config}when@dev:\n    {indented}"));
+            let report = read(root);
+            assert!(report.tools.is_empty());
+            assert_eq!(report.issues, [QueueConfig]);
+            write(root, file, &format!("{config}when@test:\n    {indented}"));
+            assert_eq!(read(root).tools, ["dev:messenger"]);
+        }
+    }
+    write(root, file, &format!("{standalone}{nested}"));
+    let report = read(root);
+    assert!(report.tools.is_empty());
+    assert_eq!(report.issues, [QueueConfig]);
+}
