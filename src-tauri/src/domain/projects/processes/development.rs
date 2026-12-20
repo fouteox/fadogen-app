@@ -29,9 +29,13 @@ pub enum DevelopmentIssue {
 }
 
 #[cfg(test)]
+mod matrix;
+#[cfg(test)]
 mod tests;
 
 mod assets;
+pub(super) use assets::{dependencies_present, manager};
+pub(super) use overrides::Overrides;
 mod horizon;
 mod overrides;
 mod php;
@@ -129,7 +133,7 @@ impl Detected {
 
 // Read only bounded regular files. Listing a project never runs any of its
 // code, loads a PHP bootstrap or installs dependencies.
-fn text(path: &Path) -> Result<Option<String>, DevelopmentIssue> {
+pub(super) fn text(path: &Path) -> Result<Option<String>, DevelopmentIssue> {
     const LIMIT: u64 = 512 * 1024;
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

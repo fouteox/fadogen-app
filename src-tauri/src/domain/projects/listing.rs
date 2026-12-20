@@ -105,6 +105,50 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn only_native_php_sites_receive_php_tools(pool: sqlx::SqlitePool) {
+        let (_dir, _, app) = watched_folder(pool).await;
+        let root = std::path::Path::new(&app.path);
+        std::fs::write(root.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::create_dir(root.join("node_modules")).unwrap();
+        for server in [
+            ProjectServer::Php,
+            ProjectServer::Custom,
+            ProjectServer::LaravelGo,
+            ProjectServer::LaravelRust,
+        ] {
+            for mode in [DevMode::Native, DevMode::Container] {
+                for octane in [false, true] {
+                    for manual_port in [None, Some(3000)] {
+                        let project = Project {
+                            server,
+                            mode,
+                            octane,
+                            manual_port,
+                            ..app.clone()
+                        };
+                        let listed = Candidate {
+                            project,
+                            manual: Vec::new(),
+                        }
+                        .classify();
+                        let eligible = matches!(server, ProjectServer::Php | ProjectServer::Custom)
+                            && mode == DevMode::Native
+                            && manual_port.is_none();
+                        assert_eq!(
+                            listed.development.is_some(),
+                            eligible,
+                            "{server:?} {mode:?} {manual_port:?} {octane}"
+                        );
+                        if let Some(plan) = listed.development {
+                            assert_eq!(plan.tools, ["dev:vite"]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[sqlx::test]
     async fn previous_php_defaults_are_ambiguous_but_configured_sites_stay_visible(
         pool: sqlx::SqlitePool,
     ) {

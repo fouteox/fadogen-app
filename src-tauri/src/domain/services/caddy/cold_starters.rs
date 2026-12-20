@@ -31,7 +31,7 @@ fn vite_publishes_localhost_and_keeps_the_url_of_the_project() {
     ] {
         let process = Process {
             name: name.into(),
-            command: Command::Npm(name.into()),
+            command: Command::Script("npm", name.into()),
             server: name == "dev:server",
             vite,
         };
@@ -55,8 +55,7 @@ async fn qualify_starter(root: &Path) {
     let mut app = project(root);
     app.server = server::detect(root).await.unwrap();
     let path = process_path(&app).await.unwrap();
-    let manifest = std::fs::read_to_string(root.join("package.json")).unwrap();
-    let plan = plan::plan(app.server, Some(&manifest)).unwrap();
+    let plan = plan::native(root, app.server, &[], None).unwrap().processes;
     let port = free_port();
     let https = free_port();
     app.process_port = Some(port);

@@ -148,6 +148,8 @@ async fn compare_real_laravel_starters() {
     assert!(scripts.contains("schedule:work"));
     if php {
         check_php_tools(&actual, false).await;
+    } else {
+        check_compiled_tools(&actual, &request, false);
     }
     assert!(php || !scripts.contains("dev:queue"));
     delivery::cli(&actual, &request).await.unwrap();
@@ -221,6 +223,8 @@ async fn compare_real_laravel_starters() {
             if php {
                 check_command(&actual, request.language, &["migrate", "--force"]);
                 check_php_tools(&actual, true).await;
+            } else {
+                check_compiled_tools(&actual, &request, true);
             }
             check_health(&actual, request.language).await;
             check_command(&actual, request.language, &["migrate:status"]);
@@ -232,6 +236,22 @@ async fn compare_real_laravel_starters() {
             );
         }
     }
+}
+
+fn check_compiled_tools(root: &Path, request: &Request, redis: bool) {
+    use crate::domain::projects::processes::plan;
+    let stack = plan::native(root, request.server(), &[], None).unwrap();
+    let names = stack
+        .processes
+        .iter()
+        .map(|process| process.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names.first(), Some(&"dev:server"));
+    assert_eq!(stack.processes.iter().filter(|p| p.server).count(), 1);
+    assert!(names.contains(&"dev:vite"), "{names:?}");
+    assert!(names.contains(&"dev:schedule"), "{names:?}");
+    assert_eq!(names.contains(&"dev:queue"), redis, "{names:?}");
+    assert!(!names.contains(&"dev"));
 }
 
 /// Run the exact detected commands with the runner's PHP and real dependencies.

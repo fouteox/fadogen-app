@@ -268,8 +268,23 @@ pub(super) fn detect(
     };
     let laravel =
         artisan && (requires("laravel/framework") || root.join("bootstrap/app.php").is_file());
-    if !laravel && !(root.join("bin/console").is_file() && requires("symfony/messenger")) {
-        return Ok(());
+    if !laravel {
+        // Flex recipes may require Messenger indirectly through a transport.
+        let messenger = [
+            "symfony/messenger",
+            "symfony/doctrine-messenger",
+            "symfony/redis-messenger",
+            "symfony/amqp-messenger",
+            "symfony/symfony",
+        ]
+        .into_iter()
+        .any(requires)
+            || root
+                .join("vendor/symfony/messenger/composer.json")
+                .is_file();
+        if !root.join("bin/console").is_file() || !messenger {
+            return Ok(());
+        }
     }
     if !root.join("vendor/autoload.php").is_file() {
         result.issue(MissingVendor);

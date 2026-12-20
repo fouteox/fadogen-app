@@ -4,11 +4,11 @@ use std::fs;
 use std::path::Path;
 use tempfile::{TempDir, tempdir};
 
-const URL: &str = "https://shop.dev.localhost";
-const ENV: &str =
+pub(super) const URL: &str = "https://shop.dev.localhost";
+pub(super) const ENV: &str =
     "APP_ENV=local\nAPP_KEY=12345678901234567890123456789012\nAPP_URL=https://shop.dev.localhost\n";
 
-fn write(root: &Path, file: &str, body: &str) {
+pub(super) fn write(root: &Path, file: &str, body: &str) {
     let path = root.join(file);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
@@ -28,7 +28,7 @@ fn laravel(settings: &str) -> TempDir {
     dir
 }
 
-fn read(root: &Path) -> DevelopmentPlan {
+pub(super) fn read(root: &Path) -> DevelopmentPlan {
     discover(root, URL, &[]).summary
 }
 
@@ -126,12 +126,18 @@ fn php_assets_respect_package_manager_and_skip_aggregates() {
         "php artisan serve",
         "echo vite",
         "vite && echo done",
+        "vite & php artisan serve",
+        "vite --version",
+        "webpack serve --help",
+        "mix watch --version",
+        "tailwindcss --watch -h",
     ] {
         write(
             root,
             "package.json",
             &format!(r#"{{"scripts":{{"dev":"{script}"}}}}"#),
         );
+        assert_eq!(read(root).issues, [], "{script}");
         assert!(read(root).tools.is_empty(), "{script}");
     }
     write(

@@ -27,6 +27,7 @@ fn signs() -> impl Iterator<Item = &'static str> {
         "routes/console.php",
         "app/Console/Kernel.php",
         "vendor/autoload.php",
+        "vendor/symfony/messenger/composer.json",
         "vendor/pda/pheanstalk/composer.json",
         DEPENDENCIES,
         ".pnp.cjs",

@@ -112,19 +112,13 @@ pub async fn start_project_processes(
         return start_native_tools(&state, &project, &manual, name.as_deref()).await;
     }
     let root = Path::new(&project.path);
-    let manifest = match tokio::fs::read_to_string(root.join("package.json")).await {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(ProjectError::from(error).into()),
-    };
-    let plan = plan::plan(project.server, manifest.as_deref())
-        .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
+    let stack = compiled_stack(&project, &manual, name.as_deref()).await?;
     let path = processes.setup(process_path(&project)).await?;
-    if manifest.is_some() && !root.join("node_modules").is_dir() {
-        let mut install = npm();
+    if let Some(manager) = stack.install {
+        let mut install = package_manager(manager);
         install.current_dir(root).env("PATH", &path).arg("install");
         processes
-            .setup(processes.run_setup(install, "npm install"))
+            .setup(processes.run_setup(install, &format!("{manager} install")))
             .await?;
     }
     let _mode = state.mode_switch_lock.lock().await;
@@ -132,10 +126,15 @@ pub async fn start_project_processes(
     if fresh.mode != project.mode || fresh.server != project.server || fresh.path != project.path {
         return Err(ProjectError::InvalidInput("The project changed during setup".into()).into());
     }
-    for process in plan {
-        if name.as_ref().is_some_and(|target| target != &process.name)
-            || processes.is_running(&id, &process.name)
-        {
+    let current = compiled_stack(&fresh, &manual, name.as_deref()).await?;
+    if stack.processes != current.processes {
+        return Err(ProjectError::InvalidInput(
+            "The development processes changed during setup".into(),
+        )
+        .into());
+    }
+    for process in current.processes {
+        if processes.is_running(&id, &process.name) {
             continue;
         }
         let port = if process.server {
@@ -148,7 +147,7 @@ pub async fn start_project_processes(
         processes
             .start(&id, &process.name, cmd, port)
             .map_err(ProjectError::from)?;
-        if !matches!(process.command, Command::Npm(_)) {
+        if !matches!(process.command, Command::Script(..)) {
             processes.watch(&id, &process.name, root, process.command)?;
         }
         if process.server {
@@ -207,6 +206,31 @@ fn user_command(entry: &ManualProcess, project: &Project) -> std::process::Comma
     command
 }
 
+fn manual_commands(manual: &[ManualProcess]) -> Vec<(String, String)> {
+    manual
+        .iter()
+        .map(|m| (m.name.clone(), m.command.clone()))
+        .collect()
+}
+
+async fn compiled_stack(
+    project: &Project,
+    manual: &[ManualProcess],
+    target: Option<&str>,
+) -> Result<plan::Stack> {
+    let root = std::path::PathBuf::from(&project.path);
+    let kind = project.server;
+    let overrides = manual_commands(manual);
+    let target = target.map(str::to_owned);
+    let stack = tokio::task::spawn_blocking(move || {
+        plan::native(&root, kind, &overrides, target.as_deref())
+    })
+    .await
+    .map_err(std::io::Error::other)?
+    .map_err(ProjectError::InvalidInput)?;
+    Ok(stack)
+}
+
 async fn start_native_tools(
     state: &AppState,
     project: &Project,
@@ -232,10 +256,7 @@ async fn start_native_tools(
         // Never trust a cached plan or a script supplied by the WebView.
         let root = std::path::PathBuf::from(&fresh.path);
         let url = fresh.local_url.clone();
-        let overrides = manual
-            .iter()
-            .map(|m| (m.name.clone(), m.command.clone()))
-            .collect::<Vec<_>>();
+        let overrides = manual_commands(manual);
         let detected =
             tokio::task::spawn_blocking(move || development::discover(&root, &url, &overrides))
                 .await
@@ -365,7 +386,7 @@ pub(crate) fn starter_command(
     port: Option<u16>,
 ) -> Result<std::process::Command> {
     let mut cmd = match &process.command {
-        Command::Npm(script) => script_command("npm", script, process.vite)?,
+        Command::Script(manager, script) => script_command(manager, script, process.vite)?,
         Command::CargoRun => {
             let mut cmd = silent_cmd("cargo");
             cmd.arg("run");
@@ -389,12 +410,16 @@ pub(crate) fn starter_command(
     Ok(cmd)
 }
 
-fn script_command(manager: &str, script: &str, vite: bool) -> Result<std::process::Command> {
-    let mut cmd = match manager {
+fn package_manager(manager: &str) -> std::process::Command {
+    match manager {
         "npm" => npm(),
         "pnpm" | "yarn" if cfg!(windows) => silent_cmd(format!("{manager}.cmd")),
         _ => silent_cmd(manager),
-    };
+    }
+}
+
+fn script_command(manager: &str, script: &str, vite: bool) -> Result<std::process::Command> {
+    let mut cmd = package_manager(manager);
     cmd.args(["run", script]);
     if vite {
         if manager == "npm" {

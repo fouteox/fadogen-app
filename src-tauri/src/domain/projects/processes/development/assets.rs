@@ -1,8 +1,11 @@
-use super::super::plan::{starts_vite, takes_a_config};
+use super::super::plan::{simple_command, starts_vite, takes_a_config};
 use super::*;
 use serde_json::Value;
 
-fn manager(root: &Path, pkg: &Value) -> Result<&'static str, DevelopmentIssue> {
+pub(in super::super) fn manager(
+    root: &Path,
+    pkg: &Value,
+) -> Result<&'static str, DevelopmentIssue> {
     let choices = [
         ("npm", &["package-lock.json", "npm-shrinkwrap.json"][..]),
         ("pnpm", &["pnpm-lock.yaml"][..]),
@@ -32,14 +35,18 @@ fn manager(root: &Path, pkg: &Value) -> Result<&'static str, DevelopmentIssue> {
     Ok(name)
 }
 
+pub(in super::super) fn dependencies_present(root: &Path, manager: &str) -> bool {
+    root.join("node_modules").is_dir() || manager == "yarn" && root.join(".pnp.cjs").is_file()
+}
+
 // Only known, long-running scripts qualify. Never run an aggregate like
 // concurrently, a build or a second PHP server on the user's behalf.
 fn frontend(script: &str) -> Option<&'static str> {
-    if script.contains(['&', '|', ';', '<', '>', '`', '$', '\n', '\r']) {
-        return None;
-    }
     if starts_vite(script) {
         return Some("dev:vite");
+    }
+    if !simple_command(script) {
+        return None;
     }
     let mut words = script.split_whitespace();
     let command = words.next()?;
@@ -77,9 +84,7 @@ pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), Developme
         let body = body.as_str().ok_or(InvalidPackage)?;
         let Some(name) = frontend(body) else { continue };
         let manager = manager(root, &pkg)?;
-        if !(root.join("node_modules").is_dir()
-            || manager == "yarn" && root.join(".pnp.cjs").is_file())
-        {
+        if !dependencies_present(root, manager) {
             return Err(MissingDependencies);
         }
         result.add(

@@ -1,7 +1,7 @@
 //! Manual entries own only the commands they explicitly cover.
 use super::{Launch, ToolCommand};
 
-pub(super) struct Overrides<'a>(Vec<Vec<&'a str>>);
+pub(in super::super) struct Overrides<'a>(Vec<Vec<&'a str>>);
 
 impl<'a> Overrides<'a> {
     pub fn new(manual: &'a [(String, String)]) -> Self {
@@ -99,6 +99,19 @@ impl<'a> Overrides<'a> {
         })
     }
 
+    pub fn script(&self, script: &str, vite: bool) -> bool {
+        self.0.iter().any(|words| {
+            words.windows(3).any(|p| {
+                matches!(p[0], "npm" | "yarn" | "pnpm" | "bun" | "vp")
+                    && matches!(p[1], "run" | "run-script")
+                    && p[2] == script
+            }) || words
+                .windows(2)
+                .any(|p| p[1] == script && matches!(p[0], "yarn" | "pnpm" | "bun" | "vp"))
+                || (vite && super::super::plan::starts_vite(&words.join(" ")))
+        })
+    }
+
     pub fn replaces(&self, launch: &Launch) -> bool {
         if matches!(
             launch.name,
@@ -110,21 +123,16 @@ impl<'a> Overrides<'a> {
         {
             return true;
         }
-        self.0.iter().any(|words| match launch.command {
+        let args = match launch.command {
             ToolCommand::Script { script, .. } => {
-                words.windows(3).any(|p| {
-                    matches!(p[0], "npm" | "yarn" | "pnpm" | "bun" | "vp")
-                        && matches!(p[1], "run" | "run-script")
-                        && p[2] == script
-                }) || words
-                    .windows(2)
-                    .any(|p| p[1] == script && matches!(p[0], "yarn" | "pnpm" | "bun" | "vp"))
-                    || (launch.name == "dev:vite"
-                        && super::super::plan::starts_vite(&words.join(" ")))
+                return self.script(script, launch.name == "dev:vite");
             }
             // The connection and queue were matched before adding this worker.
-            ToolCommand::Php(_) if launch.name == "dev:queue" => false,
-            ToolCommand::Php(args) => words.windows(2).enumerate().any(|(index, pair)| {
+            ToolCommand::Php(_) if launch.name == "dev:queue" => return false,
+            ToolCommand::Php(args) => args,
+        };
+        self.0.iter().any(|words| {
+            words.windows(2).enumerate().any(|(index, pair)| {
                 if pair[0].trim_start_matches("./") != args[0] || pair[1] != args[1] {
                     return false;
                 }
@@ -147,7 +155,7 @@ impl<'a> Overrides<'a> {
                     }
                 }
                 owns
-            }),
+            })
         })
     }
 }
