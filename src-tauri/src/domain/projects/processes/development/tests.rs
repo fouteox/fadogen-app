@@ -667,3 +667,39 @@ fn the_php_child_cannot_inherit_a_different_queue_from_the_parent_shell() {
     );
     assert!(!format!("{entries:?}").contains("private"));
 }
+
+#[test]
+fn interpolated_broker_names_also_use_project_values() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/messenger":"^7.2"}}"#,
+    );
+    write(
+        root,
+        "config/packages/messenger.yaml",
+        "framework:\n    messenger:\n        transports:\n            async: '%env(LOCAL_DSN)%'",
+    );
+    write(
+        root,
+        ".env",
+        "APP_ENV=dev\nBROKER_HOST=localhost\nENDPOINT=$BROKER_HOST\nLOCAL_DSN=redis://${ENDPOINT}${OPTIONAL_SUFFIX}",
+    );
+    let plan = discover(root, URL, &[]);
+    assert_eq!(plan.summary.tools, ["dev:messenger"]);
+    let mut command = std::process::Command::new("php");
+    command
+        .env("BROKER_HOST", "remote.example")
+        .env("OPTIONAL_SUFFIX", ".example");
+    plan.php_environment.apply(&mut command);
+    let entries = command
+        .get_envs()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for key in ["ENDPOINT", "BROKER_HOST", "LOCAL_DSN", "OPTIONAL_SUFFIX"] {
+        assert_eq!(entries.get(std::ffi::OsStr::new(key)), Some(&None), "{key}");
+    }
+}

@@ -282,7 +282,12 @@ pub(super) fn detect(
         return Err(CachedConfig);
     }
     let raw = text(&root.join(".env"))?.ok_or(MissingEnv)?;
-    let env = checked_env(&raw, Dialect::Laravel).ok_or(InvalidEnv)?;
+    let env = checked_env(
+        &raw,
+        Dialect::Laravel,
+        &mut result.php_environment.references,
+    )
+    .ok_or(InvalidEnv)?;
     if !matches!(
         setting(&env, "APP_ENV"),
         Some("local" | "dev" | "development")

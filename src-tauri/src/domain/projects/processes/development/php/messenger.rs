@@ -45,7 +45,12 @@ pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), Developme
     for name in [".env.local", ".env.dev", ".env.dev.local"] {
         // Symfony selects the environment before reading its specific files.
         if name == ".env.dev" {
-            let base = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
+            let base = checked_env(
+                &raw,
+                Dialect::Symfony,
+                &mut result.php_environment.references,
+            )
+            .ok_or(InvalidEnv)?;
             if setting(&base, "APP_ENV") != Some("dev") {
                 return Err(UnsafeEnvironment);
             }
@@ -55,7 +60,12 @@ pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), Developme
             raw.push_str(&extra);
         }
     }
-    let env = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
+    let env = checked_env(
+        &raw,
+        Dialect::Symfony,
+        &mut result.php_environment.references,
+    )
+    .ok_or(InvalidEnv)?;
     if setting(&env, "APP_ENV") != Some("dev") {
         return Err(UnsafeEnvironment);
     }
@@ -64,7 +74,7 @@ pub(super) fn detect(root: &Path, result: &mut Detected) -> Result<(), Developme
         .and_then(|v| v.strip_suffix(")%"))
     {
         let value = setting(&env, key).ok_or(QueueConfig)?;
-        result.php_environment.messenger_variable = Some(key.to_owned());
+        result.php_environment.references.insert(key.to_owned());
         value
     } else {
         source

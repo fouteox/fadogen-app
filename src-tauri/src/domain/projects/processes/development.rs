@@ -51,7 +51,7 @@ pub struct Detected {
 /// project load the same settings we checked, without storing their values.
 #[derive(Default)]
 pub struct PhpEnvironment {
-    messenger_variable: Option<String>,
+    references: std::collections::BTreeSet<String>,
 }
 
 impl PhpEnvironment {
@@ -96,7 +96,7 @@ impl PhpEnvironment {
         ] {
             command.env_remove(key);
         }
-        if let Some(key) = &self.messenger_variable {
+        for key in &self.references {
             command.env_remove(key);
         }
     }

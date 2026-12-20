@@ -13,13 +13,19 @@ pub fn lookup(env: &str, key: &str, dialect: Dialect) -> Option<String> {
 /// `EntryParser` boundaries and resolve `${name}` references, see
 /// [`parse_value`].
 pub(super) fn parse_env(env: &str, dialect: Dialect) -> HashMap<String, String> {
-    read_env(env, dialect).0
+    read_env(env, dialect, |_| {}).0
 }
 
 /// Process discovery needs to distinguish an empty file from an incomplete
 /// edit. Keep the same expansion and precedence as service discovery.
-pub(crate) fn checked_env(env: &str, dialect: Dialect) -> Option<HashMap<String, String>> {
-    let (values, valid) = read_env(env, dialect);
+pub(crate) fn checked_env(
+    env: &str,
+    dialect: Dialect,
+    referenced: &mut std::collections::BTreeSet<String>,
+) -> Option<HashMap<String, String>> {
+    let (values, valid) = read_env(env, dialect, |key| {
+        referenced.insert(key.to_owned());
+    });
     valid.then_some(values)
 }
 
@@ -27,7 +33,11 @@ pub(crate) fn checked_env(env: &str, dialect: Dialect) -> Option<HashMap<String,
 // A small file with repeated references can otherwise grow exponentially.
 const MAX_EXPANDED: usize = 1024 * 1024;
 
-fn read_env(env: &str, dialect: Dialect) -> (HashMap<String, String>, bool) {
+fn read_env(
+    env: &str,
+    dialect: Dialect,
+    mut referenced: impl FnMut(&str),
+) -> (HashMap<String, String>, bool) {
     let mut values = HashMap::new();
     let mut expanded = 0;
     let mut valid = !env.contains('\0');
@@ -67,7 +77,14 @@ fn read_env(env: &str, dialect: Dialect) -> (HashMap<String, String>, bool) {
             }
         }
         valid &= valid_value(&value, dialect);
-        let value = parse_value(&value, &values, dialect);
+        let value = parse_value(
+            &value,
+            &mut |name| {
+                referenced(name);
+                values.get(name).map(String::as_str)
+            },
+            dialect,
+        );
         expanded += value.len();
         if expanded > MAX_EXPANDED {
             return (HashMap::new(), false);
@@ -133,7 +150,11 @@ fn closes_quote(line: &str, quote: char) -> bool {
 /// quotes. Where phpdotenv rejects the whole file (unterminated quote,
 /// unknown escape), a `.env` the app itself could not load, the tail is
 /// kept literally instead.
-fn parse_value(raw: &str, defined: &HashMap<String, String>, dialect: Dialect) -> String {
+fn parse_value<'a>(
+    raw: &str,
+    defined: &mut impl FnMut(&str) -> Option<&'a str>,
+    dialect: Dialect,
+) -> String {
     let raw = raw.trim();
     if let Some(rest) = raw.strip_prefix('\'') {
         return match rest.find('\'') {
@@ -163,7 +184,11 @@ fn parse_value(raw: &str, defined: &HashMap<String, String>, dialect: Dialect) -
 }
 
 /// The double-quoted branch of [`parse_value`]: escapes and references.
-fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>, dialect: Dialect) -> String {
+fn parse_double_quoted<'a>(
+    rest: &str,
+    defined: &mut impl FnMut(&str) -> Option<&'a str>,
+    dialect: Dialect,
+) -> String {
     let chars: Vec<char> = rest.chars().collect();
     let mut out = String::with_capacity(rest.len());
     let mut i = 0;
@@ -202,10 +227,10 @@ fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>, dialect: D
 /// reference and returns the next index. An incomplete pattern falls back to
 /// a literal `$`, and an undefined name keeps the whole reference literal,
 /// both exactly phpdotenv's Resolver.
-fn push_reference(
+fn push_reference<'a>(
     chars: &[char],
     at: usize,
-    defined: &HashMap<String, String>,
+    defined: &mut impl FnMut(&str) -> Option<&'a str>,
     out: &mut String,
     dialect: Dialect,
 ) -> usize {
@@ -223,7 +248,7 @@ fn push_reference(
                 end += 1;
             }
             let name: String = chars[at + 1..end].iter().collect();
-            out.push_str(defined.get(&name).map(String::as_str).unwrap_or_default());
+            out.push_str(defined(&name).unwrap_or_default());
             return end;
         }
         out.push('$');
@@ -240,7 +265,7 @@ fn push_reference(
         return at + 1;
     }
     let name: String = chars[at + 2..end].iter().collect();
-    match (defined.get(&name), dialect) {
+    match (defined(&name), dialect) {
         (Some(value), _) => out.push_str(value),
         // symfony/dotenv resolves an undefined ${VAR} to the empty string;
         // phpdotenv keeps it literal.
