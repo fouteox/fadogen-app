@@ -703,3 +703,73 @@ fn interpolated_broker_names_also_use_project_values() {
         assert_eq!(entries.get(std::ffi::OsStr::new(key)), Some(&None), "{key}");
     }
 }
+
+#[test]
+fn the_selected_configuration_cache_invalidates_the_dotenv_plan() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nAPP_CONFIG_CACHE=bootstrap/cache/production.php");
+    let root = dir.path();
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    write(root, "bootstrap/cache/production.php", "<?php return [];");
+    assert_eq!(read(root).issues, [CachedConfig]);
+    assert!(read(root).tools.is_empty());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn horizon_must_consume_the_selected_redis_queue() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nREDIS_QUEUE=main");
+    let root = dir.path();
+    write(root, "vendor/laravel/horizon/composer.json", "{}");
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    for (defaults, local, tool) in [
+        ("'default'", "", "dev:queue"),
+        ("'main','emails'", "", "dev:horizon"),
+        ("'default'", "'queue'=>['main']", "dev:horizon"),
+        ("'main'", "'queue'=>['emails']", "dev:queue"),
+    ] {
+        write(
+            root,
+            "config/horizon.php",
+            &format!(
+                "<?php return ['defaults'=>['worker'=>['connection'=>'redis','queue'=>[{defaults}]]], 'environments'=>['local'=>['worker'=>[{local}]]]];"
+            ),
+        );
+        assert_eq!(read(root).tools, [tool]);
+    }
+}
+
+#[test]
+fn another_messenger_receiver_does_not_cover_async() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/messenger":"^7.2"}}"#,
+    );
+    write(
+        root,
+        "config/packages/messenger.yaml",
+        "framework:\n    messenger:\n        transports:\n            async: '%env(LOCAL_DSN)%'",
+    );
+    write(root, ".env", "APP_ENV=dev\nLOCAL_DSN=redis://localhost");
+    for (args, owns) in [
+        ("notifications", false),
+        ("notifications async", true),
+        ("async --limit=100", true),
+        ("--all", true),
+        ("--all --exclude-receivers=async", false),
+    ] {
+        let manual = [(
+            "worker".into(),
+            format!("php bin/console messenger:consume {args}"),
+        )];
+        assert_eq!(
+            discover(root, URL, &manual).launches.is_empty(),
+            owns,
+            "{args}"
+        );
+    }
+}

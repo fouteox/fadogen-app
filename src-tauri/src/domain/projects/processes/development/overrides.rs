@@ -122,13 +122,31 @@ impl<'a> Overrides<'a> {
                     || (launch.name == "dev:vite"
                         && super::super::plan::starts_vite(&words.join(" ")))
             }
-            ToolCommand::Php(args) => words.windows(2).any(|pair| {
-                pair[0].trim_start_matches("./") == args[0]
-                    && if launch.name == "dev:queue" {
-                        pair[1] == "horizon"
-                    } else {
-                        pair[1] == args[1]
+            // The connection and queue were matched before adding this worker.
+            ToolCommand::Php(_) if launch.name == "dev:queue" => false,
+            ToolCommand::Php(args) => words.windows(2).enumerate().any(|(index, pair)| {
+                if pair[0].trim_start_matches("./") != args[0] || pair[1] != args[1] {
+                    return false;
+                }
+                if launch.name != "dev:messenger" {
+                    return true;
+                }
+                let mut receivers = words[index + 2..].iter().copied();
+                let mut owns = false;
+                while let Some(value) = receivers.next() {
+                    if value == "--exclude-receivers" || value.starts_with("--exclude-receivers=") {
+                        let excluded = value
+                            .split_once('=')
+                            .map(|(_, list)| list)
+                            .or_else(|| receivers.next());
+                        if excluded.is_none_or(|list| list.split(',').any(|name| name == "async")) {
+                            return false;
+                        }
+                    } else if matches!(value, "async" | "--all") {
+                        owns = true;
                     }
+                }
+                owns
             }),
         })
     }

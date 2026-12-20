@@ -137,7 +137,8 @@ fn queue(root: &Path, env: &Settings, result: &mut Detected, overrides: &Overrid
         "beanstalkd" => "BEANSTALKD_QUEUE",
         _ => "",
     };
-    if overrides.worker(&driver, setting(env, queue_key).unwrap_or("default")) {
+    let queue_name = setting(env, queue_key).unwrap_or("default");
+    if overrides.worker(&driver, queue_name) {
         return;
     }
     match driver.as_str() {
@@ -153,7 +154,8 @@ fn queue(root: &Path, env: &Settings, result: &mut Detected, overrides: &Overrid
                 return result.issue(RedisConfig);
             }
             if root.join("vendor/laravel/horizon/composer.json").is_file()
-                && setting(env, "APP_ENV").is_some_and(|name| horizon::covers(root, name))
+                && setting(env, "APP_ENV")
+                    .is_some_and(|name| horizon::covers(root, name, queue_name))
             {
                 if cfg!(windows) {
                     result.issue(MissingPcntl);
@@ -288,6 +290,11 @@ pub(super) fn detect(
         &mut result.php_environment.references,
     )
     .ok_or(InvalidEnv)?;
+    if let Some(cache) = setting(&env, "APP_CONFIG_CACHE")
+        && (cache.contains('$') || root.join(cache).try_exists().map_err(|_| Unreadable)?)
+    {
+        return Err(CachedConfig);
+    }
     if !matches!(
         setting(&env, "APP_ENV"),
         Some("local" | "dev" | "development")
