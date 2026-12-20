@@ -34,6 +34,8 @@ fn signs() -> impl Iterator<Item = &'static str> {
         SQLITE,
         "bin/console",
         "vendor/laravel/horizon/composer.json",
+        "config/horizon.php",
+        "vendor/laravel/horizon/config/horizon.php",
         "vendor/laravel/reverb/composer.json",
         "vendor/laravel/pail/composer.json",
         "vendor/inertiajs/inertia-laravel/composer.json",

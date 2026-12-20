@@ -32,6 +32,7 @@ pub enum DevelopmentIssue {
 mod tests;
 
 mod assets;
+mod horizon;
 mod overrides;
 mod php;
 

@@ -545,3 +545,73 @@ fn a_composer_dev_script_owns_only_the_commands_it_runs() {
     );
     assert_eq!(discover(root, URL, &manual).summary.tools, ["tools"]);
 }
+
+#[test]
+fn the_queue_can_select_a_different_database_than_the_application() {
+    for (overrides, allowed) in [
+        (
+            "DB_QUEUE_CONNECTION=mysql\nDB_DATABASE=shop\nDB_HOST=remote.example",
+            false,
+        ),
+        ("DB_QUEUE_CONNECTION=mysql\nDB_HOST=remote.example", false),
+        (
+            "DB_QUEUE_CONNECTION=custom\nDB_URL=mysql://localhost/shop",
+            false,
+        ),
+        (
+            "DB_QUEUE_CONNECTION=pgsql\nDB_DATABASE=jobs\nDB_HOST=localhost",
+            true,
+        ),
+        (
+            "DB_CONNECTION=mysql\nDB_QUEUE_CONNECTION=sqlite\nDB_HOST=remote.example",
+            true,
+        ),
+        ("DB_QUEUE_CONNECTION=null", true),
+        ("DB_QUEUE_CONNECTION=(null)", true),
+        (
+            "DB_CONNECTION=mysql\nDB_HOST=remote.example\nDATABASE_URL=mysql://localhost/shop",
+            false,
+        ),
+    ] {
+        let dir = laravel(&format!(
+            "QUEUE_CONNECTION=database\nDB_CONNECTION=sqlite\n{overrides}"
+        ));
+        write(dir.path(), "database/database.sqlite", "");
+        let plan = read(dir.path());
+        assert_eq!(!plan.tools.is_empty(), allowed, "{overrides}");
+        assert_eq!(
+            plan.issues.contains(&DatabaseConfig),
+            !allowed,
+            "{overrides}"
+        );
+    }
+    let dir = laravel("QUEUE_CONNECTION=redis\nREDIS_QUEUE_CONNECTION=external");
+    assert_eq!(read(dir.path()).issues, [RedisConfig]);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn horizon_needs_a_supervisor_for_the_selected_environment() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nAPP_ENV=dev");
+    let root = dir.path();
+    write(root, "vendor/laravel/horizon/composer.json", "{}");
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    for (config, tool) in [
+        ("'local' => ['supervisor-1' => []]", "dev:queue"),
+        ("'dev' => []", "dev:queue"),
+        ("'dev' => ['worker' => ['maxProcesses'=>3]]", "dev:horizon"),
+        ("'*' => ['worker' => []]", "dev:horizon"),
+        ("'dev' => [], '*' => ['worker' => []]", "dev:queue"),
+        (
+            "// 'dev' => ['worker'=>[]]\n'local'=>['worker'=>[]]",
+            "dev:queue",
+        ),
+    ] {
+        write(
+            root,
+            "config/horizon.php",
+            &format!("<?php return ['environments'=>[ {config} ]];"),
+        );
+        assert_eq!(read(root).tools, [tool], "{config}");
+    }
+}

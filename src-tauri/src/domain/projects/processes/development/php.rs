@@ -60,11 +60,26 @@ fn local_url(raw: &str, schemes: &[&str]) -> bool {
 }
 
 fn valid_database(env: &Settings, root: &Path) -> bool {
-    if let Some(raw) = setting(env, "DB_URL").or_else(|| setting(env, "DATABASE_URL")) {
-        return local_url(raw, SQL);
+    // A named queue connection overrides the application's default. An
+    // unknown connection may use entirely different credentials and hosts.
+    let driver = setting(env, "DB_QUEUE_CONNECTION")
+        .filter(|value| !matches!(*value, "null" | "(null)"))
+        .or_else(|| setting(env, "DB_CONNECTION"));
+    if driver
+        .is_some_and(|name| !matches!(name, "sqlite" | "mysql" | "mariadb" | "pgsql" | "sqlsrv"))
+    {
+        return false;
+    }
+    if let Some(raw) = setting(env, "DB_URL") {
+        return local_url(raw, SQL) && setting(env, "DB_HOST").is_none_or(local);
+    }
+    // Older Laravel releases use DATABASE_URL. A local legacy URL cannot
+    // vouch for a remote split configuration used by a newer release.
+    if setting(env, "DATABASE_URL").is_some_and(|raw| !local_url(raw, SQL)) {
+        return false;
     }
     let db = setting(env, "DB_DATABASE");
-    match setting(env, "DB_CONNECTION").unwrap_or("sqlite") {
+    match driver.unwrap_or("sqlite") {
         "sqlite" => root
             .join(db.unwrap_or("database/database.sqlite"))
             .is_file(),
@@ -96,13 +111,17 @@ fn queue(root: &Path, env: &Settings, result: &mut Detected, overrides: &Overrid
         "" | "null" | "(null)" | "sync" | "background" | "deferred" | "false" | "(false)" => return,
         "database" if !valid_database(env, root) => return result.issue(DatabaseConfig),
         "redis" => {
-            if !port(env, "REDIS_PORT")
+            if setting(env, "REDIS_QUEUE_CONNECTION")
+                .is_some_and(|name| !matches!(name, "default" | "cache"))
+                || !port(env, "REDIS_PORT")
                 || setting(env, "REDIS_HOST").is_some_and(|host| !local(host))
                 || setting(env, "REDIS_URL").is_some_and(|url| !local_url(url, REDIS))
             {
                 return result.issue(RedisConfig);
             }
-            if root.join("vendor/laravel/horizon/composer.json").is_file() {
+            if root.join("vendor/laravel/horizon/composer.json").is_file()
+                && setting(env, "APP_ENV").is_some_and(|name| horizon::covers(root, name))
+            {
                 if cfg!(windows) {
                     result.issue(MissingPcntl);
                 } else {
