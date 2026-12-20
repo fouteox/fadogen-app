@@ -1,4 +1,4 @@
-import { processLabel } from "@/lib/development";
+import { processActionLabel, processLabel } from "@/lib/development";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
@@ -335,13 +335,12 @@ export function ProjectProcesses({
                     onClick={() => change(canStartProcess(active.status.state), active.name)}
                   >
                     <span className="wrap-anywhere">
-                      {canStartProcess(active.status.state)
-                        ? server
-                          ? t("Start server")
-                          : t("Start {{name}}", { name: label(selected.name) })
-                        : server
-                          ? t("Stop server")
-                          : t("Stop {{name}}", { name: label(selected.name) })}
+                      {processActionLabel(
+                        t,
+                        selected.name,
+                        canStartProcess(active.status.state),
+                        server,
+                      )}
                     </span>
                   </Button>
                 )}

@@ -326,7 +326,11 @@ function Row({ project, links, state, pending, error, start, stop, toolControl }
             variant="outline"
             className="w-28"
             disabled={pending}
-            aria-label={t("Start {{service}}", { service: project.name })}
+            aria-label={
+              project.octane && project.mode === "native" && isServedByPhp(project)
+                ? t("Start Octane for {{name}}", { name: project.name })
+                : t("Start {{service}}", { service: project.name })
+            }
             onClick={(event) => run(event, start)}
           >
             {t("Start")}

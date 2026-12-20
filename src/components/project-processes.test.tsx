@@ -112,10 +112,10 @@ test("stopping one process leaves a start button targeting only that process", a
     ["dev:server", "dev:queue"].map((name) => ({ name, status: { state: "running" }, output: [] })),
   );
   fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Stop Queue worker" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop queue worker" }));
   await screen.findByRole("button", { name: "Start all" });
-  fireEvent.click(await screen.findByRole("button", { name: "Start Queue worker" }));
-  await screen.findByRole("button", { name: "Stop Queue worker" });
+  fireEvent.click(await screen.findByRole("button", { name: "Start queue worker" }));
+  await screen.findByRole("button", { name: "Stop queue worker" });
   expect(gestures()).toEqual([
     { command: "stopProjectProcesses", args: { id: "shop", name: "dev:queue" } },
     { command: "startProjectProcesses", args: { id: "shop", name: "dev:queue" } },
@@ -395,7 +395,7 @@ test("PHP tools are usable before their first launch and the diagnostics explain
   fireEvent.click(screen.getByText(/Development settings to check/));
   expect(screen.getByText(/Set APP_URL/)).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: /Scheduler/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Start Scheduler" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start scheduler" }));
   await waitFor(() =>
     expect(gestures()).toEqual([
       { command: "startProjectProcesses", args: { id: "shop", name: "dev:scheduler" } },

@@ -94,7 +94,7 @@ test("a stopped Octane server uses the restart command instead of project proces
   const { calls } = await mount({ ...project, octane: true }, (c) =>
     c.setQueryData(projectKeys.nativeOctane(project.id), stopped),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Start app" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start Octane for app" }));
   await screen.findByRole("button", { name: "Open site app" });
   const running = screen.getByRole("link", { name: "app · Development Running" });
   expect(running.classList.contains("text-success")).toBe(true);

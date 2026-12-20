@@ -115,6 +115,24 @@ pub fn discover(root: &Path, url: &str, manual: &[(String, String)]) -> Detected
 impl Launch {
     fn replaced_by(&self, command: &str) -> bool {
         let words: Vec<_> = command.split_whitespace().collect();
+        let composer = match words.as_slice() {
+            ["composer", "run" | "run-script", script, ..] | ["composer", script, ..] => {
+                Some(*script)
+            }
+            _ => None,
+        };
+        if self.name == "dev:scheduler" && composer == Some("fadogen:schedule") {
+            return true;
+        }
+        // The user's aggregate command already owns Laravel's default tools.
+        if (composer == Some("dev") || words.windows(2).any(|p| p == ["artisan", "dev"]))
+            && matches!(
+                self.name,
+                "dev:vite" | "dev:assets" | "dev:queue" | "dev:horizon" | "dev:pail"
+            )
+        {
+            return true;
+        }
         match self.command {
             ToolCommand::Script { script, .. } => {
                 words.windows(2).any(|p| {

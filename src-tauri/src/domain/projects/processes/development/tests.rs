@@ -403,3 +403,27 @@ fn backed_by_local_dependencies_only() {
     );
     assert_eq!(read(root).issues, [ReverbConfig]);
 }
+
+#[test]
+fn explicit_laravel_dev_and_fadogen_schedule_are_not_started_twice() {
+    let dir = laravel("QUEUE_CONNECTION=redis");
+    let root = dir.path();
+    write(
+        root,
+        "routes/console.php",
+        "Schedule::call(fn () => null)->daily();",
+    );
+    write(root, "vendor/laravel/pail/composer.json", "{}");
+    write(root, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
+    fs::create_dir(root.join("node_modules")).unwrap();
+    for command in ["php artisan dev", "composer dev", "composer run dev"] {
+        let manual = [
+            ("stack".into(), command.into()),
+            ("tasks".into(), "composer fadogen:schedule".into()),
+        ];
+        assert_eq!(
+            discover(root, URL, &manual).summary.tools,
+            ["stack", "tasks"]
+        );
+    }
+}

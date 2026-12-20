@@ -17,6 +17,14 @@ export function processLabel(t: TFunction, name: string) {
   return Object.hasOwn(labels, name) ? labels[name] : name;
 }
 
+export function processActionLabel(t: TFunction, name: string, start: boolean, server: boolean) {
+  if (server) return start ? t("Start server") : t("Stop server");
+  if (name === "dev:queue") return start ? t("Start queue worker") : t("Stop queue worker");
+  if (name === "dev:scheduler") return start ? t("Start scheduler") : t("Stop scheduler");
+  const label = processLabel(t, name);
+  return start ? t("Start {{name}}", { name: label }) : t("Stop {{name}}", { name: label });
+}
+
 export function developmentIssue(t: TFunction, issue: DevelopmentIssue, url: string) {
   const messages: Record<DevelopmentIssue, string> = {
     invalidPackage: t("Check the JSON and scripts in package.json."),
