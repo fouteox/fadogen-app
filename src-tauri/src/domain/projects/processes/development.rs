@@ -32,6 +32,7 @@ pub enum DevelopmentIssue {
 mod tests;
 
 mod assets;
+mod overrides;
 mod php;
 
 use DevelopmentIssue::*;
@@ -93,14 +94,11 @@ pub fn discover(root: &Path, url: &str, manual: &[(String, String)]) -> Detected
     if let Err(issue) = assets::detect(root, &mut result) {
         result.issue(issue);
     }
-    if let Err(issue) = php::detect(root, url, &mut result) {
+    let overrides = overrides::Overrides::new(manual);
+    if let Err(issue) = php::detect(root, url, &mut result, &overrides) {
         result.issue(issue);
     }
-    result.launches.retain(|launch| {
-        !manual
-            .iter()
-            .any(|(_, command)| launch.replaced_by(command))
-    });
+    result.launches.retain(|launch| !overrides.replaces(launch));
     result
         .summary
         .tools
@@ -110,43 +108,4 @@ pub fn discover(root: &Path, url: &str, manual: &[(String, String)]) -> Detected
         .tools
         .extend(manual.iter().map(|(name, _)| name.clone()));
     result
-}
-
-impl Launch {
-    fn replaced_by(&self, command: &str) -> bool {
-        let words: Vec<_> = command.split_whitespace().collect();
-        let composer = match words.as_slice() {
-            ["composer", "run" | "run-script", script, ..] | ["composer", script, ..] => {
-                Some(*script)
-            }
-            _ => None,
-        };
-        if self.name == "dev:scheduler" && composer == Some("fadogen:schedule") {
-            return true;
-        }
-        // The user's aggregate command already owns Laravel's default tools.
-        if (composer == Some("dev") || words.windows(2).any(|p| p == ["artisan", "dev"]))
-            && matches!(
-                self.name,
-                "dev:vite" | "dev:assets" | "dev:queue" | "dev:horizon" | "dev:pail"
-            )
-        {
-            return true;
-        }
-        match self.command {
-            ToolCommand::Script { script, .. } => {
-                words.windows(2).any(|p| {
-                    p[1] == script
-                        && matches!(p[0], "run" | "run-script" | "yarn" | "pnpm" | "bun" | "vp")
-                }) || (self.name == "dev:vite" && super::plan::starts_vite(command))
-            }
-            ToolCommand::Php(args) => words.windows(2).any(|pair| {
-                let entry = pair[0].trim_start_matches("./");
-                entry == args[0]
-                    && (pair[1] == args[1]
-                        || (matches!(self.name, "dev:queue" | "dev:horizon")
-                            && matches!(pair[1], "queue:listen" | "queue:work" | "horizon")))
-            }),
-        }
-    }
 }

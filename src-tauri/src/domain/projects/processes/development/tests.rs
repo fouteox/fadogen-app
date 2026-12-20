@@ -427,3 +427,121 @@ fn explicit_laravel_dev_and_fadogen_schedule_are_not_started_twice() {
         );
     }
 }
+
+#[test]
+fn a_manual_worker_replaces_only_the_same_connection_and_queue() {
+    let dir = laravel("QUEUE_CONNECTION=redis\nREDIS_QUEUE=main");
+    for (args, replaces) in [
+        ("--tries=1", true),
+        ("redis", true),
+        ("database --queue=main", false),
+        ("redis --queue=main,emails", true),
+        ("--queue emails", false),
+        ("--queue=emails", false),
+        ("--queue=main", true),
+        ("database", false),
+    ] {
+        let manual = [("emails".into(), format!("php artisan queue:work {args}"))];
+        let plan = discover(dir.path(), URL, &manual);
+        assert_eq!(plan.launches.is_empty(), replaces, "{args}");
+    }
+}
+
+#[test]
+fn a_manual_composer_script_can_already_own_the_scheduler() {
+    let dir = laravel("QUEUE_CONNECTION=sync");
+    let root = dir.path();
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^13"},"scripts":{"dev":["php artisan schedule:work"],"schedule":"@php artisan schedule:work","other":"@php artisan about"}}"#,
+    );
+    for command in [
+        "composer dev",
+        "composer run dev",
+        "composer run-script schedule",
+    ] {
+        assert_eq!(
+            discover(root, URL, &[("managed".into(), command.into())])
+                .summary
+                .tools,
+            ["managed"]
+        );
+    }
+    assert_eq!(
+        discover(root, URL, &[("info".into(), "composer other".into())])
+            .summary
+            .tools,
+        ["dev:scheduler", "info"]
+    );
+}
+
+#[test]
+fn clients_of_the_shared_reverb_server_do_not_bind_a_second_server() {
+    let dir = laravel(
+        "BROADCAST_CONNECTION=reverb\nREVERB_HOST=127.0.0.1\nREVERB_PORT=8080\nREVERB_SCHEME=http\nREVERB_APP_ID=1001\nREVERB_APP_KEY=laravel-fadogen\nREVERB_APP_SECRET=secret",
+    );
+    write(dir.path(), "vendor/laravel/reverb/composer.json", "{}");
+    assert_eq!(read(dir.path()), DevelopmentPlan::default());
+}
+
+#[test]
+fn messenger_checks_the_dsn_used_by_the_async_transport() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/messenger":"^7.2"}}"#,
+    );
+    write(
+        root,
+        ".env",
+        "APP_ENV=dev\nMESSENGER_TRANSPORT_DSN=redis://localhost\nOTHER=redis://remote.example\nLOCAL=redis://localhost",
+    );
+    for (value, ready) in [
+        ("'redis://remote.example/messages'", false),
+        ("'%env(OTHER)%'", false),
+        ("'%env(LOCAL)%'", true),
+        (
+            "\n                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'",
+            true,
+        ),
+        ("{ dsn: 'amqp://remote.example' }", false),
+    ] {
+        write(
+            root,
+            "config/packages/messenger.yaml",
+            &format!("framework:\n    messenger:\n        transports:\n            async: {value}"),
+        );
+        let plan = read(root);
+        assert_eq!(!plan.tools.is_empty(), ready, "{value}");
+        assert_eq!(plan.issues.contains(&QueueConfig), !ready, "{value}");
+    }
+}
+
+#[test]
+fn a_composer_dev_script_owns_only_the_commands_it_runs() {
+    let dir = laravel("QUEUE_CONNECTION=redis");
+    let root = dir.path();
+    write(root, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
+    fs::create_dir(root.join("node_modules")).unwrap();
+    let manual = [("tools".into(), "composer run dev".into())];
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^13"},"scripts":{"dev":["@php artisan schedule:work"]}}"#,
+    );
+    assert_eq!(
+        discover(root, URL, &manual).summary.tools,
+        ["dev:vite", "dev:queue", "tools"]
+    );
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"laravel/framework":"^12"},"scripts":{"dev":["npx concurrently \"php artisan queue:listen --tries=1\" \"npm run dev\""]}}"#,
+    );
+    assert_eq!(discover(root, URL, &manual).summary.tools, ["tools"]);
+}

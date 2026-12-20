@@ -1,0 +1,111 @@
+//! Manual entries own only the commands they explicitly cover.
+use super::{Launch, ToolCommand};
+
+pub(super) struct Overrides<'a>(Vec<Vec<&'a str>>);
+
+impl<'a> Overrides<'a> {
+    pub fn new(manual: &'a [(String, String)]) -> Self {
+        Self(
+            manual
+                .iter()
+                .map(|(_, cmd)| cmd.split_whitespace().collect())
+                .collect(),
+        )
+    }
+
+    pub fn composer_scripts(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|words| match words.as_slice() {
+            ["composer", "run" | "run-script", script, ..] | ["composer", script, ..] => {
+                Some(*script)
+            }
+            _ => None,
+        })
+    }
+
+    /// Laravel 13 delegates to Artisan. Earlier starters often group quoted
+    /// commands using concurrently. Read just the referenced Composer scripts.
+    pub fn with_composer<'b>(&'b self, scripts: &'b serde_json::Value) -> Overrides<'b> {
+        let mut commands = self.0.clone();
+        for key in self
+            .composer_scripts()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let script = &scripts[key];
+            let entries = script
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(script), Vec::as_slice);
+            for command in entries.iter().filter_map(serde_json::Value::as_str) {
+                for part in command.split(['"', '\'']) {
+                    let words: Vec<_> = part.split_whitespace().collect();
+                    if !words.is_empty() {
+                        commands.push(words);
+                    }
+                }
+            }
+        }
+        Overrides(commands)
+    }
+
+    pub fn worker(&self, driver: &str, queue: &str) -> bool {
+        self.0.iter().any(|words| {
+            let Some(index) = words.windows(2).position(|pair| {
+                pair[0].trim_start_matches("./") == "artisan"
+                    && matches!(pair[1], "queue:listen" | "queue:work")
+            }) else {
+                return false;
+            };
+            let mut args = words[index + 2..].iter().copied();
+            let mut covered = true;
+            while let Some(arg) = args.next() {
+                let queues = if arg == "--queue" {
+                    let Some(value) = args.next() else {
+                        return false;
+                    };
+                    Some(value)
+                } else {
+                    arg.strip_prefix("--queue=")
+                };
+                if let Some(list) = queues {
+                    covered = list.split(',').any(|item| item == queue);
+                } else if !arg.starts_with('-') && arg != driver {
+                    return false;
+                }
+            }
+            covered
+        })
+    }
+
+    pub fn replaces(&self, launch: &Launch) -> bool {
+        if matches!(
+            launch.name,
+            "dev:vite" | "dev:assets" | "dev:queue" | "dev:horizon" | "dev:pail"
+        ) && self
+            .0
+            .iter()
+            .any(|words| words.windows(2).any(|p| p == ["artisan", "dev"]))
+        {
+            return true;
+        }
+        self.0.iter().any(|words| match launch.command {
+            ToolCommand::Script { script, .. } => {
+                words.windows(3).any(|p| {
+                    matches!(p[0], "npm" | "yarn" | "pnpm" | "bun" | "vp")
+                        && matches!(p[1], "run" | "run-script")
+                        && p[2] == script
+                }) || words
+                    .windows(2)
+                    .any(|p| p[1] == script && matches!(p[0], "yarn" | "pnpm" | "bun" | "vp"))
+                    || (launch.name == "dev:vite"
+                        && super::super::plan::starts_vite(&words.join(" ")))
+            }
+            ToolCommand::Php(args) => words.windows(2).any(|pair| {
+                pair[0].trim_start_matches("./") == args[0]
+                    && if launch.name == "dev:queue" {
+                        pair[1] == "horizon"
+                    } else {
+                        pair[1] == args[1]
+                    }
+            }),
+        })
+    }
+}

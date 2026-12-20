@@ -44,6 +44,7 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
+yaml-rust2 = "0.13"
 url = "2.5"
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 semver = "1"
@@ -238,4 +239,3 @@ windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-yaml-rust2 = "0.13"

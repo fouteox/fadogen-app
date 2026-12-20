@@ -43,6 +43,7 @@ fn signs() -> impl Iterator<Item = &'static str> {
         "pnpm-lock.yaml",
         "yarn.lock",
         "config/packages/messenger.yaml",
+        "config/packages/dev/messenger.yaml",
         "bootstrap/ssr/ssr.js",
         "bootstrap/ssr/ssr.mjs",
     ])

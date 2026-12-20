@@ -1,7 +1,9 @@
+use super::overrides::Overrides;
 use super::*;
 use crate::domain::services::mode::env_services::{
     Dialect, checked_env, is_loopback_host as local,
 };
+use crate::domain::services::reverb::model::{REVERB_APP_ID, REVERB_APP_KEY};
 use base64::Engine;
 use std::collections::HashMap;
 
@@ -75,12 +77,22 @@ fn valid_database(env: &Settings, root: &Path) -> bool {
     }
 }
 
-fn queue(root: &Path, env: &Settings, result: &mut Detected) {
+fn queue(root: &Path, env: &Settings, result: &mut Detected, overrides: &Overrides) {
     let connection = env
         .get("QUEUE_CONNECTION")
         .or_else(|| env.get("QUEUE_DRIVER"));
     let Some(driver) = connection else { return };
-    match driver.trim().to_ascii_lowercase().as_str() {
+    let driver = driver.trim().to_ascii_lowercase();
+    let queue_key = match driver.as_str() {
+        "redis" => "REDIS_QUEUE",
+        "database" => "DB_QUEUE",
+        "beanstalkd" => "BEANSTALKD_QUEUE",
+        _ => "",
+    };
+    if overrides.worker(&driver, setting(env, queue_key).unwrap_or("default")) {
+        return;
+    }
+    match driver.as_str() {
         "" | "null" | "(null)" | "sync" | "background" | "deferred" | "false" | "(false)" => return,
         "database" if !valid_database(env, root) => return result.issue(DatabaseConfig),
         "redis" => {
@@ -151,7 +163,10 @@ fn reverb(root: &Path, env: &Settings, result: &mut Detected) {
         return;
     }
     // A managed proxy hostname or hosted endpoint already has a server.
-    if setting(env, "REVERB_HOST").is_some_and(|v| !local(v)) {
+    if setting(env, "REVERB_HOST").is_some_and(|v| !local(v))
+        || (setting(env, "REVERB_APP_ID") == Some(REVERB_APP_ID)
+            && setting(env, "REVERB_APP_KEY") == Some(REVERB_APP_KEY))
+    {
         return;
     }
     if !root.join("vendor/laravel/reverb/composer.json").is_file()
@@ -181,12 +196,29 @@ fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
     let Some(config) = text(&root.join("config/packages/messenger.yaml"))? else {
         return Ok(());
     };
-    if !config
-        .lines()
-        .any(|line| line.trim_start().starts_with("async:"))
-    {
+    // Alias expansion can be much larger than the input on disk.
+    use yaml_rust2::scanner::{Scanner, TokenType};
+    if Scanner::new(config.chars()).any(|token| matches!(token.1, TokenType::Alias(_))) {
+        return Err(QueueConfig);
+    }
+    let docs = yaml_rust2::YamlLoader::load_from_str(&config).map_err(|_| QueueConfig)?;
+    let [doc] = docs.as_slice() else {
+        return Err(QueueConfig);
+    };
+    let transport = &doc["framework"]["messenger"]["transports"]["async"];
+    if transport.is_badvalue() {
         return Ok(());
     }
+    if !doc["when@dev"]["framework"]["messenger"]["transports"]["async"].is_badvalue()
+        || !doc["imports"].is_badvalue()
+        || root.join("config/packages/dev/messenger.yaml").is_file()
+    {
+        return Err(QueueConfig);
+    }
+    let source = transport
+        .as_str()
+        .or_else(|| transport["dsn"].as_str())
+        .ok_or(QueueConfig)?;
     if root.join(".env.local.php").is_file() {
         return Err(CachedConfig);
     }
@@ -208,7 +240,14 @@ fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
     if setting(&env, "APP_ENV") != Some("dev") {
         return Err(UnsafeEnvironment);
     }
-    let dsn = setting(&env, "MESSENGER_TRANSPORT_DSN").ok_or(QueueConfig)?;
+    let dsn = if let Some(key) = source
+        .strip_prefix("%env(")
+        .and_then(|v| v.strip_suffix(")%"))
+    {
+        setting(&env, key).ok_or(QueueConfig)?
+    } else {
+        source
+    };
     if dsn.starts_with("sync://") || dsn.starts_with("in-memory://") {
         return Ok(());
     }
@@ -229,6 +268,7 @@ pub(super) fn detect(
     root: &Path,
     url: &str,
     result: &mut Detected,
+    overrides: &Overrides,
 ) -> Result<(), DevelopmentIssue> {
     let artisan = root.join("artisan").is_file();
     if !artisan && !root.join("bin/console").is_file() {
@@ -279,11 +319,16 @@ pub(super) fn detect(
     if result.summary.issues.contains(&MissingVendor) {
         return Ok(());
     }
-    queue(root, &env, result);
-    if ["fadogen:schedule", "dev", "schedule"]
-        .iter()
-        .any(|key| scheduler_script(&pkg["scripts"][*key]))
-        || schedule(root)?
+    let overrides = overrides.with_composer(&pkg["scripts"]);
+    queue(root, &env, result, &overrides);
+    let managed_schedule = overrides
+        .composer_scripts()
+        .any(|key| key == "fadogen:schedule" || scheduler_script(&pkg["scripts"][key]));
+    if !managed_schedule
+        && (["fadogen:schedule", "dev", "schedule"]
+            .iter()
+            .any(|key| scheduler_script(&pkg["scripts"][*key]))
+            || schedule(root)?)
     {
         result.add(
             "dev:scheduler",
@@ -313,5 +358,6 @@ pub(super) fn detect(
             ToolCommand::Php(&["artisan", "inertia:start-ssr"]),
         );
     }
+    result.launches.retain(|launch| !overrides.replaces(launch));
     Ok(())
 }
