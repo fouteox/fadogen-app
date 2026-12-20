@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 // A queue can write to SQLite continuously. Only its presence affects detection.
 const SQLITE: &str = "database/database.sqlite";
+const DEPENDENCIES: &str = "node_modules";
+
+fn presence_only(path: &Path) -> bool {
+    path == Path::new(SQLITE) || path == Path::new(DEPENDENCIES)
+}
 
 /// Files the app reads in addition to the markers used for its list.
 fn signs() -> impl Iterator<Item = &'static str> {
@@ -23,7 +28,7 @@ fn signs() -> impl Iterator<Item = &'static str> {
         "app/Console/Kernel.php",
         "vendor/autoload.php",
         "vendor/pda/pheanstalk/composer.json",
-        "node_modules",
+        DEPENDENCIES,
         ".pnp.cjs",
         "npm-shrinkwrap.json",
         SQLITE,
@@ -84,7 +89,7 @@ pub(super) fn read(directory: &Path, event: Event) -> Option<Change> {
             if moved {
                 return Some(Change::Entry(event));
             }
-        } else if !moved && inner == Path::new(SQLITE) {
+        } else if !moved && presence_only(inner) {
             continue;
         } else if signs().any(|sign| {
             let sign = Path::new(sign);
@@ -113,7 +118,7 @@ mod tests {
         let written = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
         for sign in signs() {
-            if sign == SQLITE {
+            if presence_only(Path::new(sign)) {
                 assert_eq!(change(written, &format!("shop/{sign}")), None);
             } else {
                 assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
