@@ -326,3 +326,80 @@ fn the_default_laravel_cipher_requires_32_bytes() {
     let dir = laravel("QUEUE_CONNECTION=redis\nAPP_KEY=abcdefghijklmnop");
     assert_eq!(read(dir.path()).issues, [MissingKey]);
 }
+
+#[test]
+fn connection_urls_must_match_the_driver_and_stay_local_after_overrides() {
+    for (driver, key, wrong) in [
+        ("redis", "REDIS_URL", "https://localhost/"),
+        ("redis", "REDIS_URL", "redis://127.0.0.1:0"),
+        (
+            "redis",
+            "REDIS_URL",
+            "redis://localhost?host=external.example",
+        ),
+        ("database", "DB_URL", "redis://localhost"),
+        (
+            "database",
+            "DB_URL",
+            "pgsql://localhost/db?host=remote.example",
+        ),
+        ("database", "DB_URL", "mysql://localhost/shop?port=oops"),
+        ("database", "DB_URL", "postgres://localhost/shop?port=0"),
+    ] {
+        let dir = laravel(&format!("QUEUE_CONNECTION={driver}\n{key}={wrong}"));
+        assert!(read(dir.path()).tools.is_empty(), "{wrong}");
+    }
+    for host in ["LOCALHOST", "[::1]", "127.0.0.2"] {
+        let dir = laravel(&format!("QUEUE_CONNECTION=redis\nREDIS_HOST={host}"));
+        assert_eq!(read(dir.path()).tools, ["dev:queue"]);
+    }
+}
+
+#[test]
+fn a_production_symfony_env_cannot_be_replaced_by_a_dev_only_file() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "bin/console", "");
+    write(root, "vendor/autoload.php", "");
+    write(
+        root,
+        "composer.json",
+        r#"{"require":{"symfony/messenger":"^7.2"}}"#,
+    );
+    write(
+        root,
+        "config/packages/messenger.yaml",
+        "framework:\n    messenger:\n        transports:\n            async: '%env(MESSENGER_TRANSPORT_DSN)%'",
+    );
+    write(
+        root,
+        ".env",
+        "APP_ENV=prod\nMESSENGER_TRANSPORT_DSN=redis://localhost",
+    );
+    write(root, ".env.dev.local", "APP_ENV=dev");
+    assert_eq!(read(root).issues, [UnsafeEnvironment]);
+    write(
+        root,
+        ".env",
+        "APP_ENV=dev\nMESSENGER_TRANSPORT_DSN=redis://localhost",
+    );
+    write(root, ".env.local.php", "<?php return [];");
+    assert_eq!(read(root).issues, [CachedConfig]);
+}
+
+#[test]
+fn backed_by_local_dependencies_only() {
+    let dir = laravel("QUEUE_CONNECTION=beanstalkd\nBEANSTALKD_QUEUE_HOST=localhost");
+    let root = dir.path();
+    assert_eq!(read(root).issues, [QueueConfig]);
+    write(root, "vendor/pda/pheanstalk/composer.json", "{}");
+    assert_eq!(read(root).tools, ["dev:queue"]);
+    write(
+        root,
+        ".env",
+        &format!(
+            "{ENV}QUEUE_CONNECTION=sync\nBROADCAST_CONNECTION=reverb\nREVERB_HOST=localhost\nREVERB_PORT=8080\nREVERB_APP_ID=a\nREVERB_APP_KEY=b\nREVERB_APP_SECRET=secret"
+        ),
+    );
+    assert_eq!(read(root).issues, [ReverbConfig]);
+}

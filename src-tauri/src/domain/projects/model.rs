@@ -218,6 +218,17 @@ pub struct ProjectReconciliationError {
     pub value: serde_json::Value,
 }
 
+impl Project {
+    pub fn supports_development_tools(&self) -> bool {
+        self.mode == DevMode::Native
+            && self.manual_port.is_none()
+            && matches!(
+                self.server,
+                super::server::ProjectServer::Php | super::server::ProjectServer::Custom
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,16 +277,5 @@ mod tests {
         assert!(validate_custom_starter_kit_repo("laravel/react-starter-kit").is_ok());
         assert!(validate_custom_starter_kit_repo("my-org/my-starter:^1.0").is_ok());
         assert!(validate_custom_starter_kit_repo("vendor/pkg:dev-main").is_ok());
-    }
-}
-
-impl Project {
-    pub fn supports_development_tools(&self) -> bool {
-        self.mode == DevMode::Native
-            && self.manual_port.is_none()
-            && matches!(
-                self.server,
-                super::server::ProjectServer::Php | super::server::ProjectServer::Custom
-            )
     }
 }

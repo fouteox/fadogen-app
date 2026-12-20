@@ -4,11 +4,15 @@ use super::super::recognition::MARKERS;
 use notify::{Event, EventKind, event::ModifyKind};
 use std::path::{Path, PathBuf};
 
+// A queue can write to SQLite continuously. Only its presence affects detection.
+const SQLITE: &str = "database/database.sqlite";
+
 /// Files the app reads in addition to the markers used for its list.
 fn signs() -> impl Iterator<Item = &'static str> {
     MARKERS.iter().copied().chain([
         ".env",
         ".env.local",
+        ".env.local.php",
         ".env.dev",
         ".env.dev.local",
         "bootstrap/app.go",
@@ -18,10 +22,11 @@ fn signs() -> impl Iterator<Item = &'static str> {
         "routes/console.php",
         "app/Console/Kernel.php",
         "vendor/autoload.php",
+        "vendor/pda/pheanstalk/composer.json",
         "node_modules",
         ".pnp.cjs",
         "npm-shrinkwrap.json",
-        "database/database.sqlite",
+        SQLITE,
         "bin/console",
         "vendor/laravel/horizon/composer.json",
         "vendor/laravel/reverb/composer.json",
@@ -79,6 +84,8 @@ pub(super) fn read(directory: &Path, event: Event) -> Option<Change> {
             if moved {
                 return Some(Change::Entry(event));
             }
+        } else if !moved && inner == Path::new(SQLITE) {
+            continue;
         } else if signs().any(|sign| {
             let sign = Path::new(sign);
             inner == sign || (moved && sign.starts_with(inner))
@@ -106,7 +113,11 @@ mod tests {
         let written = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
         for sign in signs() {
-            assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
+            if sign == SQLITE {
+                assert_eq!(change(written, &format!("shop/{sign}")), None);
+            } else {
+                assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
+            }
         }
         for other in [
             "shop",
@@ -128,6 +139,7 @@ mod tests {
         assert_eq!(change(created, "shop/vendor"), shop);
         assert_eq!(change(created, "shop/node_modules"), shop);
         assert_eq!(change(created, "shop/routes"), shop);
+        assert_eq!(change(created, "shop/database/database.sqlite"), shop);
         assert_eq!(change(created, "shop/vendor/laravel"), shop);
         assert_eq!(change(created, "shop/vendor/unrelated"), None);
         assert!(matches!(change(created, "shop"), Some(Change::Entry(_))));

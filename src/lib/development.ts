@@ -29,7 +29,7 @@ export function developmentIssue(t: TFunction, issue: DevelopmentIssue, url: str
     unsafeEnvironment: t(
       "Check APP_ENV. Only a local development environment can run these tools.",
     ),
-    cachedConfig: t("Clear the Laravel configuration cache to use the current .env."),
+    cachedConfig: t("Clear the cached application configuration to use the current .env."),
     urlMismatch: t("Set APP_URL to {{url}} in .env.", { url }),
     queueConfig: t("Check the queue connection. Configure other transports as manual processes."),
     databaseConfig: t("Check the local queue database, its port and the SQLite file if used."),

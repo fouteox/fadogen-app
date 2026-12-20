@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::services::mode::env_services::{Dialect, checked_env};
+use crate::domain::services::mode::env_services::{
+    Dialect, checked_env, is_loopback_host as local,
+};
 use base64::Engine;
 use std::collections::HashMap;
 
@@ -22,21 +24,42 @@ fn valid_key(value: &str) -> bool {
     length == 32
 }
 
+fn valid_port(value: &str) -> bool {
+    value.parse::<u16>().is_ok_and(|n| n > 0)
+}
+
 fn port(env: &Settings, key: &str) -> bool {
-    setting(env, key).is_none_or(|value| value.parse::<u16>().is_ok_and(|n| n > 0))
+    setting(env, key).is_none_or(valid_port)
 }
 
-fn local(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
-}
+const SQL: &[&str] = &[
+    "mysql",
+    "mysql2",
+    "mariadb",
+    "pgsql",
+    "postgres",
+    "postgresql",
+    "sqlsrv",
+];
+const REDIS: &[&str] = &["redis", "rediss", "tcp", "tls"];
 
-fn local_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|u| u.host_str().is_some_and(local))
+fn local_url(raw: &str, schemes: &[&str]) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        schemes.contains(&url.scheme())
+            && url.host_str().is_some_and(local)
+            && url.port() != Some(0)
+            && url.query_pairs().all(|(key, value)| match key.as_ref() {
+                "host" => local(&value),
+                "port" => valid_port(&value),
+                "url" | "driver" | "read" | "write" => false,
+                key => !key.starts_with("host[") && !key.starts_with("port["),
+            })
+    })
 }
 
 fn valid_database(env: &Settings, root: &Path) -> bool {
     if let Some(raw) = setting(env, "DB_URL").or_else(|| setting(env, "DATABASE_URL")) {
-        return local_url(raw);
+        return local_url(raw, SQL);
     }
     let db = setting(env, "DB_DATABASE");
     match setting(env, "DB_CONNECTION").unwrap_or("sqlite") {
@@ -62,8 +85,8 @@ fn queue(root: &Path, env: &Settings, result: &mut Detected) {
         "database" if !valid_database(env, root) => return result.issue(DatabaseConfig),
         "redis" => {
             if !port(env, "REDIS_PORT")
-                || !setting(env, "REDIS_HOST").is_none_or(local)
-                || !setting(env, "REDIS_URL").is_none_or(local_url)
+                || setting(env, "REDIS_HOST").is_some_and(|host| !local(host))
+                || setting(env, "REDIS_URL").is_some_and(|url| !local_url(url, REDIS))
             {
                 return result.issue(RedisConfig);
             }
@@ -76,7 +99,9 @@ fn queue(root: &Path, env: &Settings, result: &mut Detected) {
             }
         }
         "database" => {}
-        "beanstalkd" if setting(env, "BEANSTALKD_QUEUE_HOST").is_none_or(local) => {}
+        "beanstalkd"
+            if setting(env, "BEANSTALKD_QUEUE_HOST").is_none_or(local)
+                && root.join("vendor/pda/pheanstalk/composer.json").is_file() => {}
         _ => return result.issue(QueueConfig),
     }
     result.add(
@@ -120,9 +145,8 @@ fn schedule(root: &Path) -> Result<bool, DevelopmentIssue> {
 }
 
 fn reverb(root: &Path, env: &Settings, result: &mut Detected) {
-    if !root.join("vendor/laravel/reverb/composer.json").is_file()
-        || setting(env, "BROADCAST_CONNECTION").or_else(|| setting(env, "BROADCAST_DRIVER"))
-            != Some("reverb")
+    if setting(env, "BROADCAST_CONNECTION").or_else(|| setting(env, "BROADCAST_DRIVER"))
+        != Some("reverb")
     {
         return;
     }
@@ -130,14 +154,15 @@ fn reverb(root: &Path, env: &Settings, result: &mut Detected) {
     if setting(env, "REVERB_HOST").is_some_and(|v| !local(v)) {
         return;
     }
-    if [
-        "REVERB_APP_ID",
-        "REVERB_APP_KEY",
-        "REVERB_APP_SECRET",
-        "REVERB_HOST",
-    ]
-    .iter()
-    .any(|k| setting(env, k).is_none_or(|v| v.contains('$')))
+    if !root.join("vendor/laravel/reverb/composer.json").is_file()
+        || [
+            "REVERB_APP_ID",
+            "REVERB_APP_KEY",
+            "REVERB_APP_SECRET",
+            "REVERB_HOST",
+        ]
+        .iter()
+        .any(|k| setting(env, k).is_none_or(|v| v.contains('$')))
         || !port(env, "REVERB_PORT")
         || !port(env, "REVERB_SERVER_PORT")
         || setting(env, "REVERB_PORT").unwrap_or("443")
@@ -162,9 +187,18 @@ fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
     {
         return Ok(());
     }
-    let base = text(&root.join(".env"))?.ok_or(MissingEnv)?;
-    let mut raw = base;
+    if root.join(".env.local.php").is_file() {
+        return Err(CachedConfig);
+    }
+    let mut raw = text(&root.join(".env"))?.ok_or(MissingEnv)?;
     for name in [".env.local", ".env.dev", ".env.dev.local"] {
+        // Symfony selects the environment before reading its specific files.
+        if name == ".env.dev" {
+            let base = checked_env(&raw, Dialect::Symfony).ok_or(InvalidEnv)?;
+            if setting(&base, "APP_ENV") != Some("dev") {
+                return Err(UnsafeEnvironment);
+            }
+        }
         if let Some(extra) = text(&root.join(name))? {
             raw.push('\n');
             raw.push_str(&extra);
@@ -178,11 +212,10 @@ fn symfony(root: &Path, result: &mut Detected) -> Result<(), DevelopmentIssue> {
     if dsn.starts_with("sync://") || dsn.starts_with("in-memory://") {
         return Ok(());
     }
-    if !local_url(dsn)
-        && !(dsn.starts_with("doctrine://default")
-            && setting(&env, "DATABASE_URL")
-                .is_some_and(|db| db.starts_with("sqlite:") || local_url(db)))
-    {
+    let doctrine = dsn.split('?').next() == Some("doctrine://default")
+        && setting(&env, "DATABASE_URL")
+            .is_some_and(|db| db.starts_with("sqlite:") || local_url(db, SQL));
+    if !(doctrine || local_url(dsn, &["amqp", "amqps", "redis", "rediss"])) {
         return Err(QueueConfig);
     }
     result.add(

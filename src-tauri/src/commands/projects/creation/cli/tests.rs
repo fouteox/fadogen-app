@@ -146,22 +146,8 @@ async fn compare_real_laravel_starters() {
         fs::read_to_string(actual.join(if php { "composer.json" } else { "package.json" }))
             .unwrap();
     assert!(scripts.contains("schedule:work"));
-    let check_tools = |redis: bool| {
-        let plan = crate::domain::projects::processes::development::discover(
-            &actual,
-            "https://demo.dev.localhost",
-            &[],
-        )
-        .summary;
-        let has = |name| plan.tools.iter().any(|tool| tool == name);
-        assert!(has("dev:scheduler"), "{plan:?}");
-        assert_eq!(has("dev:queue"), redis, "{plan:?}");
-        assert!(!has("dev:server"), "{plan:?}");
-    };
     if php {
-        check_tools(false);
-        check_command(&actual, request.language, &["help", "schedule:work"]);
-        check_command(&actual, request.language, &["help", "queue:listen"]);
+        check_php_tools(&actual, false).await;
     }
     assert!(php || !scripts.contains("dev:queue"));
     delivery::cli(&actual, &request).await.unwrap();
@@ -234,7 +220,7 @@ async fn compare_real_laravel_starters() {
             .unwrap();
             if php {
                 check_command(&actual, request.language, &["migrate", "--force"]);
-                check_tools(true);
+                check_php_tools(&actual, true).await;
             }
             check_health(&actual, request.language).await;
             check_command(&actual, request.language, &["migrate:status"]);
@@ -246,6 +232,61 @@ async fn compare_real_laravel_starters() {
             );
         }
     }
+}
+
+/// Run the exact detected commands with the runner's PHP and real dependencies.
+/// The project already has a web server, so only background tools belong here.
+async fn check_php_tools(root: &Path, redis: bool) {
+    use crate::domain::projects::processes::{
+        Status, Supervisor,
+        development::{ToolCommand, discover},
+    };
+    use std::time::Duration;
+
+    let plan = discover(root, "https://demo.dev.localhost", &[]);
+    let has = |name| plan.summary.tools.iter().any(|tool| tool == name);
+    assert!(has("dev:scheduler"), "{:?}", plan.summary);
+    assert_eq!(has("dev:queue"), redis, "{:?}", plan.summary);
+    assert!(!has("dev:server"), "{:?}", plan.summary);
+
+    let supervisor = Supervisor::default();
+    for launch in plan.launches {
+        if !matches!(launch.name, "dev:queue" | "dev:scheduler") {
+            continue;
+        }
+        let ToolCommand::Php(args) = launch.command else {
+            panic!("Expected an Artisan command")
+        };
+        let mut command = silent_cmd("php");
+        command.current_dir(root).args(args);
+        supervisor
+            .start("demo", launch.name, command, None)
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let views = supervisor.views("demo");
+            assert_eq!(views.len(), if redis { 2 } else { 1 });
+            for view in &views {
+                assert!(
+                    !matches!(view.status, Status::Exited { .. }),
+                    "{} exited during startup",
+                    view.name
+                );
+            }
+            if views.iter().all(|v| matches!(v.status, Status::Running)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("PHP development processes did not start");
+    supervisor.stop("demo", Some("dev:scheduler"));
+    assert!(!supervisor.is_running("demo", "dev:scheduler"));
+    assert_eq!(supervisor.is_running("demo", "dev:queue"), redis);
+    supervisor.stop("demo", None);
+    assert!(supervisor.views("demo").is_empty());
 }
 
 fn check_command(root: &Path, language: Language, args: &[&str]) {

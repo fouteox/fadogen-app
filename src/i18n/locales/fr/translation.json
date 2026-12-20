@@ -142,7 +142,7 @@
   "Choose your preferred language": "Choisissez votre langue préférée",
   "Clear default": "Retirer la valeur par défaut",
   "Clear logs": "Effacer les logs",
-  "Clear the Laravel configuration cache to use the current .env.": "Videz le cache de configuration de Laravel pour utiliser le fichier .env actuel.",
+  "Clear the cached application configuration to use the current .env.": "Videz le cache de configuration de l’application pour utiliser le fichier .env actuel.",
   "CLI default": "Par défaut (CLI)",
   "Close": "Fermer",
   "Cloud provider": "Fournisseur cloud",

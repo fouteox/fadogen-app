@@ -117,7 +117,7 @@ export default interface Resources {
     "Choose your preferred language": "Choose your preferred language",
     "Clear default": "Clear default",
     "Clear logs": "Clear logs",
-    "Clear the Laravel configuration cache to use the current .env.": "Clear the Laravel configuration cache to use the current .env.",
+    "Clear the cached application configuration to use the current .env.": "Clear the cached application configuration to use the current .env.",
     "Close": "Close",
     "Cloud provider": "Cloud provider",
     "Cloud provider error: {{detail}}": "Cloud provider error: {{detail}}",

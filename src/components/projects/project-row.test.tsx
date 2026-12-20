@@ -27,9 +27,11 @@ async function mount(
   local: Project,
   setup: (client: ReturnType<typeof testQueryClient>) => void,
   language = "en",
+  activeTools: string[] = [],
 ) {
   const { calls } = mockCommands({
     restartNativeOctaneServer: () => ({ state: "running", port: 17011 }),
+    stopProjectProcesses: () => null,
     startProjectProcesses: () => {
       throw new Error("Missing compiler");
     },
@@ -41,7 +43,12 @@ async function mount(
   await renderWithProviders(
     <RouterContextProvider router={router}>
       <ul>
-        <ProjectRow project={local} links={projectLinks(local.id, [linked])} activityAvailable />
+        <ProjectRow
+          activeTools={activeTools}
+          project={local}
+          links={projectLinks(local.id, [linked])}
+          activityAvailable
+        />
       </ul>
     </RouterContextProvider>,
     { client, language },
@@ -212,4 +219,19 @@ test("PHP-FPM stays available while detected tools can be started independently"
   fireEvent.click(screen.getByRole("button", { name: "Start processes for app" }));
   await screen.findByText("Missing compiler");
   screen.getByRole("link", { name: "app · Development Ready" });
+});
+
+test("an active PHP tool can still be stopped after the project configuration changed", async () => {
+  const local = { ...project, development: { tools: [], issues: ["missingEnv"] } };
+  const { calls } = await mount(local, (c) => c.setQueryData(phpKeys.versions(), []), "en", [
+    "dev:queue",
+  ]);
+  expect(screen.getByText("Development settings to check")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop processes for app" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      command: "stopProjectProcesses",
+      args: { id: local.id, name: null },
+    }),
+  );
 });
