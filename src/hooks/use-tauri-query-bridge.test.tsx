@@ -11,8 +11,8 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { emit } from "@tauri-apps/api/event";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { VpEnvList } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands, type VpEnvList } from "@/bindings";
 import { useVpEnvList } from "@/hooks/queries/use-vp";
 import { datastoreQueries } from "@/lib/queries/datastore";
 import { vpQueries } from "@/lib/queries/vp";
@@ -51,17 +51,16 @@ function nodeAndPnpm(...pnpm: string[]): VpEnvList {
  * The bridge as the app root mounts it, beside the query the JS page reads,
  * under the app's own client: the bridge invalidates that one, not the
  * client of the context. The list is seeded, and the client's stale time
- * keeps the mount from reading it. Every command the IPC answers is kept.
+ * keeps the mount from reading it. The history of the commands it sends is returned.
  */
 function mountBridge(seed: VpEnvList, answers: VpEnvList[]) {
-  const invoked: string[] = [];
-  mockIPC(
-    (cmd) => {
-      invoked.push(cmd);
-      return cmd === "vp_env_list" ? answers.shift() : null;
+  const { calls } = mockCommands({
+    vpEnvList: () => {
+      const answer = answers.shift();
+      if (!answer) throw new Error("the list was read more often than answered");
+      return answer;
     },
-    { shouldMockEvents: true },
-  );
+  });
   queryClient.setQueryData(vpKeys.envList(), seed);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -73,15 +72,15 @@ function mountBridge(seed: VpEnvList, answers: VpEnvList[]) {
     },
     { wrapper },
   );
-  return invoked;
+  return calls;
 }
 
 describe("the vp:env-changed listener", () => {
   test("reads the installed versions once per event, and keeps the last read", async () => {
     const first = nodeAndPnpm("10.34.5");
     const second = nodeAndPnpm("10.34.5", "10.35.0");
-    const invoked = mountBridge(nodeAndPnpm(), [first, second]);
-    expect(invoked).toEqual([]);
+    const calls = mountBridge(nodeAndPnpm(), [first, second]);
+    expect(calls).toEqual([]);
 
     // One burst the debouncer released in two batches: the mock hands each
     // event to its listeners at once, so the second lands while the read the
@@ -93,28 +92,24 @@ describe("the vp:env-changed listener", () => {
     });
 
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(invoked).toEqual(["vp_env_list", "vp_env_list"]);
+    expect(calls.map(({ command }) => command)).toEqual(["vpEnvList", "vpEnvList"]);
     expect(queryClient.getQueryData<VpEnvList>(vpKeys.envList())).toEqual(second);
   });
 });
 
 /**
- * Holds every call of `command` until the test answers it, in the order the
+ * Holds every read of a command until the test answers it, in the order the
  * reads left: a read the test has not released is still in flight, whatever
- * the event does meanwhile. Any other command answers null.
+ * the event does meanwhile. `read` is the handler to give to the command.
  */
-function holdReads<T>(command: string) {
+function holdReads<T>() {
   const reads: ReturnType<typeof Promise.withResolvers<T>>[] = [];
-  mockIPC(
-    (cmd) => {
-      if (cmd !== command) return null;
-      const read = Promise.withResolvers<T>();
-      reads.push(read);
-      return read.promise;
-    },
-    { shouldMockEvents: true },
-  );
-  return reads;
+  const read = () => {
+    const pending = Promise.withResolvers<T>();
+    reads.push(pending);
+    return pending.promise;
+  };
+  return { reads, read };
 }
 
 const wrapper = ({ children }: { children: ReactNode }) => (
@@ -128,7 +123,8 @@ async function listenersRegistered() {
 
 describe("an event that lands during a read", () => {
   test("reads the key again when the read in flight had no data yet", async () => {
-    const reads = holdReads<VpEnvList>("vp_env_list");
+    const { reads, read } = holdReads<VpEnvList>();
+    mockCommands({ vpEnvList: read });
     const { result } = renderHook(
       () => {
         useTauriQueryBridge();
@@ -150,7 +146,8 @@ describe("an event that lands during a read", () => {
   });
 
   test("reads once for an event that finds no read in flight", async () => {
-    const reads = holdReads<VpEnvList>("vp_env_list");
+    const { reads, read } = holdReads<VpEnvList>();
+    mockCommands({ vpEnvList: read });
     queryClient.setQueryData(vpKeys.envList(), nodeAndPnpm());
     const { result } = renderHook(
       () => {
@@ -172,7 +169,8 @@ describe("an event that lands during a read", () => {
   });
 
   test("holds on a listener other than vp's, through a direct invalidation", async () => {
-    const reads = holdReads<ServiceVersionInfo[]>("list_databases");
+    const { reads, read } = holdReads<ServiceVersionInfo[]>();
+    mockCommands({ listDatabases: read });
     const { result } = renderHook(
       () => {
         useTauriQueryBridge();
@@ -240,7 +238,8 @@ function mountRouter() {
 
 describe("an event that lands during a loader's read", () => {
   test("the page mounted after the read shows the new state", async () => {
-    const reads = holdReads<VpEnvList>("vp_env_list");
+    const { reads, read } = holdReads<VpEnvList>();
+    mockCommands({ vpEnvList: read });
     const router = mountRouter();
     await screen.findByText("home");
     await listenersRegistered();

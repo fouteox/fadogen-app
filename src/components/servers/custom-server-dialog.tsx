@@ -1,3 +1,5 @@
+import { OptionsError } from "./options-error";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-form";
@@ -72,17 +74,32 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
   const agentKey = useStore(form.store, (s) => s.values.agentKey);
   const usingAgent = authMethod === "agent";
 
-  const { data: agentIdentities = [], isLoading: loadingIdentities } = useSshAgentIdentities(
-    open && usingAgent,
-  );
+  const agentQuery = useSshAgentIdentities(open && usingAgent);
+  const { data: agentIdentities = [], isLoading: loadingIdentities } = agentQuery;
+
+  const missingKey =
+    usingAgent &&
+    (agentQuery.isFetching ||
+      !agentQuery.isSuccess ||
+      !agentIdentities.some((identity) => identity.publicKey === agentKey));
 
   // Pre-select the first agent identity once they load.
   useEffect(() => {
+    if (
+      usingAgent &&
+      agentKey &&
+      agentQuery.isSuccess &&
+      !agentIdentities.some((identity) => identity.publicKey === agentKey)
+    ) {
+      form.setFieldValue("agentKey", "");
+      return;
+    }
     if (usingAgent && !agentKey && agentIdentities.length > 0) {
       form.setFieldValue("agentKey", agentIdentities[0].publicKey);
     }
-  }, [usingAgent, agentKey, agentIdentities, form]);
+  }, [usingAgent, agentKey, agentIdentities, agentQuery.isSuccess, form]);
 
+  const handleClose = useGuardedDialogClose(addServer.isPending, onOpenChange);
   useDialogReset(open, () => {
     setServerError(null);
     form.reset();
@@ -90,7 +107,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent
         showCloseButton={false}
         className="flex max-h-[calc(100%-2rem)] flex-col gap-0"
@@ -98,7 +115,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            form.handleSubmit();
+            if (!missingKey && !addServer.isPending) form.handleSubmit();
           }}
           className="flex min-h-0 flex-1 flex-col gap-4"
         >
@@ -135,7 +152,14 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
               <form.AppField
                 name="port"
                 children={(field) => (
-                  <field.TextField label={t("Port")} type="number" placeholder="22" />
+                  <field.TextField
+                    label={t("Port")}
+                    type="number"
+                    placeholder="22"
+                    min={1}
+                    max={65535}
+                    translateErrors={translateErrors}
+                  />
                 )}
               />
             </div>
@@ -144,11 +168,14 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
               name="authMethod"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Authentication")}</Label>
-                  <div className="flex gap-2">
+                  <span id="ssh-method" className="text-sm font-medium">
+                    {t("Authentication")}
+                  </span>
+                  <div role="group" aria-labelledby="ssh-method" className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       size="sm"
+                      aria-pressed={field.state.value === "agent"}
                       variant={field.state.value === "agent" ? "default" : "outline"}
                       onClick={() => field.handleChange("agent")}
                     >
@@ -157,6 +184,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                     <Button
                       type="button"
                       size="sm"
+                      aria-pressed={field.state.value === "password"}
                       variant={field.state.value === "password" ? "default" : "outline"}
                       onClick={() => field.handleChange("password")}
                     >
@@ -174,10 +202,15 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="server-agent-key">{t("Agent key")}</Label>
                     {loadingIdentities ? (
-                      <div className="text-muted-foreground flex items-center gap-2 text-sm">
+                      <div
+                        role="status"
+                        className="text-muted-foreground flex items-center gap-2 text-sm"
+                      >
                         <Spinner className="size-4" />
                         {t("Loading agent keys...")}
                       </div>
+                    ) : agentQuery.isError ? (
+                      <OptionsError label={t("Agent key")} retry={agentQuery.refetch} />
                     ) : agentIdentities.length === 0 ? (
                       <p className="text-muted-foreground text-xs">
                         {t(
@@ -228,7 +261,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                   <field.TextField
                     label={t("Password")}
                     type="password"
-                    placeholder={t("Optional")}
+                    translateErrors={translateErrors}
                   />
                 )}
               />
@@ -249,22 +282,14 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
           </div>
           <FormError message={serverError} />
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => onOpenChange(false)}
-              disabled={addServer.isPending}
-            >
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? t("Adding...") : t("Add server")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={handleClose}
+                submitDisabled={missingKey}
+                label={t("Add server")}
+                loadingLabel={t("Adding...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

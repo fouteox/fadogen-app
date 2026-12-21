@@ -62,7 +62,7 @@ export function useJsRuntime() {
   const { data: vpStatus } = useVpStatus();
   const { data: vpUpdate } = useVpUpdateCheck();
   const { data: envList } = useVpEnvList();
-  const { data: remote } = useVpEnvListRemote();
+  const { data: remote, isLoading: remoteLoading, isError: remoteFailed } = useVpEnvListRemote();
 
   const installVpMutation = useVpMutation(api.installVp);
   const upgradeVpMutation = useVpMutation(api.upgradeVp);
@@ -141,6 +141,9 @@ export function useJsRuntime() {
   ]);
 
   const refresh = async () => {
+    for (const mutation of [...lifecycleMutations, ...versionMutations]) {
+      if (mutation.isError) mutation.reset();
+    }
     setIsRefreshing(true);
     await queryClient.invalidateQueries({ queryKey: vpKeys.all });
     setIsRefreshing(false);
@@ -155,6 +158,8 @@ export function useJsRuntime() {
     vpUpgradePending: upgradeVpMutation.isPending,
     vpRemovePending: removeVpMutation.isPending,
     catalog,
+    remoteLoading,
+    remoteFailed,
     pending,
     isRefreshing,
     isOperating,

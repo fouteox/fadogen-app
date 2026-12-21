@@ -1,3 +1,5 @@
+import { OptionsError } from "./options-error";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-form";
@@ -30,7 +32,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
@@ -82,8 +83,11 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   const integrationId = useStore(form.store, (s) => s.values.integrationId);
   const regionSlug = useStore(form.store, (s) => s.values.regionSlug);
 
-  const { data: regions = [], isLoading: isLoadingRegions } = useServerRegions(integrationId);
-  const { data: sizes = [], isLoading: isLoadingSizes } = useServerSizes(integrationId);
+  const sizeSlug = useStore(form.store, (s) => s.values.sizeSlug);
+  const regionQuery = useServerRegions(integrationId);
+  const { data: regions = [], isLoading: isLoadingRegions } = regionQuery;
+  const sizeQuery = useServerSizes(integrationId);
+  const { data: sizes = [], isLoading: isLoadingSizes } = sizeQuery;
 
   // Base UI's <Select.Value> only knows an option's label once its item has
   // mounted (the popup was opened). Since the provider can be auto-selected
@@ -101,6 +105,49 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
       )
     : sizes;
 
+  const available =
+    vpsIntegrations.some((item) => item.id === integrationId) &&
+    regionQuery.isSuccess &&
+    !regionQuery.isFetching &&
+    regions.some((item) => item.slug === regionSlug) &&
+    sizeQuery.isSuccess &&
+    !sizeQuery.isFetching &&
+    filteredSizes.some((item) => item.slug === sizeSlug);
+
+  // The provider catalogue can change while the dialog is open.
+  useEffect(() => {
+    if (!open) return;
+    if (integrationId && !vpsIntegrations.some((item) => item.id === integrationId)) {
+      form.setFieldValue("integrationId", "");
+      form.setFieldValue("regionSlug", "");
+      form.setFieldValue("sizeSlug", "");
+    } else if (
+      regionSlug &&
+      regionQuery.isSuccess &&
+      !regions.some((item) => item.slug === regionSlug)
+    ) {
+      form.setFieldValue("regionSlug", "");
+      form.setFieldValue("sizeSlug", "");
+    } else if (
+      sizeSlug &&
+      sizeQuery.isSuccess &&
+      !filteredSizes.some((item) => item.slug === sizeSlug)
+    ) {
+      form.setFieldValue("sizeSlug", "");
+    }
+  }, [
+    open,
+    integrationId,
+    vpsIntegrations,
+    regionSlug,
+    regionQuery.isSuccess,
+    regions,
+    sizeSlug,
+    sizeQuery.isSuccess,
+    filteredSizes,
+    form,
+  ]);
+
   const regionOptions = regions.map((r) => ({ value: r.slug, label: r.displayName }));
   const sizeOptions = filteredSizes.map((s) => ({
     value: s.slug,
@@ -116,6 +163,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
     }
   }, [open, vpsIntegrations, integrationId, form]);
 
+  const handleClose = useGuardedDialogClose(addServer.isPending, onOpenChange);
   useDialogReset(open, () => {
     setServerError(null);
     form.reset();
@@ -123,12 +171,12 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent showCloseButton={false} className="flex flex-col">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            form.handleSubmit();
+            if (available && !addServer.isPending) form.handleSubmit();
           }}
           className="flex min-w-0 flex-col gap-4"
         >
@@ -156,7 +204,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
               name="integrationId"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Provider")}</Label>
+                  <Label htmlFor="server-provider">{t("Provider")}</Label>
                   <Select
                     value={field.state.value}
                     onValueChange={(v) => {
@@ -168,7 +216,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                     }}
                     items={providerOptions}
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="server-provider" className="w-full">
                       <SelectValue
                         className="!block min-w-0 truncate"
                         placeholder={t("Select a provider")}
@@ -191,12 +239,21 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
               name="regionSlug"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Region")}</Label>
+                  <Label htmlFor="server-region">{t("Region")}</Label>
                   {isLoadingRegions ? (
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 text-sm text-muted-foreground"
+                    >
                       <Spinner className="size-4" />
                       {t("Loading regions...")}
                     </div>
+                  ) : regionQuery.isError ? (
+                    <OptionsError label={t("Region")} retry={regionQuery.refetch} />
+                  ) : integrationId && regions.length === 0 ? (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t("No regions available.")}
+                    </p>
                   ) : (
                     <Select
                       value={field.state.value}
@@ -214,7 +271,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                       disabled={regions.length === 0}
                       items={regionOptions}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="server-region" className="w-full">
                         <SelectValue
                           className="!block min-w-0 truncate"
                           placeholder={t("Select a region")}
@@ -238,12 +295,21 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
               name="sizeSlug"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Size")}</Label>
+                  <Label htmlFor="server-size">{t("Size")}</Label>
                   {isLoadingSizes ? (
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 text-sm text-muted-foreground"
+                    >
                       <Spinner className="size-4" />
                       {t("Loading sizes...")}
                     </div>
+                  ) : sizeQuery.isError ? (
+                    <OptionsError label={t("Size")} retry={sizeQuery.refetch} />
+                  ) : integrationId && filteredSizes.length === 0 ? (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t("No sizes available for this selection.")}
+                    </p>
                   ) : (
                     <Select
                       value={field.state.value}
@@ -251,7 +317,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                       disabled={filteredSizes.length === 0}
                       items={sizeOptions}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="server-size" className="w-full">
                         <SelectValue
                           className="!block min-w-0 truncate"
                           placeholder={t("Select a size")}
@@ -276,22 +342,14 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
           <FormError message={serverError} />
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => onOpenChange(false)}
-              disabled={addServer.isPending}
-            >
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? t("Creating...") : t("Create server")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={handleClose}
+                submitDisabled={!available}
+                label={t("Create server")}
+                loadingLabel={t("Creating...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

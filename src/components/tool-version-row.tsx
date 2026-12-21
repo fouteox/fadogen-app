@@ -8,7 +8,7 @@ import { getInstallPhaseLabel } from "@/lib/service-status";
 import { cn } from "@/lib/utils";
 
 interface ToolVersionRowProps {
-  label: React.ReactNode;
+  label: string;
   isInstalled: boolean;
   isDefault: boolean;
   updateAvailable: boolean;
@@ -50,8 +50,8 @@ export function ToolVersionRow({
   const statusLabel = installPhase ? getInstallPhaseLabel(installPhase) : busyLabel;
 
   return (
-    <div className="flex items-center justify-between rounded-lg border p-4 h-14">
-      <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2 min-h-14">
+      <div className="flex flex-wrap items-center gap-3">
         <span className={cn("font-mono font-medium", !isInstalled && "text-muted-foreground")}>
           {label}
         </span>
@@ -66,16 +66,24 @@ export function ToolVersionRow({
         ))}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {installPhase === "downloading" && downloadProgress ? (
-          <Progress value={downloadProgress.percentage} className="w-32" />
+          <Progress
+            aria-label={t("Downloading...") + " " + label}
+            value={downloadProgress.percentage}
+            className="w-32"
+          />
         ) : statusLabel ? (
           <>
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
             <span className="text-sm text-muted-foreground">{statusLabel}</span>
           </>
         ) : downloadProgress ? (
-          <Progress value={downloadProgress.percentage} className="w-32" />
+          <Progress
+            aria-label={t("Downloading...") + " " + label}
+            value={downloadProgress.percentage}
+            className="w-32"
+          />
         ) : isInstalled ? (
           <>
             {updateAvailable && (

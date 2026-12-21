@@ -4,14 +4,14 @@
 //! All their devices subscribe to this topic and broadcast/receive the list
 //! of teams so a new device can auto-discover existing teams.
 
+mod topic;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
-use iroh_gossip::api::{GossipReceiver, GossipSender};
-use iroh_gossip::net::Gossip;
-use iroh_gossip::proto::TopicId;
+use iroh_gossip::{Gossip, GossipReceiver, GossipSender, TopicId};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -27,7 +27,7 @@ use crate::shared::events as typed_events;
 
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
-    pub gossip: iroh_gossip::net::Gossip,
+    pub gossip: Gossip,
     pub endpoint: iroh::Endpoint,
     pub published: super::blob_transfer::PublishedBlobs,
     pub fetch_gate: Arc<super::fetch_gate::FetchGate>,
@@ -72,7 +72,6 @@ pub struct PersonalListenerContext {
     pub receiver: GossipReceiver,
     pub cancel: CancellationToken,
     pub personal_version: Arc<RwLock<u64>>,
-    pub known_device_ids: Arc<RwLock<Vec<String>>>,
     pub gossip_resources: GossipResources,
     /// Personal gossip topic, used to re-inject bootstrap peers while unjoined.
     pub topic_id: TopicId,
@@ -89,7 +88,6 @@ struct PersonalHandlerCtx<'a> {
     own_node_id: &'a str,
     personal_sender: &'a GossipSender,
     personal_version: &'a Arc<RwLock<u64>>,
-    known_device_ids: &'a Arc<RwLock<Vec<String>>>,
     gossip_resources: &'a GossipResources,
 }
 
@@ -125,43 +123,27 @@ pub async fn build_personal_payload(
     secret_key: &str,
     own_node_id: &str,
     version: u64,
-    known_device_ids: &[String],
 ) -> Result<PersonalBlobPayload> {
     let service =
         crate::domain::teams::service::TeamService::with_key(pool.clone(), secret_key.to_string());
     let teams_info = service.get_all_with_topic().await?;
 
-    let team_repo = TeamRepository::new(pool.clone());
-    let mut entries = Vec::with_capacity(teams_info.len());
-    for t in teams_info {
-        let trusted_genesis_hash = team_repo
-            .get_trusted_genesis_hash(&t.team_id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+    let entries = teams_info
+        .into_iter()
+        .map(|team| PersonalTeamEntry {
+            team_id: team.team_id,
+            topic_id: team.topic_id,
+            trusted_genesis_hash: team.trusted_genesis_hash,
+        })
+        .collect();
 
-        entries.push(PersonalTeamEntry {
-            team_id: t.team_id,
-            topic_id: t.topic_id,
-            trusted_genesis_hash,
-        });
-    }
-
-    let mut device_ids: Vec<String> = known_device_ids.to_vec();
-    if !device_ids.contains(&own_node_id.to_string()) {
+    let mut device_ids = PersonalPeerRepository::new(pool.clone()).node_ids().await?;
+    if !device_ids.iter().any(|id| id == own_node_id) {
         device_ids.push(own_node_id.to_string());
     }
 
-    let github_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!(
-                "[Sync] Failed to read GitHub token for personal blob: {}",
-                e
-            );
-            None
-        });
+    // A missing token requests deletion on peers. A failed read must abort publication.
+    let github_token = crate::domain::github::service::get_token().await?;
 
     Ok(PersonalBlobPayload {
         version,
@@ -169,6 +151,24 @@ pub async fn build_personal_payload(
         device_node_ids: device_ids,
         github_token,
     })
+}
+
+/// Local edits and reconnects share the same encryption and frame budget.
+async fn personal_message(
+    pool: &SqlitePool,
+    secret_key: &str,
+    own_node_id: &str,
+    version: u64,
+    sender: &GossipSender,
+) -> Result<(PersonalBlobPayload, Bytes)> {
+    let payload = build_personal_payload(pool, secret_key, own_node_id, version).await?;
+    let public_key = crate::domain::identity::service::derive_public_key(secret_key)
+        .map_err(|e| TeamError::Identity(e.to_string()))?;
+    let encrypted = encrypt_personal_blob(&payload, &public_key)?;
+    let wire = serde_json::to_vec(&encrypted)
+        .map_err(|e| TeamError::Sync(format!("Serialize personal blob failed: {e}")))?;
+    super::protocol::ensure_fits_one_frame(&wire, sender.max_content_size())?;
+    Ok((payload, Bytes::from(wire)))
 }
 
 /// Spawns the personal topic listener task.
@@ -185,7 +185,6 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
         mut receiver,
         cancel,
         personal_version,
-        known_device_ids,
         gossip_resources,
         topic_id,
     } = ctx;
@@ -201,7 +200,6 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
             own_node_id: &own_node_id,
             personal_sender: &personal_sender,
             personal_version: &personal_version,
-            known_device_ids: &known_device_ids,
             gossip_resources: &gossip_resources,
         };
 
@@ -235,7 +233,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                 }
                 event = receiver.try_next() => {
                     match event {
-                        Ok(Some(iroh_gossip::api::Event::Received(message))) => {
+                        Ok(Some(iroh_gossip::Event::Received(message))) => {
                             log::info!(
                                 "[Sync] Received personal gossip message ({} bytes)",
                                 message.content.len()
@@ -244,19 +242,20 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                                 log::warn!("[Sync] Failed to process personal blob: {}", e);
                             }
                         }
-                        Ok(Some(iroh_gossip::api::Event::NeighborUp(node_id))) => {
+                        Ok(Some(iroh_gossip::Event::NeighborUp(node_id))) => {
                             log::info!("[Sync] Personal peer connected: {}", node_id);
                             if let Err(e) = hctx.personal_peer_repo.upsert(&node_id.to_string()).await {
                                 log::warn!("[Sync] Failed to upsert personal peer: {}", e);
                             }
                             push_current_personal_blob(&hctx).await;
                         }
-                        Ok(Some(iroh_gossip::api::Event::NeighborDown(node_id))) => {
+                        Ok(Some(iroh_gossip::Event::NeighborDown(node_id))) => {
                             log::info!("[Sync] Personal peer disconnected: {}", node_id);
                         }
-                        Ok(Some(iroh_gossip::api::Event::Lagged)) => {
+                        Ok(Some(iroh_gossip::Event::Lagged)) => {
                             log::warn!("[Sync] Personal topic lagged");
                         }
+                        Ok(Some(_)) => {}
                         Ok(None) => {
                             log::info!("[Sync] Personal gossip stream ended");
                             break;
@@ -294,65 +293,23 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
         return;
     }
 
-    let device_ids = ctx.known_device_ids.read().await.clone();
-    let payload = match build_personal_payload(
+    let result = personal_message(
         ctx.pool,
         ctx.secret_key,
         ctx.own_node_id,
         version,
-        &device_ids,
+        ctx.personal_sender,
     )
-    .await
-    {
-        Ok(p) => p,
+    .await;
+    let (_, wire) = match result {
+        Ok(message) => message,
         Err(e) => {
-            log::warn!("[Sync] Failed to build personal payload for re-push: {}", e);
+            log::warn!("[Sync] Failed to prepare personal re-push: {e}");
             return;
         }
     };
-
-    let public_key = match crate::domain::identity::service::derive_public_key(ctx.secret_key) {
-        Ok(k) => k,
-        Err(e) => {
-            log::warn!(
-                "[Sync] Failed to derive public key for personal re-push: {}",
-                e
-            );
-            return;
-        }
-    };
-
-    let encrypted = match encrypt_personal_blob(&payload, &public_key) {
-        Ok(e) => e,
-        Err(e) => {
-            log::warn!("[Sync] Failed to encrypt personal blob for re-push: {}", e);
-            return;
-        }
-    };
-
-    let wire = match serde_json::to_vec(&encrypted) {
-        Ok(w) => w,
-        Err(e) => {
-            log::warn!("[Sync] Failed to serialize personal re-push: {}", e);
-            return;
-        }
-    };
-
-    if let Err(e) = super::protocol::ensure_fits_one_frame(&wire) {
-        log::warn!("[Sync] Personal re-push refused: {e}");
-        return;
-    }
-    let wire_len = wire.len();
-    if let Err(e) = ctx.personal_sender.broadcast(Bytes::from(wire)).await {
-        log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
-    } else {
-        log::info!(
-            "[Sync] Re-pushed personal blob v{} ({} bytes, {} team(s), {} device(s))",
-            version,
-            wire_len,
-            payload.teams.len(),
-            payload.device_node_ids.len()
-        );
+    if let Err(e) = ctx.personal_sender.broadcast(wire).await {
+        log::warn!("[Sync] Personal re-push broadcast failed: {e}");
     }
 }
 
@@ -368,7 +325,8 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         }
     };
 
-    let local_version = *ctx.personal_version.read().await;
+    let mut version = ctx.personal_version.write().await;
+    let local_version = *version;
 
     log::debug!(
         "[Sync] Personal blob received: remote_v={}, local_v={}, remote_teams={}, remote_devices={}",
@@ -393,33 +351,19 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         // Same version: merge any device IDs and teams we don't already know about.
         // This handles the bootstrap collision where two devices each create v1
         // independently with complementary device/team lists.
-        let local_devices = ctx.known_device_ids.read().await;
-        let new_ids: Vec<String> = payload
-            .device_node_ids
-            .iter()
-            .filter(|id| !local_devices.contains(id))
-            .cloned()
-            .collect();
-        drop(local_devices);
-
-        // Merge new devices first, reconcile_teams reads known_device_ids to seed peers.
-        if !new_ids.is_empty() {
-            let mut merged = ctx.known_device_ids.read().await.clone();
-            merged.extend(new_ids.clone());
-            *ctx.known_device_ids.write().await = merged.clone();
-
-            if let Err(e) = ctx.personal_peer_repo.replace_all(&merged).await {
-                log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
-            }
-        }
-
-        let new_teams = reconcile_teams(ctx, &payload.teams).await;
+        let added = ctx
+            .personal_peer_repo
+            .merge(&payload.device_node_ids)
+            .await?;
+        let devices = ctx.personal_peer_repo.node_ids().await?;
+        drop(version);
+        let new_teams = reconcile_teams(ctx, &payload.teams, &devices).await;
 
         // Token is a scalar value, skip reconciliation on same-version to avoid
         // ping-pong when both devices changed the token offline at the same version.
         // Only higher-version blobs (last-writer-wins) reconcile the token.
 
-        if new_ids.is_empty() && new_teams == 0 {
+        if added == 0 && new_teams == 0 {
             log::info!(
                 "[Sync] Ignoring same-version personal blob v{}, no new data",
                 local_version
@@ -430,7 +374,7 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         log::info!(
             "[Sync] Same-version personal blob v{}: {} new device(s), {} new team(s)",
             local_version,
-            new_ids.len(),
+            added,
             new_teams
         );
 
@@ -441,27 +385,16 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         return Ok(());
     }
 
-    log::info!(
-        "[Sync] Accepted personal blob v{} (was v{}), {} team(s), {} device(s)",
-        payload.version,
-        local_version,
-        payload.teams.len(),
-        payload.device_node_ids.len()
-    );
-
-    *ctx.personal_version.write().await = payload.version;
-    *ctx.known_device_ids.write().await = payload.device_node_ids.clone();
-
-    if let Err(e) = ctx
-        .personal_peer_repo
-        .replace_all(&payload.device_node_ids)
-        .await
-    {
-        log::warn!("[Sync] Failed to persist personal peers: {}", e);
-    }
-
-    reconcile_teams(ctx, &payload.teams).await;
-    reconcile_github_token(&payload.github_token).await;
+    // Keep failed writes retryable and seed new teams with the incoming devices.
+    i64::try_from(payload.version)
+        .map_err(|_| TeamError::Sync("Personal version exceeds SQLite range".into()))?;
+    reconcile_github_token(&payload.github_token).await?;
+    ctx.personal_peer_repo
+        .replace_snapshot(&payload.device_node_ids, payload.version)
+        .await?;
+    *version = payload.version;
+    drop(version);
+    reconcile_teams(ctx, &payload.teams, &payload.device_node_ids).await;
 
     ctx.emitter.emit_serialized(
         events::PERSONAL_BLOB_UPDATED,
@@ -485,29 +418,16 @@ fn compute_token_action(local: Option<&str>, remote: &Option<String>) -> TokenAc
     }
 }
 
-/// Reconciles the local GitHub token against an authoritative personal-blob value
-/// (a higher-version synced blob, or a freshly imported backup): stores it when
-/// present, **deletes** it when absent (so a deletion propagates instead of being
-/// conflated with "never had a token"), no-ops when unchanged. Returns `true` if
-/// the local token changed. Shared by the sync apply and the file-import path.
-pub(crate) async fn reconcile_github_token(remote_token: &Option<String>) -> bool {
-    let local_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or(None);
+/// A missing token in an authoritative snapshot propagates a deletion.
+pub(crate) async fn reconcile_github_token(
+    remote_token: &Option<String>,
+) -> crate::infra::error::Result<()> {
+    use crate::domain::github::service;
+    let local_token = service::get_token().await?;
     match compute_token_action(local_token.as_deref(), remote_token) {
-        TokenAction::Store(token) => {
-            if let Err(e) = crate::domain::github::service::store_token(&token).await {
-                log::warn!("[Sync] Failed to store synced GitHub token: {}", e);
-            }
-            true
-        }
-        TokenAction::Delete => {
-            if let Err(e) = crate::domain::github::service::delete_token().await {
-                log::warn!("[Sync] Failed to delete synced GitHub token: {}", e);
-            }
-            true
-        }
-        TokenAction::NoOp => false,
+        TokenAction::Store(token) => service::store_token(&token).await,
+        TokenAction::Delete => service::delete_token().await,
+        TokenAction::NoOp => Ok(()),
     }
 }
 
@@ -517,6 +437,7 @@ pub(crate) async fn reconcile_github_token(remote_token: &Option<String>) -> boo
 async fn reconcile_teams(
     ctx: &PersonalHandlerCtx<'_>,
     remote_teams: &[PersonalTeamEntry],
+    device_ids: &[String],
 ) -> usize {
     let team_repo = ctx.team_repo;
     let res = &ctx.gossip_resources;
@@ -563,9 +484,8 @@ async fn reconcile_teams(
         // Seed team_peers with known device NodeIds so gossip has bootstrap peers.
         // Without this, the team_peers table would be empty for the new team and
         // iroh-gossip couldn't connect to any peer on the topic.
-        let device_ids = ctx.known_device_ids.read().await;
         let peer_repo = ctx.peer_repo;
-        for node_id in device_ids.iter() {
+        for node_id in device_ids {
             if let Err(e) = peer_repo.upsert_peer(&entry.team_id, node_id).await {
                 log::warn!(
                     "[Sync] Failed to seed team peer {} for team {}: {}",
@@ -575,9 +495,8 @@ async fn reconcile_teams(
                 );
             }
         }
-        drop(device_ids);
 
-        if let Err(e) = super::subscribe_team_gossip(
+        if let Err(e) = super::subscriptions::subscribe_team_gossip(
             res,
             ctx.pool,
             ctx.emitter,
@@ -624,7 +543,7 @@ async fn reinject_personal_bootstrap(
     own_node_id: &str,
 ) {
     let peer_repo = PersonalPeerRepository::new(pool.clone());
-    let peers = match peer_repo.get_all().await {
+    let peers = match peer_repo.node_ids().await {
         Ok(p) => p,
         Err(e) => {
             log::warn!("[Sync] Reconnect: failed to load personal peers: {}", e);
@@ -632,12 +551,7 @@ async fn reinject_personal_bootstrap(
         }
     };
 
-    let bootstrap: Vec<iroh::EndpointId> = peers
-        .iter()
-        .filter(|p| p.node_id != own_node_id)
-        .filter_map(|p| p.node_id.parse().ok())
-        .collect();
-
+    let bootstrap = super::peers::bootstrap(peers.iter().map(String::as_str), own_node_id);
     if bootstrap.is_empty() {
         return;
     }
@@ -650,7 +564,7 @@ async fn reinject_personal_bootstrap(
     match gossip
         .subscribe_with_opts(
             topic_id,
-            iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+            iroh_gossip::JoinOptions::with_bootstrap(bootstrap),
         )
         .await
     {
@@ -660,151 +574,4 @@ async fn reinject_personal_bootstrap(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::identity::service as identity_service;
-
-    #[test]
-    fn test_encrypt_decrypt_personal_blob_roundtrip() {
-        let kp = identity_service::test_keypair();
-        let payload = PersonalBlobPayload {
-            version: 42,
-            teams: vec![PersonalTeamEntry {
-                team_id: "team-1".into(),
-                topic_id: "abcdef".into(),
-                trusted_genesis_hash: "genesis-123".into(),
-            }],
-            device_node_ids: vec!["node-a".into(), "node-b".into()],
-            github_token: None,
-        };
-
-        let encrypted = encrypt_personal_blob(&payload, &kp.public_key).unwrap();
-        let decrypted = decrypt_personal_blob(&encrypted, &kp.private_key).unwrap();
-
-        assert_eq!(decrypted.version, 42);
-        assert_eq!(decrypted.teams.len(), 1);
-        assert_eq!(decrypted.teams[0].team_id, "team-1");
-        assert_eq!(decrypted.device_node_ids.len(), 2);
-        assert!(decrypted.github_token.is_none());
-    }
-
-    #[test]
-    fn test_decrypt_personal_blob_wrong_key_fails() {
-        let kp1 = identity_service::test_keypair();
-        let kp2 = identity_service::test_keypair();
-
-        let payload = PersonalBlobPayload {
-            version: 1,
-            teams: vec![],
-            device_node_ids: vec![],
-            github_token: None,
-        };
-
-        let encrypted = encrypt_personal_blob(&payload, &kp1.public_key).unwrap();
-        let result = decrypt_personal_blob(&encrypted, &kp2.private_key);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_personal_blob_serialization() {
-        let payload = PersonalBlobPayload {
-            version: 5,
-            teams: vec![
-                PersonalTeamEntry {
-                    team_id: "t1".into(),
-                    topic_id: "topic1".into(),
-                    trusted_genesis_hash: "genesis-1".into(),
-                },
-                PersonalTeamEntry {
-                    team_id: "t2".into(),
-                    topic_id: "topic2".into(),
-                    trusted_genesis_hash: "genesis-2".into(),
-                },
-            ],
-            device_node_ids: vec!["dev1".into()],
-            github_token: None,
-        };
-
-        let json = serde_json::to_string(&payload).unwrap();
-        let parsed: PersonalBlobPayload = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(parsed.version, 5);
-        assert_eq!(parsed.teams.len(), 2);
-        assert_eq!(parsed.device_node_ids.len(), 1);
-        assert!(parsed.github_token.is_none());
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_personal_blob_with_github_token() {
-        let kp = identity_service::test_keypair();
-        let payload = PersonalBlobPayload {
-            version: 10,
-            teams: vec![],
-            device_node_ids: vec!["node-a".into()],
-            github_token: Some("ghp_test_token_123".into()),
-        };
-
-        let encrypted = encrypt_personal_blob(&payload, &kp.public_key).unwrap();
-        let decrypted = decrypt_personal_blob(&encrypted, &kp.private_key).unwrap();
-
-        assert_eq!(decrypted.version, 10);
-        assert_eq!(
-            decrypted.github_token.as_deref(),
-            Some("ghp_test_token_123")
-        );
-    }
-
-    #[test]
-    fn test_personal_blob_deserialize_without_optional_github_token() {
-        // Verify serde handles a missing optional github_token field
-        let json = r#"{"version":3,"teams":[],"deviceNodeIds":["d1"]}"#;
-        let parsed: PersonalBlobPayload = serde_json::from_str(json).unwrap();
-
-        assert_eq!(parsed.version, 3);
-        assert!(parsed.github_token.is_none());
-    }
-
-    // =========================================================================
-    // compute_token_action tests
-    // =========================================================================
-
-    #[test]
-    fn test_token_action_remote_has_token_local_none() {
-        let remote = Some("tok".to_string());
-        assert_eq!(
-            compute_token_action(None, &remote),
-            TokenAction::Store("tok".to_string())
-        );
-    }
-
-    #[test]
-    fn test_token_action_remote_none_local_has_token() {
-        assert_eq!(
-            compute_token_action(Some("tok"), &None),
-            TokenAction::Delete
-        );
-    }
-
-    #[test]
-    fn test_token_action_both_same() {
-        let remote = Some("tok".to_string());
-        assert_eq!(
-            compute_token_action(Some("tok"), &remote),
-            TokenAction::NoOp
-        );
-    }
-
-    #[test]
-    fn test_token_action_both_different() {
-        let remote = Some("new".to_string());
-        assert_eq!(
-            compute_token_action(Some("old"), &remote),
-            TokenAction::Store("new".to_string())
-        );
-    }
-
-    #[test]
-    fn test_token_action_both_none() {
-        assert_eq!(compute_token_action(None, &None), TokenAction::NoOp);
-    }
-}
+mod tests;

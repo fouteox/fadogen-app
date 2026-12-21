@@ -100,10 +100,6 @@ pub const VERSION_DEFAULT: &str = "default";
 /// or manually added. Each project gets a local URL (e.g., `myapp.dev.localhost`).
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, specta::Type)]
 pub struct Project {
-    /// Recomputed from the checkout so a branch change or a clone that
-    /// finished after watcher registration is visible on the next read.
-    #[sqlx(skip)]
-    pub runtime: super::runtime::ProjectRuntime,
     /// Unique identifier.
     pub id: String,
     /// Absolute path to the project directory.
@@ -138,6 +134,9 @@ pub struct Project {
     /// Loopback port of the admin API of the Caddy inside the project's
     /// native Octane server, allocated and kept with [`Project::octane_port`].
     pub octane_admin_port: Option<u16>,
+    pub process_port: Option<u16>,
+    pub manual_port: Option<u16>,
+    pub server: super::server::ProjectServer,
     /// Whether the project was created through Fadogen in Container mode:
     /// born switched on (ADR 0017). The intent lives in the row, a birth
     /// gesture failing before any reference copy lands must never silently
@@ -217,6 +216,17 @@ pub enum ProjectErrorScope {
 pub struct ProjectReconciliationError {
     pub scope: ProjectErrorScope,
     pub value: serde_json::Value,
+}
+
+impl Project {
+    pub fn supports_development_tools(&self) -> bool {
+        self.mode == DevMode::Native
+            && self.manual_port.is_none()
+            && matches!(
+                self.server,
+                super::server::ProjectServer::Php | super::server::ProjectServer::Custom
+            )
+    }
 }
 
 #[cfg(test)]

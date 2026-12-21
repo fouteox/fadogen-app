@@ -22,8 +22,19 @@ async fn reconnect_sync(emitter: &EventEmitter, state: &AppState, secret_key: &s
 /// Sets personal_blob_version to 1 (this is the first device on the account),
 /// then reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
-#[specta::specta]
 pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIdentity> {
+    let _guard = crate::domain::blob::recovery::begin(&state.db).await?;
+    state.recovery.clear();
+    if crate::domain::settings::repository::get_settings(&state.db)
+        .await?
+        .onboarding_completed
+        && crate::domain::blob::service::has_user_blob(&state.db).await?
+    {
+        return Err(crate::domain::identity::error::IdentityError::Identity(
+            "Cannot replace an existing profile during account creation".into(),
+        )
+        .into());
+    }
     let identity = service::generate_identity()?;
     service::save_private_key_async(&identity.private_key).await?;
 
@@ -42,23 +53,17 @@ pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIde
     Ok(identity)
 }
 
-/// Imports an identity from a BIP-39 mnemonic phrase.
-///
-/// Derives the age keypair, saves the private key to the keychain,
-/// and reconnects the personal gossip topic so sync uses the new key immediately.
+/// Stages a recovery key for the following backup import without changing the saved identity.
 #[tauri::command]
-#[specta::specta]
 pub async fn import_from_mnemonic(mnemonic: String, state: State<'_, AppState>) -> Result<String> {
+    state.recovery.clear();
     let keypair = service::derive_keypair_from_mnemonic(&mnemonic)?;
-    service::save_private_key_async(&keypair.private_key).await?;
-    reconnect_sync(&state.emitter, &state, &keypair.private_key).await;
-    log::info!("[Identity] Imported age keypair from mnemonic");
+    state.recovery.stage(keypair.private_key);
     Ok(keypair.public_key)
 }
 
 /// Checks if an age private key exists in the keychain.
 #[tauri::command]
-#[specta::specta]
 pub fn has_age_key() -> Result<bool> {
     Ok(service::has_private_key()?)
 }
@@ -67,7 +72,6 @@ pub fn has_age_key() -> Result<bool> {
 ///
 /// Returns None if no private key is stored.
 #[tauri::command]
-#[specta::specta]
 pub fn get_age_public_key() -> Result<Option<String>> {
     match service::get_private_key()? {
         Some(pk) => Ok(Some(service::derive_public_key(&pk)?)),

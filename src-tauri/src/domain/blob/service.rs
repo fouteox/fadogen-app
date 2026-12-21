@@ -78,9 +78,11 @@ async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
 /// Imports a blob from a local file path.
 /// Reads the JSON file with Base64-encoded encrypted data, decrypts it,
 /// saves it to the database, and restores local teams.
-pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> Result<UserBlob> {
-    let private_key = identity::service::require_private_key()?;
-
+pub async fn import_user_blob_from_file(
+    file_path: &str,
+    private_key: &str,
+    pool: &SqlitePool,
+) -> Result<UserBlob> {
     let path = std::path::Path::new(file_path);
     if !path.exists() {
         return Err(IdentityError::Blob("Blob file does not exist".into()));
@@ -101,7 +103,7 @@ pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> R
         .decode(&blob_file.data)
         .map_err(|e| IdentityError::Blob(format!("Invalid Base64 data: {}", e)))?;
 
-    import_and_restore(&encrypted, &private_key, pool).await
+    import_and_restore(&encrypted, private_key, pool).await
 }
 
 /// Decrypts an encrypted blob, saves it, and restores local teams.
@@ -110,55 +112,11 @@ async fn import_and_restore(
     private_key: &str,
     pool: &SqlitePool,
 ) -> Result<UserBlob> {
-    let blob = import_encrypted_blob(encrypted, private_key, pool).await?;
-
-    if !blob.local_teams.is_empty() {
-        let team_service = TeamService::with_key(pool.clone(), private_key.to_string());
-        team_service
-            .import_local_teams_from_blob(blob.local_teams.clone())
-            .await
-            .map_err(|e| IdentityError::Blob(e.to_string()))?;
-    }
-
-    if let Some(ref team_id) = blob.current_team_id {
-        let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
-        team_repo
-            .set_current_team_id(Some(team_id))
-            .await
-            .map_err(|e| IdentityError::Blob(e.to_string()))?;
-    }
-
-    if !blob.device_node_ids.is_empty() {
-        let personal_peer_repo =
-            crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-        if let Err(e) = personal_peer_repo.replace_all(&blob.device_node_ids).await {
-            log::warn!("[Blob] Failed to restore personal peers: {}", e);
-        }
-    }
-
-    // Reconcile the GitHub token to match the imported (authoritative) blob: store
-    // it when present, clear it when absent, so importing a backup that no longer
-    // has a token actually removes a stale local one, instead of only ever adding
-    // (the same Store/Delete logic the device-to-device sync uses).
-    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await;
-
-    // Restore personal_blob_version + 1: importing adds this device, so the version
-    // must be strictly higher than the exporting device's version. This guarantees
-    // that even an early NeighborUp push (which uses the in-memory version without
-    // incrementing) will be accepted by the other device.
-    let restored_version = blob.personal_blob_version + 1;
-    log::info!(
-        "[Blob] Restoring personal blob version: exported={}, restoring={}",
-        blob.personal_blob_version,
-        restored_version
-    );
-    if let Err(e) =
-        crate::domain::settings::repository::set_personal_blob_version(pool, restored_version).await
-    {
-        log::warn!("[Blob] Failed to restore personal blob version: {}", e);
-    }
-
-    Ok(blob)
+    let blob = decrypt_blob(encrypted, private_key)?;
+    // Import adds a device. Validate the next SQLite version before writing anything.
+    let restored_version =
+        crate::domain::settings::repository::next_personal_version(blob.personal_blob_version)?;
+    super::recovery::restore(pool, encrypted, private_key, blob, restored_version).await
 }
 
 /// Prepares the user blob JSON for export (includes local teams backup).
@@ -186,11 +144,10 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 
     let personal_peer_repo =
         crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-    let personal_peers = personal_peer_repo
-        .get_all()
+    current_blob.device_node_ids = personal_peer_repo
+        .node_ids()
         .await
         .map_err(|e| IdentityError::Blob(e.to_string()))?;
-    current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
     // Propagate DB errors: silently exporting version 0 on a transient failure
     // would let a later import clobber a higher real version.
@@ -199,12 +156,7 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
             .await
             .map_err(|e| IdentityError::Blob(e.to_string()))?;
 
-    current_blob.github_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
-            None
-        });
+    current_blob.github_token = crate::domain::github::service::get_token().await?;
 
     log::info!(
         "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
@@ -224,22 +176,86 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         .map_err(|e| IdentityError::Blob(format!("Failed to serialize: {}", e)))
 }
 
-/// Internal helper: decrypts an encrypted blob and saves it to the database.
-async fn import_encrypted_blob(
-    encrypted: &[u8],
-    private_key: &str,
-    pool: &SqlitePool,
-) -> Result<UserBlob> {
-    let blob = decrypt_blob(encrypted, private_key)?;
-    let now = crate::infra::now_rfc3339();
-    super::repository::upsert(pool, encrypted, &now).await?;
-    Ok(blob)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::identity::service as identity_service;
+
+    #[test]
+    fn invalid_recovery_or_a_refused_write_keeps_the_saved_identity() {
+        let _guard = crate::infra::keychain::test_support::setup_mock_keychain();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect("sqlite::memory:")
+                    .await
+                    .unwrap();
+                let original = identity_service::test_keypair();
+                let candidate = identity_service::test_keypair();
+                identity_service::save_private_key_async(&original.private_key)
+                    .await
+                    .unwrap();
+                let data = encrypt_blob(&UserBlob::new(), &original.public_key).unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                let check_identity = || {
+                    let key = identity_service::require_private_key().unwrap();
+                    assert_eq!(
+                        identity_service::derive_public_key(&key).unwrap(),
+                        original.public_key
+                    );
+                };
+                check_identity();
+                // The candidate now decrypts the backup but this database has no user_blob table.
+                let data = encrypt_blob(&UserBlob::new(), &candidate.public_key).unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                check_identity();
+                sqlx::migrate!().run(&pool).await.unwrap();
+                // Force the commit to fail after the temporary credential was written.
+                sqlx::raw_sql("CREATE TABLE owners (id INTEGER PRIMARY KEY);
+                    CREATE TABLE pending_ref (id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED);
+                    CREATE TRIGGER reject_snapshot AFTER INSERT ON user_blob BEGIN INSERT INTO pending_ref VALUES(1); END;")
+                    .execute(&pool).await.unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                check_identity();
+                assert!(!crate::infra::keychain::has_credential("recovery_candidate").unwrap());
+                sqlx::query("DROP TRIGGER reject_snapshot").execute(&pool).await.unwrap();
+                import_and_restore(&data, &candidate.private_key, &pool).await.unwrap();
+                super::super::recovery::resume(&pool).await.unwrap();
+                get_user_blob(&pool).await.unwrap();
+                assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM recovery_journal").fetch_one(&pool).await.unwrap(),0);
+            });
+    }
+
+    #[test]
+    fn only_the_native_backup_keeps_the_token() {
+        let blob = UserBlob {
+            github_token: Some("synthetic-value".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{blob:?}").contains("synthetic-value"));
+        assert!(
+            serde_json::to_string(&blob)
+                .unwrap()
+                .contains("synthetic-value")
+        );
+        assert!(blob.for_webview().github_token.is_none());
+    }
 
     #[test]
     fn test_user_blob_default() {

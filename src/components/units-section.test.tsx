@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { catalogUnit, projectUnit } from "@/test/units";
@@ -13,7 +14,7 @@ afterEach(() => {
 
 /**
  * The section as the dashboard mounts it: the journals seeded where the
- * hook reads them, under a mocked IPC so nothing can reach a real backend.
+ * hook reads them, under a mocked backend that answers no command.
  */
 async function renderSection({
   units,
@@ -26,7 +27,7 @@ async function renderSection({
   logs?: string[];
   onReconcile?: () => void;
 }) {
-  mockIPC(() => null);
+  mockCommands();
   const client = testQueryClient();
   for (const observed of units ?? []) {
     client.setQueryData(modeKeys.unitLogs(observed.name), logs);

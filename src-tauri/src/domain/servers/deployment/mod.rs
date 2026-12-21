@@ -1,4 +1,5 @@
-//! Exposed, secret-free HTTP sites deployed as two rootless colours.
+//! Secret-free HTTP sites deployed as two rootless colours, either exposed
+//! on the server's public ports or served through its Cloudflare tunnel.
 
 use super::error::{Result, ServerError};
 use crate::domain::dns01::binding::{SiteDns01, tls_policy};
@@ -18,6 +19,11 @@ pub(crate) mod shared_tests;
 #[cfg(test)]
 mod integration_tests;
 
+/// The port of the production proxy's plain HTTP listener for tunneled
+/// sites. The firewall never opens it: only the server's own connector,
+/// reaching the host through `host.containers.internal`, gets there.
+pub const TUNNEL_HTTP_PORT: u16 = 10080;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteRequest {
@@ -26,13 +32,24 @@ pub struct SiteRequest {
     pub domain: String,
     pub repository: String,
     pub container_port: u16,
+    /// The blue colour's host port. For a preview environment, the first
+    /// port of the inclusive range its pull request previews take, two by
+    /// two.
     pub blue_port: u16,
+    /// The green colour's host port. For a preview environment, the last
+    /// port of that range.
     pub green_port: u16,
     pub health_path: String,
     /// The DNS-01 binding derived when the site was linked, never supplied
     /// by the request. `None` leaves ACME to Caddy's defaults.
     #[serde(default)]
     pub dns01: Option<SiteDns01>,
+    /// Whether the site is served through the server's Cloudflare tunnel,
+    /// derived from the server when the site is linked, never supplied by
+    /// the request. A tunneled site takes no certificate: TLS ends at
+    /// Cloudflare's edge.
+    #[serde(default)]
+    pub tunneled: bool,
 }
 
 impl SiteRequest {
@@ -69,6 +86,7 @@ impl SiteRequest {
             || self.blue_port < 1024
             || self.green_port < 1024
             || self.blue_port == self.green_port
+            || [self.blue_port, self.green_port].contains(&TUNNEL_HTTP_PORT)
             || !self.health_path.starts_with('/')
             || self.health_path.starts_with("//")
             || self.health_path.len() > 1024
@@ -78,6 +96,11 @@ impl SiteRequest {
                 .all(|c| c.is_ascii_alphanumeric() || "/-_~.".contains(c))
         {
             return Err(ServerError::InvalidInput("Invalid exposed HTTP site: use a hostname, GHCR owner/repository, distinct unprivileged ports and an application readiness path".into()));
+        }
+        if self.tunneled && self.dns01.is_some() {
+            return Err(ServerError::InvalidInput(
+                "A tunneled site takes no certificate: Cloudflare's edge ends its TLS".into(),
+            ));
         }
         if let Some(dns01) = &self.dns01 {
             let zone = normalize_zone(&dns01.zone).filter(|zone| *zone == dns01.zone);
@@ -104,36 +127,102 @@ impl SiteRequest {
     }
 }
 
+/// The most previews a preview environment runs at once, each taking two
+/// host ports.
+pub const MAX_PREVIEWS: u16 = 50;
+
+/// A preview's pull request number is at most six digits, so that its
+/// instance identity, `<site>-pr-<number>`, stays a site identifier.
+const PREVIEW_PREFIX_LENGTH: usize = "pr-999999.".len();
+
 impl SiteRequest {
+    /// A preview environment's request: a base domain under which each pull
+    /// request is served as `pr-<number>.<domain>`, and a host port range of
+    /// two ports per preview. It takes no certificate binding of its own nor
+    /// a tunnel: Caddy issues each preview's certificate when its route loads.
+    pub fn validate_preview(&self) -> Result<()> {
+        self.validate()?;
+        let range = self.preview_ports();
+        // The range is inclusive: it holds one port more than its span.
+        let ports = self
+            .green_port
+            .checked_sub(self.blue_port)
+            .map_or(0, |span| span + 1);
+        if !(2..=MAX_PREVIEWS * 2).contains(&ports)
+            || range.contains(&TUNNEL_HTTP_PORT)
+            || self.domain.len() + PREVIEW_PREFIX_LENGTH > 253
+            || self.dns01.is_some()
+            || self.tunneled
+        {
+            return Err(ServerError::InvalidInput(format!(
+                "Invalid preview environment: give a domain whose wildcard points to this server, and a range of 2 to {} host ports",
+                MAX_PREVIEWS * 2
+            )));
+        }
+        Ok(())
+    }
+
+    /// The host ports a preview environment's previews take.
+    pub fn preview_ports(&self) -> std::ops::RangeInclusive<u16> {
+        self.blue_port..=self.green_port
+    }
+
+    /// The template the server derives each pull request's preview from:
+    /// its Units name the site `FADOGEN_SITE_ID` and publish
+    /// `FADOGEN_HOST_PORT`, which the server replaces with the preview's own.
+    pub fn preview_configuration(&self) -> Result<String> {
+        self.validate_preview()?;
+        let mut units = serde_json::Map::new();
+        for colour in ["blue", "green"] {
+            let unit = self
+                .unit("FADOGEN_SITE_ID", colour, self.blue_port)
+                .replacen(
+                    &format!("PublishPort=127.0.0.1:{}:", self.blue_port),
+                    "PublishPort=127.0.0.1:FADOGEN_HOST_PORT:",
+                    1,
+                );
+            units.insert(colour.into(), unit.into());
+        }
+        Ok(
+            serde_json::json!({"id": self.id, "projectId": self.project_id, "domain": self.domain,
+            "repository": self.repository, "previewPorts": [self.blue_port, self.green_port],
+            "healthPath": self.health_path, "units": units})
+            .to_string(),
+        )
+    }
+
+    fn unit(&self, id: &str, colour: &str, port: u16) -> String {
+        let unit = ContainerUnit {
+            name: format!("fadogen-{id}-{colour}"),
+            description: Some(format!("Fadogen site {id} ({colour})")),
+            image: PinnedImage::new(&self.repository, "FADOGEN_TAG"),
+            container_name: Some(format!("fadogen-{id}-{colour}")),
+            pod: None,
+            exec: None,
+            working_dir: None,
+            user: None,
+            environment: vec![],
+            networks: vec![],
+            ports: vec![PublishedPort::loopback_to(port, self.container_port)],
+            volumes: vec![],
+            secrets: vec![],
+            restart: Some(RestartPolicy::Always),
+            start_timeout_seconds: Some(300),
+            stop_timeout_seconds: Some(90),
+            install: None,
+        };
+        unit.render().replacen(
+            &format!("Image={}:FADOGEN_TAG\n", self.repository),
+            "Image=FADOGEN_IMAGE_REFERENCE\n",
+            1,
+        )
+    }
+
     pub fn configuration(&self) -> Result<String> {
         self.validate()?;
         let mut units = serde_json::Map::new();
         for (colour, port) in [("blue", self.blue_port), ("green", self.green_port)] {
-            let unit = ContainerUnit {
-                name: format!("fadogen-{}-{colour}", self.id),
-                description: Some(format!("Fadogen site {} ({colour})", self.id)),
-                image: PinnedImage::new(&self.repository, "FADOGEN_TAG"),
-                container_name: Some(format!("fadogen-{}-{colour}", self.id)),
-                pod: None,
-                exec: None,
-                working_dir: None,
-                user: None,
-                environment: vec![],
-                networks: vec![],
-                ports: vec![PublishedPort::loopback_to(port, self.container_port)],
-                volumes: vec![],
-                secrets: vec![],
-                restart: Some(RestartPolicy::Always),
-                start_timeout_seconds: Some(300),
-                stop_timeout_seconds: Some(90),
-                install: None,
-            };
-            let rendered = unit.render().replacen(
-                &format!("Image={}:FADOGEN_TAG\n", self.repository),
-                "Image=FADOGEN_IMAGE_REFERENCE\n",
-                1,
-            );
-            units.insert(colour.into(), rendered.into());
+            units.insert(colour.into(), self.unit(&self.id, colour, port).into());
         }
         let mut configuration = serde_json::json!({"id": self.id, "projectId": self.project_id, "domain": self.domain,
             "repository": self.repository, "ports": {"blue": self.blue_port, "green": self.green_port},
@@ -141,6 +230,10 @@ impl SiteRequest {
         // The server's renderer loads this policy once the site's route is published.
         if let Some(dns01) = &self.dns01 {
             configuration["tls"] = tls_policy(&self.domain, dns01);
+        }
+        // The server's renderer routes this site on its tunnel listener.
+        if self.tunneled {
+            configuration["tunneled"] = true.into();
         }
         Ok(configuration.to_string())
     }
@@ -171,6 +264,7 @@ mod tests {
             green_port: 18081,
             health_path: "/ready".into(),
             dns01: None,
+            tunneled: false,
         }
     }
     #[test]
@@ -190,6 +284,31 @@ mod tests {
         let mut invalid = site();
         invalid.repository = "ghcr.io/acme/app:latest".into();
         assert!(invalid.validate().is_err());
+        let mut invalid = site();
+        invalid.green_port = TUNNEL_HTTP_PORT;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn a_tunneled_site_is_marked_for_the_tunnel_listener_and_takes_no_certificate() {
+        let tunneled = SiteRequest {
+            tunneled: true,
+            ..site()
+        };
+        let mut configuration: serde_json::Value =
+            serde_json::from_str(&tunneled.configuration().unwrap()).unwrap();
+        assert_eq!(
+            configuration.as_object_mut().unwrap().remove("tunneled"),
+            Some(true.into())
+        );
+        let exposed: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/site-configuration.json")).unwrap();
+        assert_eq!(configuration, exposed);
+        let bound = SiteRequest {
+            tunneled: true,
+            ..bound("example.com")
+        };
+        assert!(bound.validate().is_err());
     }
     #[test]
     fn emitted_colours_have_isolated_loopback_ports_and_no_boot_or_secret_state() {
@@ -206,6 +325,67 @@ mod tests {
             assert!(!unit.contains("Volume="));
             assert!(!unit.contains("Environment="));
         }
+    }
+
+    fn preview() -> SiteRequest {
+        SiteRequest {
+            domain: "preview.example.com".into(),
+            blue_port: 19000,
+            green_port: 19009,
+            ..site()
+        }
+    }
+
+    #[test]
+    fn a_preview_template_names_its_site_and_port_for_the_server() {
+        let configuration: serde_json::Value =
+            serde_json::from_str(&preview().preview_configuration().unwrap()).unwrap();
+        assert_eq!(
+            configuration["previewPorts"],
+            serde_json::json!([19000, 19009])
+        );
+        assert!(configuration.get("ports").is_none());
+        for colour in ["blue", "green"] {
+            let unit = configuration["units"][colour].as_str().unwrap();
+            assert!(unit.contains(&format!("ContainerName=fadogen-FADOGEN_SITE_ID-{colour}\n")));
+            assert!(unit.contains("PublishPort=127.0.0.1:FADOGEN_HOST_PORT:8080\n"));
+            assert!(unit.contains("Image=FADOGEN_IMAGE_REFERENCE\n"));
+            assert!(!unit.contains("19000"));
+        }
+    }
+
+    #[test]
+    fn a_preview_range_holds_two_ports_per_preview_and_takes_nothing_else() {
+        assert!(preview().validate_preview().is_ok());
+        // The widest range the server accepts: MAX_PREVIEWS pairs, inclusive.
+        let widest = SiteRequest {
+            green_port: 19000 + MAX_PREVIEWS * 2 - 1,
+            ..preview()
+        };
+        assert!(widest.validate_preview().is_ok());
+        for (blue, green) in [
+            (19000, 19000),
+            (19001, 19000),
+            (19000, 19000 + MAX_PREVIEWS * 2),
+            (10079, 10090),
+        ] {
+            let invalid = SiteRequest {
+                blue_port: blue,
+                green_port: green,
+                ..preview()
+            };
+            assert!(invalid.validate_preview().is_err(), "{blue}-{green}");
+        }
+        let tunneled = SiteRequest {
+            tunneled: true,
+            ..preview()
+        };
+        assert!(tunneled.validate_preview().is_err());
+        let long = SiteRequest {
+            domain: format!("{}.example.com", vec!["a".repeat(60); 4].join(".")),
+            ..preview()
+        };
+        assert!(long.validate_preview().is_err());
     }
 
     #[test]

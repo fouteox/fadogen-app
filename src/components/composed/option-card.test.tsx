@@ -51,3 +51,19 @@ describe("what the creation form's mode cards show", () => {
     expect(description.className).not.toMatch(/truncate|line-clamp/);
   });
 });
+
+test("documentation buttons stay outside the framework labels", async () => {
+  await renderWithProviders(
+    <OptionCardGroupFromOptions
+      name="framework"
+      label="Framework"
+      options={[{ value: "laravel", label: "Laravel", docUrl: "https://laravel.com" }]}
+      value="laravel"
+      onChange={() => {}}
+    />,
+  );
+  expect(screen.getByRole("radiogroup", { name: "Framework" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Open documentation Laravel" }).closest("label"),
+  ).toBeNull();
+});

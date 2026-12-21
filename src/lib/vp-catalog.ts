@@ -1,10 +1,5 @@
-import type {
-  VpComponent,
-  VpEnvList,
-  VpEnvListRemote,
-  VpInstalledVersion,
-  VpRemoteVersion,
-} from "@/bindings";
+import type { VpComponent, VpEnvList, VpInstalledVersion } from "@/bindings";
+import type { VpEnvListRemote, VpRemoteVersion } from "@/types";
 
 /** Every component `vp env` manages, in display order. */
 export const VP_COMPONENTS = [

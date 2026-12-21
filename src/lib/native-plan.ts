@@ -1,4 +1,5 @@
-import type { NativeSwitchPlan, ServiceType, SharedService } from "@/bindings";
+import type { ServiceType, SharedService } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 
 /** The plan of a project that needs nothing to come back native. */
 export const EMPTY_NATIVE_PLAN: NativeSwitchPlan = {

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { DownloadProgress, InstallPhase } from "@/bindings";
-import type { VersionedItem } from "@/types";
+import type { InstallPhase } from "@/bindings";
+import type { DownloadProgress, VersionedItem } from "@/types";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { optimisticListUpdate, toolOperationSettled } from "@/lib/mutation-utils";
 

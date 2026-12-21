@@ -41,11 +41,17 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
     error: null,
   });
 
+  const [imported, setImported] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const locked = imported || formState.isSubmitting || picking;
   const isValidMnemonic = validateMnemonicFormat(formState.mnemonic);
   const hasFile = formState.blobFilePath !== null;
-  const canSubmit = isValidMnemonic && hasFile && !formState.isSubmitting;
+  const canSubmit =
+    (imported || (isValidMnemonic && hasFile)) && !formState.isSubmitting && !picking;
 
   const handleSelectFile = async () => {
+    if (locked) return;
+    setPicking(true);
     try {
       const filePath = await pickBlobFile();
 
@@ -63,6 +69,8 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         ...s,
         error: err instanceof Error ? err.message : t("Error during selection"),
       }));
+    } finally {
+      setPicking(false);
     }
   };
 
@@ -72,14 +80,12 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
     setFormState((s) => ({ ...s, isSubmitting: true, error: null }));
 
     try {
-      // 1. Import from mnemonic (derives key + saves to keychain)
-      await importFromMnemonic(formState.mnemonic.trim().toLowerCase());
-
-      // 2. Import blob from local file
-      if (formState.blobFilePath) {
+      if (!imported && formState.blobFilePath) {
+        await importFromMnemonic(formState.mnemonic.trim().toLowerCase());
         await importUserBlobFromFile(formState.blobFilePath);
+        setFormState((s) => ({ ...s, mnemonic: "" }));
+        setImported(true);
       }
-
       await onComplete();
     } catch (err) {
       setFormState((s) => ({
@@ -112,33 +118,46 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
           </Label>
           <textarea
             id="mnemonic"
+            disabled={locked}
             className="flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             placeholder={t("Enter your 12-word recovery phrase")}
             value={formState.mnemonic}
             onChange={(e) => setFormState((s) => ({ ...s, mnemonic: e.target.value }))}
             aria-invalid={formState.mnemonic.trim().length > 0 && !isValidMnemonic}
+            aria-describedby={
+              formState.mnemonic.trim().length > 0 && !isValidMnemonic
+                ? "mnemonic-error"
+                : undefined
+            }
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             autoComplete="off"
             autoFocus
           />
           {formState.mnemonic.trim().length > 0 && !isValidMnemonic && (
-            <p className="text-xs text-destructive">
+            <p id="mnemonic-error" className="text-xs text-destructive">
               {t("Please enter exactly 12 words separated by spaces.")}
             </p>
           )}
         </div>
 
         <div className="space-y-2">
-          <Label>
+          <Label htmlFor="recovery-file">
             {t("Your data")} <span className="text-destructive">*</span>
           </Label>
           <Button
             type="button"
             variant="outline"
-            className="w-full justify-start"
+            id="recovery-file"
+            disabled={locked}
+            className="min-w-0 w-full justify-start"
             onClick={handleSelectFile}
           >
             <Upload className="mr-2 size-4" />
-            {formState.blobFileName || t("Select a .fadogen file")}
+            <span className="truncate" title={formState.blobFileName || undefined}>
+              {formState.blobFileName || t("Select a .fadogen file")}
+            </span>
           </Button>
           {!hasFile && (
             <p className="text-xs text-muted-foreground">
@@ -149,8 +168,8 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
 
         <FormError message={formState.error} />
 
-        <DialogFooter className="gap-2 sm:gap-0">
-          <Button type="button" variant="ghost" onClick={onBack}>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="ghost" disabled={locked} onClick={onBack}>
             <ArrowLeft className="mr-2 size-4" />
             {t("Back")}
           </Button>
@@ -160,6 +179,8 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
                 <Loader2 className="mr-2 size-4 animate-spin" />
                 {t("Importing...")}
               </>
+            ) : imported ? (
+              t("Retry")
             ) : (
               t("Import")
             )}

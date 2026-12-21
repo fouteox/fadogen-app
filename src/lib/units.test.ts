@@ -18,35 +18,11 @@ async function translator(language: string) {
 
 describe("naming a project's Units", () => {
   test.each([
-    [
-      "en",
-      ["Pod", "PHP", "Laravel Rust", "Laravel Go", "Database", "Cache", "Typesense", "Garage"],
-    ],
-    [
-      "fr",
-      [
-        "Pod",
-        "PHP",
-        "Laravel Rust",
-        "Laravel Go",
-        "Base de données",
-        "Cache",
-        "Typesense",
-        "Garage",
-      ],
-    ],
+    ["en", ["Pod", "PHP", "Database", "Cache", "Typesense", "Garage"]],
+    ["fr", ["Pod", "PHP", "Base de données", "Cache", "Typesense", "Garage"]],
   ])("names the pod and every member it can carry in %s", async (language, expected) => {
     const t = await translator(language);
-    const roles: UnitRole[] = [
-      "pod",
-      "php",
-      "rust",
-      "go",
-      "database",
-      "cache",
-      "typesense",
-      "garage",
-    ];
+    const roles: UnitRole[] = ["pod", "php", "database", "cache", "typesense", "garage"];
     expect(roles.map((role) => unitRoleLabel(t, role))).toEqual(expected);
   });
 });

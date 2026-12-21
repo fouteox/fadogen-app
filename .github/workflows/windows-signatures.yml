@@ -1,0 +1,111 @@
+name: Windows signatures
+
+# Reports which Windows executables and DLLs of Fadogen carry no valid
+# Authenticode signature: the bundled resources of the installer and every
+# Windows archive binaries.fadogen.app publishes. Smart App Control blocks
+# those files on load, so the report sizes the signing work. It is a report
+# and never fails on an unsigned file. It runs by hand, and on a pull request
+# that changes the script or this workflow. No secret and no write permission
+# reach it.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/windows-signature-inventory.ps1
+      - .github/workflows/windows-signatures.yml
+
+concurrency:
+  group: windows-signatures-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-11-arm
+            arch: arm64
+          - runner: windows-2025
+            arch: x86_64
+    name: inventory (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      # The bootstrap exception of AGENTS.md: vp lives in the dependencies this
+      # command installs.
+      - name: Install frontend dependencies
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            echo "::warning::bun install failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::bun install failed after 3 attempts"
+          exit 1
+
+      # The very files release.yml bundles for this architecture. The token
+      # raises the rate limit of the GitHub releases API, which locates
+      # Mailpit and cloudflared.
+      - name: Set up bundled binaries
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: vp run setup:binaries
+
+      - name: Inventory the signatures
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          ./scripts/windows-signature-inventory.ps1 -Arch ${{ matrix.arch }} -ReportPath "$env:RUNNER_TEMP/signatures.md" -CsvPath "$env:RUNNER_TEMP/signatures-${{ matrix.arch }}.csv"
+          Get-Content "$env:RUNNER_TEMP/signatures.md" | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures-${{ matrix.arch }}
+          path: ${{ runner.temp }}/signatures-${{ matrix.arch }}.csv
+          if-no-files-found: error
+
+  # A content shared by both architectures, the x64 archives the arm64
+  # catalogue serves under emulation for instance, is signed once: only the
+  # two inventories together give the number of signatures to buy.
+  workload:
+    name: signing workload
+    needs: inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signatures-*
+          path: ${{ runner.temp }}/signatures
+          merge-multiple: true
+
+      - name: Count the distinct contents to sign
+        shell: pwsh
+        run: |
+          ./scripts/windows-signature-inventory.ps1 -Combine (Get-ChildItem "$env:RUNNER_TEMP/signatures/*.csv").FullName -ReportPath "$env:RUNNER_TEMP/workload.md"
+          Get-Content "$env:RUNNER_TEMP/workload.md" | Add-Content $env:GITHUB_STEP_SUMMARY

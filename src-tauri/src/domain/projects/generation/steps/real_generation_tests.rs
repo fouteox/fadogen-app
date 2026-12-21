@@ -207,9 +207,8 @@ async fn disposable_tooling(root: &Path) -> GenerationTooling {
     }
 }
 
-/// A plain Laravel on SQLite, Bun and PHPUnit. Bun is the one package manager
-/// whose `packageManager` field the generation writes itself, the others leave
-/// it to `vp`, and SQLite migrates without any service.
+/// A plain Laravel on SQLite, Bun and PHPUnit. Generation pins Bun in
+/// `packageManager`, and SQLite migrates without any service.
 fn qualification_request(parent_dir: &Path) -> CreateLaravelProjectRequest {
     CreateLaravelProjectRequest {
         directory: parent_dir.to_string_lossy().into_owned(),

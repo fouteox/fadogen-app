@@ -28,6 +28,10 @@ export function unitRoleLabel(t: TFunction, role: UnitRole): string {
   }
 }
 
+export function isApplicationUnit({ role }: { role: UnitRole }) {
+  return role === "php" || role === "rust" || role === "go";
+}
+
 /**
  * How an observed Unit reads: running, failed, or off on purpose. The
  * desired state is the one thing that tells a failure from a deliberate

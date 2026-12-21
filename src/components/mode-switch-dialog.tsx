@@ -1,8 +1,10 @@
+import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Download, FileCog } from "lucide-react";
-import type { NativePlanBlock, NativePlanWarning, NativeSwitchPlan } from "@/bindings";
+import type { NativePlanBlock } from "@/bindings";
+import type { NativePlanWarning, NativeSwitchPlan } from "@/types";
 import {
   Dialog,
   DialogContent,
@@ -132,6 +134,7 @@ export function ModeSwitchDialog({
 }: ModeSwitchDialogProps) {
   const { t } = useTranslation();
   const [silenced, setSilenced] = useState(false);
+  useDialogReset(open, () => setSilenced(false));
   if (plan === null) return null;
   const toNative = target === DEV_MODE.NATIVE;
   const acts = nativePlanActs(plan);

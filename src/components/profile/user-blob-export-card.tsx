@@ -3,22 +3,24 @@ import { error } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { Download, FolderArchive, Loader2 } from "lucide-react";
 
+import { FormError } from "@/components/ui/form-error";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { exportUserBlob } from "@/lib/api";
 
 export function UserBlobExportCard() {
   const { t } = useTranslation();
-  const [isExporting, setIsExporting] = useState(false);
+  const [status, setStatus] = useState<"idle" | "exporting" | "saved" | "failed">("idle");
+  const isExporting = status === "exporting";
 
   const handleExport = async () => {
-    setIsExporting(true);
+    setStatus("exporting");
     try {
-      await exportUserBlob();
+      const file = await exportUserBlob();
+      setStatus(file ? "saved" : "idle");
     } catch (err) {
       void error(`Failed to export user blob: ${err}`);
-    } finally {
-      setIsExporting(false);
+      setStatus("failed");
     }
   };
 
@@ -35,7 +37,7 @@ export function UserBlobExportCard() {
           )}
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-2">
         <Button onClick={handleExport} disabled={isExporting} variant="outline">
           {isExporting ? (
             <Loader2 className="mr-2 size-4 animate-spin" />
@@ -44,6 +46,12 @@ export function UserBlobExportCard() {
           )}
           {t("Export")}
         </Button>
+        {status === "failed" && <FormError message={t("Failed to export data.")} />}
+        {status === "saved" && (
+          <p role="status" className="text-sm text-success">
+            {t("Data exported.")}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

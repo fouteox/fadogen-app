@@ -28,6 +28,7 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     tokio::join!(
         php::stop_all_fpm_internal(state.php.running_fpm.clone()),
         state.projects.native_octane.stop_all(),
+        state.projects.processes.stop_all(),
         caddy::stop_caddy_internal(state.caddy.running.clone()),
         stop_service(state.mailpit.running.clone(), mailpit::SERVICE),
         stop_service(state.reverb.running.clone(), reverb::SERVICE),
@@ -41,14 +42,11 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
 #[cfg(windows)]
 fn suppress_error_dialogs() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
     };
-    // SAFETY: SetErrorMode is a Windows API that configures error dialog behavior.
-    // Using SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX suppresses error dialogs
-    // during shutdown when spawned processes fail. No memory safety concerns.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    }
+    use winwrap::raw::um::errhandlingapi::SetErrorMode;
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 }
 
 pub fn shutdown_processes(app_handle: &tauri::AppHandle) {
@@ -62,6 +60,49 @@ pub fn shutdown_processes(app_handle: &tauri::AppHandle) {
 }
 
 pub fn initiate_quit(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+    static QUIT_PENDING: AtomicBool = AtomicBool::new(false);
+    if SHUTTING_DOWN.load(Ordering::SeqCst) || QUIT_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if app.state::<AppState>().tunnels.read().await.is_empty() {
+            quit_confirmed(&app);
+            return;
+        }
+        let (message, confirm, cancel) = if super::project_feedback::french(&app).await {
+            (
+                "Quitter Fadogen arrêtera les partages en cours. Les liens publics ne fonctionneront plus.",
+                "Quitter et arrêter le partage",
+                "Annuler",
+            )
+        } else {
+            (
+                "Quitting Fadogen will stop sharing. Public links will no longer work.",
+                "Quit and stop sharing",
+                "Cancel",
+            )
+        };
+        app.dialog()
+            .message(message)
+            .title("Fadogen")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                confirm.into(),
+                cancel.into(),
+            ))
+            .show(move |confirmed| {
+                if confirmed {
+                    quit_confirmed(&app);
+                } else {
+                    QUIT_PENDING.store(false, Ordering::SeqCst);
+                }
+            });
+    });
+}
+
+fn quit_confirmed(app: &tauri::AppHandle) {
     if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -81,10 +122,7 @@ pub fn initiate_quit(app: &tauri::AppHandle) {
 
 #[cfg(windows)]
 pub fn is_windows_session_ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    // SAFETY: GetSystemMetrics is a read-only Windows API call. SM_SHUTTINGDOWN
-    // returns a boolean metric with no memory safety implications.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    winsafe::GetSystemMetrics(winsafe::co::SM::SHUTTINGDOWN) != 0
 }
 
 pub fn setup_ctrlc_handler(handle: &tauri::AppHandle) {

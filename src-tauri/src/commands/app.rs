@@ -5,14 +5,13 @@ use crate::shared::events as typed_events;
 use std::sync::atomic::Ordering;
 
 #[tauri::command]
-#[specta::specta]
 pub fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
     state.initial_minimize_pending.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn post_onboarding_init(state: tauri::State<'_, AppState>) -> crate::error::Result<()> {
+    drop(crate::domain::blob::recovery::begin(&state.db).await?);
     let emitter = state.emitter.clone();
     let pool = state.db.clone();
     let watchers = state.projects.directory_watchers.clone();

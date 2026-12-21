@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Shield, User } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Label } from "@/components/ui/label";
+import { useId } from "react";
 import { TEAM_ROLE, type TeamRole } from "@/types";
 
 interface RoleSelectorProps {
@@ -11,14 +11,16 @@ interface RoleSelectorProps {
 }
 
 export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
+  const note = useId();
   const { t } = useTranslation();
 
   return (
-    <div className="flex flex-col gap-2">
-      <Label>{t("Role")}</Label>
+    <fieldset className="min-w-0 space-y-2" aria-describedby={note}>
+      <legend className="text-sm font-medium">{t("Role")}</legend>
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
+          aria-pressed={value === TEAM_ROLE.ADMIN}
           onClick={() => onChange(TEAM_ROLE.ADMIN)}
           disabled={disabled}
           className={cn(
@@ -38,6 +40,7 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
 
         <button
           type="button"
+          aria-pressed={value === TEAM_ROLE.MEMBER}
           onClick={() => onChange(TEAM_ROLE.MEMBER)}
           disabled={disabled}
           className={cn(
@@ -55,11 +58,11 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
           </div>
         </button>
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p id={note} className="text-xs text-muted-foreground">
         {t(
-          "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+          "Roles control management actions. Everyone on the team can decrypt server keys, tunnel tokens and cloud credentials. Use separate teams to restrict access.",
         )}
       </p>
-    </div>
+    </fieldset>
   );
 }

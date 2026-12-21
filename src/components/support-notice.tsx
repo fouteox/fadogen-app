@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
-import type { Support } from "@/bindings";
+import type { Support } from "@/types";
 import { getSupportNotice } from "@/lib/service-status";
 
 interface SupportNoticeProps {

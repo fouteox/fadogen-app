@@ -46,7 +46,7 @@ pub fn archive_extension_from_filename(filename: &str) -> &str {
 /// If `has_root_dir` is true, expects a single root directory in the archive
 /// and renames it to `dest_name`. If false, extracts directly to `dest_name`.
 ///
-/// Supports tar.gz and zip formats (auto-detected by extension).
+/// Supports tar.gz, tar.xz and zip formats (auto-detected by extension).
 /// Returns the path to the extracted directory.
 pub fn extract_archive(
     archive_path: &Path,
@@ -62,7 +62,7 @@ pub fn extract_archive(
     if extension == "zip" {
         extract_zip(archive_path, dest_dir, dest_name, has_root_dir)
     } else {
-        extract_tar_gz(archive_path, dest_dir, dest_name, has_root_dir)
+        extract_tar(archive_path, dest_dir, dest_name, has_root_dir)
     }
 }
 
@@ -112,8 +112,8 @@ fn finalize_extraction(
     Ok(target_dir)
 }
 
-/// Extracts a tar.gz archive.
-fn extract_tar_gz(
+/// Extracts a compressed tar archive.
+fn extract_tar(
     archive_path: &Path,
     dest_dir: &Path,
     dest_name: &str,
@@ -123,9 +123,16 @@ fn extract_tar_gz(
 
     finalize_extraction(dest_dir, dest_name, has_root_dir, |extract_to| {
         let file = File::open(archive_path)?;
-        let decoder = GzDecoder::new(file);
-        let mut archive = tar::Archive::new(decoder);
-        unpack_tar(&mut archive, extract_to)
+        let decoder: Box<dyn std::io::Read> =
+            if archive_path.extension().is_some_and(|ext| ext == "xz") {
+                Box::new(lzma_rust2::XzReader::new(
+                    std::io::BufReader::new(file),
+                    true,
+                ))
+            } else {
+                Box::new(GzDecoder::new(file))
+            };
+        unpack_tar(&mut tar::Archive::new(decoder), extract_to)
     })
 }
 

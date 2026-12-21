@@ -40,7 +40,6 @@ crate::singleton_trivial_commands!(typesense, typesense, ServiceId::Typesense);
 /// The block of variables the Typesense page offers to copy into a
 /// project's `.env`, addressing the installed Typesense.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_typesense_credentials(state: State<'_, AppState>) -> Result<ServiceCredentials> {
     Ok(credentials::installed(&state.db).await?)
 }

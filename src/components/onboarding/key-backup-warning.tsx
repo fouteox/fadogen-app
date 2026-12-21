@@ -40,6 +40,8 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
     error: null,
   });
 
+  const [created, setCreated] = useState<"none" | "blob" | "team">("none");
+  const locked = state.isCompleting || created === "team";
   const words = identity.mnemonic.split(" ");
   const canContinue = state.userName.trim() !== "" && state.hasConfirmed && !state.isCompleting;
 
@@ -53,12 +55,19 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
   };
 
   const handleContinue = async () => {
-    setState((s) => ({ ...s, isCompleting: true }));
+    if (!canContinue) return;
+    setState((s) => ({ ...s, isCompleting: true, error: null }));
     try {
       const userName = state.userName.trim();
-      await updateSettings.mutateAsync({ userName });
-      await createUserBlob(identity.publicKey);
-      await createTeam.mutateAsync({ name: t("My team"), description: "" });
+      if (created !== "team") {
+        await updateSettings.mutateAsync({ userName });
+        if (created === "none") {
+          await createUserBlob(identity.publicKey);
+          setCreated("blob");
+        }
+        await createTeam.mutateAsync({ name: t("My team"), description: "" });
+        setCreated("team");
+      }
       await onComplete();
     } catch (err) {
       void error(`Onboarding failed: ${err}`);
@@ -89,6 +98,7 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
           </Label>
           <Input
             id="user-name"
+            disabled={locked}
             value={state.userName}
             onChange={(e) => setState((s) => ({ ...s, userName: e.target.value }))}
             placeholder="John Doe"
@@ -99,7 +109,7 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 min-[450px]:grid-cols-3">
           {words.map((word, i) => (
             <div
               key={i}
@@ -108,7 +118,7 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
               <span className="text-xs font-medium text-muted-foreground w-4 text-right">
                 {i + 1}.
               </span>
-              <span className="font-mono text-sm">{word}</span>
+              <span className="font-mono text-sm [overflow-wrap:anywhere]">{word}</span>
             </div>
           ))}
         </div>
@@ -130,6 +140,7 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
         <div className="flex cursor-pointer items-start gap-3">
           <Checkbox
             id="confirm-backup"
+            disabled={locked}
             checked={state.hasConfirmed}
             onCheckedChange={(checked) =>
               setState((s) => ({ ...s, hasConfirmed: checked === true }))
@@ -151,6 +162,8 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
               <Loader2 className="mr-2 size-4 animate-spin" />
               {t("Finalizing...")}
             </>
+          ) : created === "team" ? (
+            t("Retry")
           ) : (
             t("Continue")
           )}

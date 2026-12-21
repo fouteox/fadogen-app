@@ -5,6 +5,7 @@ import { caddyKeys } from "@/lib/query-keys";
 export const caddyQueries = {
   status: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: caddyKeys.status(),
       queryFn: () => api.getCaddyStatus(),
     }),

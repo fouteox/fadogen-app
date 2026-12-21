@@ -9,6 +9,40 @@ import {
   svgMatrix,
 } from "./logo-motion";
 
+test("holds the compressed ground shadow while the welcome logo's shadows fade", async () => {
+  const artwork = await Bun.file(new URL("../assets/welcome.svg", import.meta.url)).text();
+  const ground = artwork.match(/\.fd-ground\s*\{([^}]+)\}/)?.[1];
+  expect(ground).toMatch(/animation:\s*fd-ground\b[^;]*\b(forwards|both)\b/);
+});
+
+test("the startup crank and grip hold their final angles together for 280ms", async () => {
+  const artwork = await Bun.file(new URL("../assets/welcome.svg", import.meta.url)).text();
+  expect(artwork).toMatch(/\.fd-turn,\s*\.fd-level\s*\{[^}]*animation: fd-turn 1120ms 1960ms/);
+  expect(artwork).toMatch(/\.fd-level\s*\{\s*animation-name: fd-level;/);
+  for (const [name, angle] of [
+    ["fd-turn", 360],
+    ["fd-level", -360],
+  ]) {
+    const frames = artwork.split("@keyframes ").find((rule) => rule.startsWith(`${name} {`));
+    expect(frames).toContain(`75%, 100% { transform: rotate(${angle}deg);`);
+  }
+});
+
+test("the cream grip ends on the blue cap diameter without a light outer rim", async () => {
+  const artwork = await Bun.file(new URL("../assets/welcome.svg", import.meta.url)).text();
+  const svg = new DOMParser().parseFromString(artwork, "image/svg+xml");
+  const barrel = svg.querySelector("[data-logo-grip] path")!;
+  const cap = svg.querySelector("[data-logo-grip] circle:last-child")!;
+  expect(barrel.hasAttribute("stroke")).toBe(false);
+  const [, , x1, y1, x2, y2] = barrel
+    .getAttribute("d")!
+    .match(/-?(?:\d*\.)?\d+/g)!
+    .map(Number);
+  expect((x1 + x2) / 2).toBeCloseTo(Number(cap.getAttribute("cx")), 3);
+  expect((y1 + y2) / 2).toBeCloseTo(Number(cap.getAttribute("cy")), 3);
+  expect(Math.hypot(x1 - x2, y1 - y2) / 2).toBeCloseTo(Number(cap.getAttribute("r")), 3);
+});
+
 describe("the crank geometry", () => {
   test("starts exactly where the authored SVG places both moving parts", async () => {
     const artwork = await Bun.file(new URL("../assets/logo.svg", import.meta.url)).text();

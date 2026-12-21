@@ -12,6 +12,7 @@ export function useAddWatchedDirectory() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: () => api.pickAndWatchDirectory(),
     onSuccess: (newDir) => {
       queryClient.setQueryData<WatchedDirectory[]>(watchedDirectoryKeys.list(), (old) => {
@@ -27,6 +28,7 @@ export function useRemoveWatchedDirectory() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api.removeWatchedDirectory(id),
     // Settled, not success: the deletion commits before the Container-mode
     // orphan cleanup runs, so a cleanup failure surfaces as an error while

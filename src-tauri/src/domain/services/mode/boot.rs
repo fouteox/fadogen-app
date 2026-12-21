@@ -129,9 +129,13 @@ mod tests {
             project_id: "ab123456".into(),
             slug: slug.into(),
             path: test_tree(&format!("/tmp/{slug}")),
-            webroot: test_tree(&format!("/tmp/{slug}/public")),
-            runtime: Default::default(),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::current(),
+                &test_tree(&format!("/tmp/{slug}")),
+                &test_tree(&format!("/tmp/{slug}/public")),
+            )
+            .unwrap(),
+            server: crate::domain::projects::server::ProjectServer::Php,
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
             container_port: 18080,

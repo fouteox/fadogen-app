@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::model::ProvisioningEvent;
-use super::output::{LineAssembler, summarize_failures, task_label};
+use super::output::{LineAssembler, task_label};
 use super::transfer;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{SshChunk, SshClient};
@@ -54,7 +54,6 @@ where
     let script = playbook_script(run, vars_file.as_deref(), &run_id)?;
 
     let mut assembler = LineAssembler::new();
-    let mut transcript: Vec<String> = Vec::new();
 
     let outcome = {
         let stream = ssh.exec_streaming(&script, |chunk| {
@@ -62,7 +61,6 @@ where
                 SshChunk::Stdout(bytes) | SshChunk::Stderr(bytes) => bytes,
             };
             assembler.push(&bytes, |line| {
-                transcript.push(line.to_string());
                 if let Some(label) = task_label(line) {
                     on_event(ProvisioningEvent::Progress(label));
                 }
@@ -93,7 +91,6 @@ where
     };
 
     assembler.flush(|line| {
-        transcript.push(line.to_string());
         on_event(ProvisioningEvent::Log(line.to_string()));
     });
 
@@ -101,8 +98,8 @@ where
         return Ok(());
     }
 
-    let lines: Vec<&str> = transcript.iter().map(String::as_str).collect();
-    let detail = summarize_failures(&lines)
+    let detail = assembler
+        .failure_summary()
         .unwrap_or_else(|| format!("ansible-playbook exited with code {exit_code}"));
     Err(InfraError::Ssh(detail))
 }

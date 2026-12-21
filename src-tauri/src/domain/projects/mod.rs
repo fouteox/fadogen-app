@@ -1,19 +1,25 @@
 //! Projects management context.
 //!
 //! Handles local project CRUD, directory watching, and auto-discovery.
-//! Watched directories supply projects before their runtime is known.
+//! Projects are PHP/JS projects detected from watched directories.
 
 pub mod container_port;
+mod discovery;
 pub mod error;
 pub mod generation;
+pub mod listing;
+pub mod manual;
 pub mod model;
+pub mod processes;
+mod recognition;
 pub mod repository;
-pub mod runtime;
+pub mod server;
 pub mod service;
+pub mod toolchains;
+pub mod trusted_proxy;
 pub mod versions_file;
 pub mod watcher;
 
 pub use model::{DevMode, Project};
-pub use runtime::ProjectRuntime;
 pub use service::ProjectService;
 pub use watcher::{WatcherHandle, restore_watchers_on_startup};

@@ -25,6 +25,10 @@ export const projectKeys = {
   all: ["projects"] as const,
   list: () => [...projectKeys.all, "list"] as const,
   detail: (id: string) => [...projectKeys.all, "detail", id] as const,
+  activity: () => [...projectKeys.all, "activity"] as const,
+  manual: (id: string) => [...projectKeys.all, "manual", id] as const,
+  proxyNotice: (id: string) => [...projectKeys.all, "proxyNotice", id] as const,
+  processes: (id: string) => [...projectKeys.all, "processes", id] as const,
   nativeOctane: (id: string) => [...projectKeys.all, "native-octane", id] as const,
 };
 
@@ -90,8 +94,11 @@ export const serverKeys = {
 };
 
 export const tunnelKeys = {
+  assets: (id: string) => [...tunnelKeys.all, "assets", id] as const,
   all: ["tunnels"] as const,
   statuses: () => [...tunnelKeys.all, "statuses"] as const,
+  start: (id: string) => [...tunnelKeys.all, "start", id] as const,
+  password: (id: string) => [...tunnelKeys.all, "password", id] as const,
 };
 
 export const profileKeys = {

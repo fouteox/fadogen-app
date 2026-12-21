@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { IDENTITY, fullProject, modeStatus, projectUnit as unit } from "@/test/units";
@@ -9,7 +10,7 @@ import {
   type AppError,
   type CopyDue,
   type DevMode,
-  type ProjectPodState,
+  type ProjectPodState_Serialize as ProjectPodState,
   type UnitStatus,
 } from "@/types";
 import { ProjectContainerSection } from "./project-container-section";
@@ -26,7 +27,6 @@ function recordedState(state: Partial<ProjectPodState> = {}): ProjectPodState {
     identity: IDENTITY,
     copyDue: NOTHING_OWED,
     carriesSchemaDump: false,
-    applicationReady: null,
     ...state,
   };
 }
@@ -39,9 +39,8 @@ afterEach(() => {
 
 /**
  * The section as the page mounts it: the observation, the recorded state and
- * the journals seeded where the hooks read them, under a mocked IPC that
- * answers every command the section could send and lets none reach a real
- * backend (Tauri's own guidance for testing a frontend).
+ * the journals seeded where the hooks read them, under mocked commands that
+ * let none reach a real backend (Tauri's own guidance for testing a frontend).
  */
 async function renderSection({
   units = null,
@@ -58,23 +57,16 @@ async function renderSection({
   logs?: string[];
   stateFailure?: AppError | null;
 } = {}) {
-  const commands: { cmd: string; args: unknown }[] = [];
-  mockIPC((cmd, args) => {
-    commands.push({ cmd, args });
-    switch (cmd) {
-      case "get_mode_status":
-        return modeStatus(units);
-      case "get_project_container_state":
-        // A thrown plain object is what a failing command answers: the
-        // generated wrapper rethrows only real `Error`s, everything else
-        // comes back as the typed error the UI reads.
-        if (stateFailure !== null) throw stateFailure;
-        return recorded;
-      case "get_unit_logs":
-        return logs;
-      default:
-        return null;
-    }
+  const { calls } = mockCommands({
+    getModeStatus: () => modeStatus(units),
+    getProjectContainerState: () => {
+      // A thrown plain object is what a failing command answers: the
+      // generated wrapper rethrows only real `Error`s, everything else
+      // comes back as the typed error the UI reads.
+      if (stateFailure !== null) throw stateFailure;
+      return recorded;
+    },
+    setProjectContainerState: () => null,
   });
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(units));
@@ -97,12 +89,12 @@ async function renderSection({
   /** What the refetch after a gesture does: a new recorded state lands. */
   const record = (next: ProjectPodState | null) =>
     client.setQueryData(modeKeys.projectContainerState(PROJECT_ID), next);
-  return { container, observe, record, commands };
+  return { container, observe, record, calls };
 }
 
 /** The log buttons of the section, in row order: pod first, then members. */
 function logButtons(): HTMLButtonElement[] {
-  return screen.getAllByRole("button", { name: "Logs" }) as HTMLButtonElement[];
+  return screen.getAllByRole("button", { name: / Logs$/ }) as HTMLButtonElement[];
 }
 
 describe("the Units a project's page lists", () => {
@@ -112,6 +104,10 @@ describe("the Units a project's page lists", () => {
   ])("names the pod's members in %s, in order", async (language, expected) => {
     const { container } = await renderSection({ units: fullProject(), language });
     const text = container.textContent ?? "";
+    for (const role of ["Pod", ...expected]) {
+      const name = language === "fr" ? "Journal · " + role : role + " Logs";
+      expect(screen.getByRole("button", { name }).getAttribute("aria-expanded")).toBe("false");
+    }
     const positions = expected.map((label) => text.indexOf(label));
     expect(positions.every((at) => at >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -166,7 +162,7 @@ describe("how a project's page paints its Units", () => {
       ],
     });
     expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(1);
-    expect(screen.getByText("Inactive")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
   });
 
   test("a pod switched off on purpose, and its members, stay neutral", async () => {
@@ -199,6 +195,7 @@ describe("opening a journal from a project's page", () => {
     fireEvent.click(logButtons()[1]!);
 
     expect(screen.getByRole("heading", { name: "fadogen-app-php Logs" })).toBeTruthy();
+    expect(logButtons()[1]!.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("a php line")).toBeTruthy();
   });
 
@@ -264,20 +261,20 @@ describe("opening a journal from a project's page", () => {
 
 describe("switching the project's pod", () => {
   test("a click asks the backend to switch this project off", async () => {
-    const { commands } = await renderSection({ units: fullProject() });
+    const { calls } = await renderSection({ units: fullProject() });
 
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: false },
       }),
     );
   });
 
   test("a click switches a stopped project back on", async () => {
-    const { commands } = await renderSection({
+    const { calls } = await renderSection({
       units: fullProject(),
       recorded: recordedState({ switchedOn: false }),
     });
@@ -285,8 +282,8 @@ describe("switching the project's pod", () => {
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );
@@ -296,13 +293,13 @@ describe("switching the project's pod", () => {
     // Its pod file does not exist yet, or belongs to a ghost: the switch
     // reads off, and clicking it is how this project deposits its own
     // (review of PR #63).
-    const { commands } = await renderSection({ units: fullProject(), recorded: null });
+    const { calls } = await renderSection({ units: fullProject(), recorded: null });
 
     fireEvent.click(screen.getAllByRole("switch")[0]!);
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );
@@ -350,7 +347,7 @@ describe("a project whose data never reached its pod", () => {
   });
 
   test("the replay is the gesture that switches the pod on, which copies", async () => {
-    const { commands } = await renderSection({
+    const { calls } = await renderSection({
       units: fullProject(),
       recorded: recordedState({ copyDue: { database: true, cache: false } }),
     });
@@ -358,8 +355,8 @@ describe("a project whose data never reached its pod", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy now" }));
 
     await waitFor(() =>
-      expect(commands).toContainEqual({
-        cmd: "set_project_container_state",
+      expect(calls).toContainEqual({
+        command: "setProjectContainerState",
         args: { projectId: PROJECT_ID, enabled: true },
       }),
     );
@@ -425,22 +422,18 @@ describe("a project that carries a Laravel schema dump", () => {
   });
 });
 
-test("a running compiler is distinct from a listening Laravel server", async () => {
-  const { record, commands } = await renderSection({
-    units: [unit("fadogen-app-pod.service", "pod"), unit("fadogen-app-rust.service", "rust")],
+test("the developer can rebuild a compiled server without switching the pod off", async () => {
+  const { calls, record } = await renderSection({
     recorded: recordedState({ applicationReady: false }),
   });
-  expect(screen.getByText("Laravel Rust")).toBeTruthy();
   expect(screen.getByText(/Waiting for the application server/)).toBeTruthy();
-  record(recordedState({ applicationReady: true }));
-  await waitFor(() =>
-    expect(Boolean(screen.queryByText("The application server is listening."))).toBe(true),
-  );
   fireEvent.click(screen.getByRole("button", { name: "Rebuild and restart" }));
   await waitFor(() =>
-    expect(commands).toContainEqual({
-      cmd: "set_project_container_state",
+    expect(calls).toContainEqual({
+      command: "setProjectContainerState",
       args: { projectId: PROJECT_ID, enabled: true },
     }),
   );
+  record(recordedState({ applicationReady: true }));
+  expect(await screen.findByText("The application server is listening.")).toBeTruthy();
 });

@@ -27,10 +27,14 @@ def key_material(line):
 
 
 def install(home, marker, key_line, staged_runtime):
-    if not re.fullmatch(r'fadogen-site:[a-z0-9][a-z0-9-]{0,47}', marker):
+    # A preview environment's key derives its pull requests' previews from
+    # the environment's template, and reaches no other site.
+    found = re.fullmatch(r'fadogen-(site|preview):([a-z0-9][a-z0-9-]{0,47})', marker)
+    if not found:
         raise ValueError('Invalid site marker')
-    site = marker.removeprefix('fadogen-site:')
-    prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site}" '
+    kind, site = found.groups()
+    scope = '--preview ' + site if kind == 'preview' else site
+    prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {scope}" '
     if '\n' in key_line or '\r' in key_line or not key_line.startswith(prefix) or not key_line.endswith(' ' + marker):
         raise ValueError('Invalid bounded deployment key')
     material = key_material(key_line)
@@ -39,8 +43,8 @@ def install(home, marker, key_line, staged_runtime):
     home = Path(home)
     with (home / '.config/fadogen/deployment.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sites = home / '.config/fadogen/sites'
-        if not (sites / (site + '.json')).exists() or any((sites / (prefix + site)).exists() for prefix in ['.removing-', '.removed-']):
+        sites = home / '.config/fadogen' / ('previews' if kind == 'preview' else 'sites')
+        if not (sites / (site + '.json')).exists() or any((sites / (state + site)).exists() for state in ['.removing-', '.removed-']):
             raise ValueError('Site is absent or being removed; finish linking it before installing a key')
         directory = home / '.ssh'
         directory.mkdir(mode=0o700, exist_ok=True)

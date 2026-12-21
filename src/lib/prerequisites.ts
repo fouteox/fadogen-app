@@ -1,10 +1,11 @@
-import type {
-  AvailableServiceVersion,
-  DatastoreAction,
-  ServiceType,
-  ServiceVersionInfo,
-} from "@/bindings";
-import type { ProjectCreationFormValues } from "@/lib/schemas/project-creation";
+import { laravelExtensions, needsRedis } from "@/lib/schemas/laravel-extensions";
+import type { AvailableServiceVersion, DatastoreAction, ServiceType } from "@/bindings";
+import type { ServiceVersionInfo } from "@/types";
+import {
+  usesPhpCli,
+  isCompiledLaravel,
+  type ProjectCreationFormValues,
+} from "@/lib/schemas/project-creation";
 
 // Re-export the backend types used by consumers
 export type { DatastoreAction };
@@ -21,6 +22,17 @@ export interface OutdatedDatastore {
 
 /** Determines which datastore service types are required by the form values. */
 export function getRequiredServiceTypes(values: ProjectCreationFormValues): ServiceType[] {
+  if (usesPhpCli(values) || isCompiledLaravel(values.framework)) {
+    const extra = laravelExtensions(values);
+    if (!extra || extra.mode === "container") return [];
+    const needed: ServiceType[] = [];
+    const database = extra.database ?? values.cliDatabase;
+    if (database === "mysql" || database === "mariadb") needed.push(database);
+    if (database === "postgresql" || database === "pgsql") needed.push("postgresql");
+    if (needsRedis(extra)) needed.push(extra.valkey ? "valkey" : "redis");
+    return needed;
+  }
+  if (values.mode === "container") return [];
   const needed: ServiceType[] = [];
   if (values.database === "mysql") needed.push("mysql");
   if (values.database === "mariadb") needed.push("mariadb");

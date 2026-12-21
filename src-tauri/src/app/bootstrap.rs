@@ -246,15 +246,25 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use crate::paths;
 
-    paths::init_app_handle(app.handle()).expect("Failed to initialize app handle");
-    paths::init_app_data_dir(app.handle()).expect("Failed to initialize app data directory");
-    paths::init_resource_dir(app.handle()).expect("Failed to initialize resource directory");
+    #[cfg(target_os = "linux")]
+    super::window::listen_for_port_errors(app.handle());
+
+    paths::init_app_handle(app.handle())
+        .map_err(|error| format!("Failed to initialize app handle: {error}"))?;
+    paths::init_app_data_dir(app.handle())
+        .map_err(|error| format!("Failed to initialize app data directory: {error}"))?;
+    paths::init_resource_dir(app.handle())
+        .map_err(|error| format!("Failed to initialize resource directory: {error}"))?;
+
+    // A concurrent startup must never clean up another process's pending restore.
+    app.manage(infra::files::ProfileLock::acquire(paths::app_data_dir()?)?);
 
     // Install the OS credential store as keyring-core's default before any
     // command can read or write a secret. Failures surface here (e.g., DBus
     // unavailable on a headless Linux setup) instead of being deferred to
     // the first credential access.
-    infra::keychain::init().expect("Failed to initialize OS credential store");
+    infra::keychain::init()
+        .map_err(|error| format!("Failed to initialize OS credential store: {error}"))?;
 
     log::info!(
         "[App] Data directory: {}",
@@ -269,18 +279,20 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
             .unwrap_or_else(|e| format!("ERROR: {}", e))
     );
 
-    let pool =
-        tauri::async_runtime::block_on(infra::db::init()).expect("Failed to initialize database");
+    let pool = tauri::async_runtime::block_on(infra::db::init())
+        .map_err(|error| format!("Failed to initialize database: {error}"))?;
 
+    tauri::async_runtime::block_on(crate::domain::blob::recovery::resume(&pool))?;
     let startup_settings =
-        tauri::async_runtime::block_on(settings::repository::get_settings(&pool))
-            .unwrap_or_default();
+        tauri::async_runtime::block_on(settings::repository::get_settings(&pool))?;
     let minimize_on_startup = startup_settings.minimize_on_startup;
 
     let emitter = tauri_emitter(app.handle());
     app.manage(AppState::new(pool, emitter));
 
     super::tray::build_tray_icon(app)?;
+    #[cfg(target_os = "linux")]
+    super::window::placement::watch_monitor_removal(app.handle());
     super::lifecycle::setup_ctrlc_handler(app.handle());
 
     #[cfg(desktop)]
@@ -296,6 +308,7 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    tauri::async_runtime::spawn(super::project_feedback::watch(app.handle().clone()));
     spawn_deferred_init(app, startup_settings.onboarding_completed);
 
     Ok(())

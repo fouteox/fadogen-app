@@ -4,7 +4,12 @@ use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
-/// Uses Laravel Vite's native environment configuration, preserving kit plugins.
+/// Serves Vite over HTTPS through the environment Laravel Vite reads, and
+/// publishes it on `localhost`, preserving kit plugins.
+///
+/// The host has no environment variable of its own. Without it the plugin
+/// publishes the host of `APP_URL`, which Safari sends to iCloud Private
+/// Relay: the page opens and its scripts and styles do not load.
 pub async fn configure_https(project_path: &Path, cert: &Path, key: &Path) -> Result<()> {
     let package = match tokio::fs::read(project_path.join("package.json")).await {
         Ok(content) => content,
@@ -30,7 +35,48 @@ pub async fn configure_https(project_path: &Path, cert: &Path, key: &Path) -> Re
         ],
     )
     .await?;
+    for name in ["vite.config.ts", "vite.config.js"] {
+        let path = project_path.join(name);
+        let config = match tokio::fs::read_to_string(&path).await {
+            Ok(config) => config,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match publish_on_localhost(&config) {
+            Some(config) => tokio::fs::write(&path, config).await?,
+            None => log::info!("[Projects] {name} keeps the Vite host it has"),
+        }
+    }
     Ok(())
+}
+
+/// The configuration with `server.hmr.host` set to `localhost`, the option
+/// Laravel Vite reads first when it publishes its URL. `None` when the
+/// configuration already sets `hmr`, or has no object to add it to.
+fn publish_on_localhost(config: &str) -> Option<String> {
+    const HMR: &str = "hmr: { host: 'localhost' },";
+    if config.contains("hmr") {
+        return None;
+    }
+    let newline = if config.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let insert_after = |opening: &str, added: &str| {
+        let at = config.find(opening)? + opening.len();
+        Some(format!("{}{added}{}", &config[..at], &config[at..]))
+    };
+    insert_after(
+        &format!("{newline}    server: {{{newline}"),
+        &format!("        {HMR}{newline}"),
+    )
+    .or_else(|| {
+        insert_after(
+            &format!("defineConfig({{{newline}"),
+            &format!("    server: {{{newline}        {HMR}{newline}    }},{newline}"),
+        )
+    })
 }
 
 fn generation_error(detail: String) -> ProjectError {
@@ -96,9 +142,9 @@ mod tests {
             const { default: laravel } = await import(pathToFileURL(process.argv[1]));
             for (const entry of ['app.tsx', 'app.ts', 'app.js']) {
                 const plugin = laravel({ input: ['resources/css/app.css', `resources/js/${entry}`], refresh: true })[0];
-                const config = await plugin.config({}, { command: 'serve', mode: 'development' });
+                const config = await plugin.config({ server: { hmr: { host: 'localhost' } } }, { command: 'serve', mode: 'development' });
                 assert.equal(config.server.host, 'myapp-2.dev.localhost');
-                assert.equal(config.server.hmr.host, 'myapp-2.dev.localhost');
+                assert.equal(config.server.hmr.host, 'localhost');
                 assert.equal(config.server.https.cert.toString(), 'fixture certificate');
                 assert.equal(config.server.https.key.toString(), 'fixture key');
                 assert.ok(config.server.cors.origin.includes('https://myapp-2.dev.localhost'));
@@ -120,12 +166,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vite_https_uses_the_shared_certificate_without_rewriting_starter_config() {
+    async fn vite_https_uses_the_shared_certificate_and_publishes_localhost() {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join(".env");
         let config = dir.path().join("vite.config.ts");
-        let original_config =
-            "export default defineConfig({ plugins: [laravel({ refresh: true }), react()] });\n";
+        let original_config = "export default defineConfig({\n    plugins: [laravel({ refresh: true }), react()],\n    server: {\n        watch: {},\n    },\n});\n";
         tokio::fs::write(
             &env,
             "APP_URL=https://myapp-2.dev.localhost\nAPP_KEY=keep-me\n",
@@ -154,8 +199,38 @@ mod tests {
         assert_eq!(tokio::fs::read_to_string(&env).await.unwrap(), first);
         assert_eq!(
             tokio::fs::read_to_string(config).await.unwrap(),
-            original_config
+            original_config.replace(
+                "    server: {\n",
+                "    server: {\n        hmr: { host: 'localhost' },\n"
+            )
         );
+    }
+
+    #[test]
+    fn localhost_is_published_whatever_the_shape_of_the_configuration() {
+        // The Livewire starter, in JavaScript, with its own server options.
+        assert_eq!(
+            publish_on_localhost("defineConfig({\r\n    server: {\r\n        cors: true,\r\n"),
+            Some(
+                "defineConfig({\r\n    server: {\r\n        hmr: { host: 'localhost' },\r\n        cors: true,\r\n"
+                    .into()
+            )
+        );
+        // A kit that configures no server.
+        assert_eq!(
+            publish_on_localhost("export default defineConfig({\n    plugins: [],\n});\n"),
+            Some(
+                "export default defineConfig({\n    server: {\n        hmr: { host: 'localhost' },\n    },\n    plugins: [],\n});\n"
+                    .into()
+            )
+        );
+        // A choice the kit already made, or a shape this does not know.
+        for config in [
+            "defineConfig({\n    server: {\n        hmr: { host: 'example.test' },\n",
+            "export default config;\n",
+        ] {
+            assert_eq!(publish_on_localhost(config), None, "{config}");
+        }
     }
 
     #[tokio::test]

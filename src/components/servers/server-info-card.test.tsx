@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { ServerInfoCard } from "@/components/servers/server-info-card";
 import { integrationQueries } from "@/lib/queries/integrations";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -32,6 +33,13 @@ const server: Server = {
     { provider: "cloudflare", zone: "example.com" },
     { provider: "cloudflare", zone: "example.org" },
   ],
+  rotatedGeneration: 0,
+  rotationInProgress: false,
+  rotationError: null,
+  previousInitialPublic: null,
+  previousManagedPublic: null,
+  previousAdminPublic: null,
+  rotation: null,
   createdAt: "2026-09-26T00:00:00Z",
 };
 
@@ -41,7 +49,7 @@ afterEach(() => {
 });
 
 async function renderCard(card: Server) {
-  mockIPC(() => null);
+  mockCommands();
   const client = testQueryClient();
   client.setQueryData(integrationQueries.providers().queryKey, []);
   await renderWithProviders(<ServerInfoCard server={card} />, { client });
@@ -66,6 +74,8 @@ describe("ServerInfoCard", () => {
         tunnelId: "t",
         tunnelToken: null,
         dnsRecordId: null,
+        previousTunnelId: null,
+        previousTunnelToken: null,
       },
     });
 

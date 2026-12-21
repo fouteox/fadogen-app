@@ -81,7 +81,7 @@ export const LaravelStarterKitSection = withForm({
     const features = useMemo(() => laravelFeatureDefs(t), [t]);
 
     return (
-      <FormSection title={t("Starter Kit")} className="animate-field-reveal">
+      <FormSection title="Laravel" className="animate-field-reveal">
         <form.AppField
           name="starterKit"
           children={(field) => (

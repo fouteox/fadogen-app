@@ -163,7 +163,7 @@ def main():
         assert run('systemctl', '--user', 'is-active', 'fadogen-retained-blue.service').strip() == 'active'
         assert [site['id'] for site in json.loads(run('python3', str(runtime_path), 'list'))] == ['retained']
         _, configuration = retained.read_configurations()
-        assert [route['match'][0]['host'][0] for route in runtime.https_routes(configuration)] == [retained.site['domain']]
+        assert [route['match'][0]['host'][0] for route in runtime.site_routes(configuration)] == [retained.site['domain']]
         time.sleep(1)
         stop.set()
         worker.join()

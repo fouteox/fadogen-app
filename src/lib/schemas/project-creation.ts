@@ -1,3 +1,5 @@
+import type { OutdatedDatastoreChoices, Request_Deserialize } from "@/bindings";
+import { extensionDefaults, extensionSchema, laravelExtensions } from "./laravel-extensions";
 import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TFunction } from "i18next";
@@ -6,7 +8,7 @@ import { containerModeNote } from "@/lib/container-mode";
 
 // --- Enums ---
 
-const frameworkEnum = z.enum(["laravel", "symfony"]);
+const frameworkEnum = z.enum(["laravel", "symfony", "rust", "go"]);
 const databaseTypeEnum = z.enum(["sqlite", "mysql", "mariadb", "postgresql"]);
 const laravelStarterKitEnum = z.enum(["none", "react", "vue", "livewire", "custom"]);
 const authenticationEnum = z.enum(["native", "workos"]);
@@ -47,9 +49,21 @@ export const Mode = modeEnum.enum;
 
 const projectCreationSchema = z.object({
   framework: frameworkEnum,
+  extra: extensionSchema,
+  generator: z.enum(["fadogen", "cli"]),
+  cliDatabase: z.enum(["default", "sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"]),
+  cliStarter: z.enum(["none", "react", "vue", "svelte", "livewire", "custom"]),
+  cliPackage: z.string(),
+  cliAuthentication: z.enum(["native", "workos", "none"]),
+  cliClassComponents: z.boolean(),
+  cliTeams: z.boolean(),
+  cliTesting: z.enum(["default", "pest", "phpunit"]),
+  cliNode: z.enum(["default", "npm", "no-node"]),
+  cliBoost: z.enum(["default", "boost", "no-boost"]),
+  cliForce: z.boolean(),
   directory: z.string().min(1, "required"),
   projectName: z.string().min(1, "required"),
-  phpVersion: z.string().min(1, "required"),
+  phpVersion: z.string(),
   // The project's own mode (ADR 0025): it decides nothing for the other
   // projects, and the form opens on the last one chosen here.
   mode: modeEnum,
@@ -73,11 +87,65 @@ const projectCreationSchema = z.object({
   symfonyProjectType: symfonyProjectTypeEnum,
 });
 
+export function isCompiledLaravel(framework: Framework): framework is "rust" | "go" {
+  return framework === Framework.rust || framework === Framework.go;
+}
+
+export function usesPhpCli(values: Pick<ProjectCreationFormValues, "framework" | "generator">) {
+  return values.framework === Framework.laravel && values.generator === "cli";
+}
+
+export function toLaravelCliRequest(
+  values: ProjectCreationFormValues,
+  choices?: OutdatedDatastoreChoices,
+): Request_Deserialize {
+  const extensions = laravelExtensions(values, choices);
+  const optional = extensions ? { extensions } : {};
+  const { directory, projectName, framework } = values;
+  if (isCompiledLaravel(framework))
+    return { directory, projectName, language: framework, ...optional };
+  if (!usesPhpCli(values)) throw new Error("Expected a Laravel CLI project");
+  const starter = values.cliStarter;
+  const official = starter !== "none" && starter !== "custom";
+  return {
+    directory,
+    projectName,
+    language: "php" as const,
+    ...optional,
+    php: {
+      version: values.phpVersion,
+      database: values.cliDatabase,
+      starter,
+      package: starter === "custom" ? values.cliPackage.trim() : "",
+      authentication: official ? values.cliAuthentication : "native",
+      classComponents: starter === "livewire" && values.cliClassComponents,
+      teams: official && values.cliTeams,
+      testing: values.cliTesting,
+      node: values.cliNode,
+      boost: values.cliBoost,
+      force: values.cliForce,
+    },
+  };
+}
+
 export const projectCreationRefinedSchema = projectCreationSchema.check(
+  z.refine(
+    (data) =>
+      !usesPhpCli(data) || data.cliStarter !== "custom" || data.cliPackage.trim().length > 0,
+    {
+      message: "customRepoRequired",
+      path: ["cliPackage"],
+    },
+  ),
+  z.refine((data) => isCompiledLaravel(data.framework) || data.phpVersion.length > 0, {
+    message: "required",
+    path: ["phpVersion"],
+  }),
   z.refine(
     (data) =>
       !(
         data.framework === Framework.laravel &&
+        data.generator === "fadogen" &&
         data.starterKit === StarterKit.custom &&
         data.customStarterKitRepo.trim() === ""
       ),
@@ -96,6 +164,18 @@ export type ProjectCreationFormValues = z.infer<typeof projectCreationSchema>;
 
 const defaultProjectCreationValues: ProjectCreationFormValues = {
   framework: Framework.laravel,
+  extra: extensionDefaults,
+  generator: "fadogen",
+  cliDatabase: "default",
+  cliStarter: "none",
+  cliPackage: "",
+  cliAuthentication: "native",
+  cliClassComponents: false,
+  cliTeams: false,
+  cliTesting: "default",
+  cliNode: "default",
+  cliBoost: "default",
+  cliForce: false,
   directory: "",
   projectName: "",
   phpVersion: "",
@@ -168,7 +248,7 @@ export function frameworkOptions(): OptionCardOption[] {
   return [
     {
       value: Framework.laravel,
-      label: "Laravel",
+      label: "Laravel PHP",
       docUrl: "https://laravel.com/docs",
     },
     {
@@ -176,6 +256,8 @@ export function frameworkOptions(): OptionCardOption[] {
       label: "Symfony",
       docUrl: "https://symfony.com/doc",
     },
+    { value: Framework.rust, label: "Laravel Rust", docUrl: "https://github.com/laravel/rust" },
+    { value: Framework.go, label: "Laravel Go", docUrl: "https://github.com/laravel/go" },
   ];
 }
 

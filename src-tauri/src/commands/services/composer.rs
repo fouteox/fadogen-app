@@ -7,7 +7,6 @@ use tauri::State;
 
 /// Gets Composer info (version, update availability).
 #[tauri::command]
-#[specta::specta]
 pub async fn get_composer_info(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
@@ -21,7 +20,6 @@ pub async fn get_composer_info(
 
 /// Updates Composer to the latest version.
 #[tauri::command]
-#[specta::specta]
 pub async fn update_composer(state: State<'_, AppState>) -> Result<()> {
     Ok(state
         .php

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fireEvent, screen } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,7 +8,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { Toaster, toast } from "sonner";
-import type { AppError } from "@/bindings";
+import { mockCommands, type AppError } from "@/bindings";
 // The translator `main.tsx` initializes, which the mutation callbacks read
 // outside the React tree.
 import "@/i18n";
@@ -29,6 +29,7 @@ afterEach(() => {
   // The mock runtime is global, sonner hands a newly mounted toaster the
   // toasts still active, and the refused update leaves its error in the
   // store: left standing, any of them would answer the next test.
+  cleanup();
   clearMocks();
   toast.dismiss();
   resetServiceOperations();
@@ -39,24 +40,18 @@ afterEach(() => {
  * toaster `main.tsx` mounts, with a router for its navigation hooks and a
  * mocked IPC whose update is refused.
  */
-async function renderDatabases() {
-  mockIPC((cmd) => {
-    switch (cmd) {
-      case "update_service":
-        throw GENERATION_REFUSAL;
-      case "list_databases":
-        return [MARIADB];
-      case "list_caches":
-      case "get_available_services":
-        return [];
-      case "get_datastore_startup_errors":
-        return {};
-      default:
-        return null;
-    }
+async function renderDatabases(empty = false) {
+  mockCommands({
+    updateService: () => {
+      throw GENERATION_REFUSAL;
+    },
+    listDatabases: () => (empty ? [] : [MARIADB]),
+    listCaches: () => [],
+    getAvailableServices: () => [],
+    getDatastoreStartupErrors: () => ({}),
   });
   const client = testQueryClient();
-  client.setQueryData(datastoreKeys.databases(), [MARIADB]);
+  client.setQueryData(datastoreKeys.databases(), empty ? [] : [MARIADB]);
   client.setQueryData(datastoreKeys.caches(), []);
   client.setQueryData(datastoreKeys.available(), []);
   client.setQueryData(datastoreKeys.startupErrors(), {});
@@ -82,11 +77,19 @@ describe("an update launched from the list", () => {
     // The click can leave just before the generation event reaches the
     // front: the button is still offered, and the backend refuses.
     await renderDatabases();
-    fireEvent.click(screen.getByTitle("Update"));
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Update"));
+    });
     expect(
       await screen.findByText(
         "Invalid input: Cannot update a service while a project is being generated",
       ),
     ).toBeTruthy();
   });
+});
+
+test("the empty database list opens the installer directly", async () => {
+  await renderDatabases(true);
+  fireEvent.click(screen.getByRole("button", { name: "Add Database" }));
+  expect(await screen.findByRole("dialog")).toBeTruthy();
 });

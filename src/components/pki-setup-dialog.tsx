@@ -79,6 +79,7 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
             <div className="flex items-center gap-2">
               <Checkbox
                 id="certutil-confirmed"
+                disabled={isLoading}
                 checked={confirmed}
                 onCheckedChange={(checked) => setConfirmed(checked === true)}
               />

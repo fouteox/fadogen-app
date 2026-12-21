@@ -10,11 +10,9 @@ function FormSection({
   className?: string;
 }): React.ReactElement {
   return (
-    <fieldset
-      className={cn("rounded-lg border border-border bg-muted/15 px-4 pb-4 pt-3", className)}
-    >
-      <legend className="px-2 text-xs font-medium uppercase text-muted-foreground">{title}</legend>
-      <div className="space-y-5">{children}</div>
+    <fieldset className={cn("min-w-0 w-full", className)}>
+      <legend className="mb-4 w-full border-b pb-2 text-sm font-semibold">{title}</legend>
+      <div className="space-y-4">{children}</div>
     </fieldset>
   );
 }

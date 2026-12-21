@@ -1,7 +1,9 @@
 import { Outlet, createRootRouteWithContext } from "@tanstack/react-router";
-import type { QueryClient } from "@tanstack/react-query";
+import { useIsMutating, type QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { isMacOS } from "@/lib/platform";
+import { setupKey } from "@/lib/toolchains";
+import { Spinner } from "@/components/ui/spinner";
 import { ErrorFallback } from "@/components/error-fallback";
 import {
   Sidebar,
@@ -31,7 +33,7 @@ import {
   Settings,
   Server,
 } from "lucide-react";
-import { PhpIcon, JavaScriptIcon } from "@/components/icons";
+import { GoIcon, PhpIcon, JavaScriptIcon, RustIcon } from "@/components/icons";
 import { OnboardingModal } from "@/components/onboarding/onboarding-modal";
 import { NoTeamsGuard } from "@/components/teams/no-teams-guard";
 
@@ -62,13 +64,15 @@ function RootLayout() {
 function AppSidebar() {
   const { t } = useTranslation();
   const macOS = isMacOS();
+  const preparingRust = useIsMutating({ mutationKey: setupKey("rust") }) > 0;
+  const preparingGo = useIsMutating({ mutationKey: setupKey("go") }) > 0;
 
   return (
-    <Sidebar>
+    <Sidebar role="navigation" aria-label={t("Navigation")}>
       {/* Clearance for the traffic lights, which overlay the sidebar on macOS. */}
       {macOS && <div data-tauri-drag-region className="h-8 w-full shrink-0" />}
 
-      <SidebarHeader>
+      <SidebarHeader className="py-1">
         <TeamSelector />
       </SidebarHeader>
 
@@ -114,9 +118,9 @@ function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Development */}
+        {/* Languages */}
         <SidebarGroup>
-          <SidebarGroupLabel>{t("Development")}</SidebarGroupLabel>
+          <SidebarGroupLabel>{t("Languages")}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
@@ -131,6 +135,28 @@ function AppSidebar() {
                   <span>{t("JavaScript")}</span>
                 </SidebarNavButton>
               </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarNavButton to="/rust" aria-busy={preparingRust}>
+                  <RustIcon />
+                  <span>{t("Rust")}</span>
+                  {preparingRust && <Spinner className="ml-auto text-info" />}
+                </SidebarNavButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarNavButton to="/go" aria-busy={preparingGo}>
+                  <GoIcon />
+                  <span>{t("Go")}</span>
+                  {preparingGo && <Spinner className="ml-auto text-info" />}
+                </SidebarNavButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>{t("Services")}</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarNavButton to="/databases">
                   <Database />

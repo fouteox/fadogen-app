@@ -13,23 +13,37 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 - Instructions agents et conventions : [AGENTS.md](AGENTS.md)
 - Travail en cours : [GitHub Issues](https://github.com/fouteox/fadogen-app/issues)
 
-## Laravel Rust et Laravel Go avec Podman
+## Laravel Rust et Go avec Podman
 
-Ajoutez le dossier d’une application existante ou placez-le dans un répertoire surveillé. Sur sa fiche, cliquez sur **Démarrer en mode conteneur**. Fadogen télécharge l’image officielle, compile dans le pod et publie le serveur sur l’URL HTTPS locale du projet. Les outils Rust et Go restent dans le conteneur. La détection seule ne lance aucune commande du projet.
+Dans les réglages d’un projet Laravel Rust ou Go, cliquez sur **Lancer en conteneur**. La première bascule affiche les mêmes avertissements sur les données que pour PHP. Le serveur natif s’arrête et le domaine HTTPS du projet reste le même. Vous pouvez revenir au mode natif depuis les réglages.
 
-| Application                                              | Dépendance directe à la racine   | Commande dans le pod |
-| -------------------------------------------------------- | -------------------------------- | -------------------- |
-| [Laravel Rust](https://github.com/laravel/rust/tree/0.x) | `laravel-rust` dans `Cargo.toml` | `cargo run -- serve` |
-| [Laravel Go](https://github.com/laravel/go/tree/0.x)     | `go.laravel.com` dans `go.mod`   | `go run .`           |
+Le pod lance `cargo run -- serve` ou `go run .` et garde le cache de compilation dans un volume propre au projet. Le premier démarrage peut prendre plusieurs minutes. Consultez le journal Rust ou Go puis utilisez **Pod → Recompiler et redémarrer** après une modification du code. Le dossier du projet est monté en lecture et en écriture. Si `.env` manque, le premier démarrage explicite le crée à partir de `.env.example` lorsque ce fichier existe.
 
-Les commandes et les variables `SERVER_HOST` et `SERVER_PORT` suivent les définitions de Lerd pour [Rust](https://github.com/lerd-env/frameworks/blob/main/frameworks/laravel-rust/0.yaml) et [Go](https://github.com/lerd-env/frameworks/blob/main/frameworks/laravel-go/0.yaml). Fadogen exécute le serveur dans le pod avec Quadlet. Caddy relaie les requêtes vers le port local réservé à ce projet.
+## Développement sur macOS et trousseau
 
-- La première compilation peut prendre plusieurs minutes. Consultez le journal du membre Laravel sur la fiche du projet. Après une modification, cliquez sur **Recompiler et redémarrer**. Le pod redémarre avec ses données et son cache de compilation.
-- Au premier démarrage, si `.env` est absent, Fadogen le crée depuis `.env.example` avec une clé d’application et l’URL locale. Il conserve tout fichier `.env` existant. Les squelettes officiels utilisent `DATABASE_URL` et `REDIS_URL` pour PostgreSQL et Redis.
-- Préparez les ressources Vite et les migrations selon les instructions du projet. Fadogen ne lance pas de migration automatiquement. Pour un projet à l’adresse `boutique.dev.localhost`, utilisez `podman exec -it fadogen-boutique-rust cargo run -- migrate` ou `podman exec -it fadogen-boutique-go go run . migrate` selon le langage.
-- Si les deux dépendances figurent à la même racine, ouvrez chaque application dans son propre dossier. Une application Laravel PHP ou Symfony identifiée par Composer garde sa configuration PHP.
+Avec une signature ad hoc, macOS associe l’autorisation du trousseau à une seule compilation. Pour que le trousseau reconnaisse les versions successives de Fadogen Dev, utilisez une identité **Apple Development** stable.
+
+1. Lancez `security find-identity -v -p codesigning`. Si vous n’avez pas encore d’identité de développement, ajoutez votre compte Apple dans **Xcode > Settings > Accounts**. Sélectionnez votre équipe, puis **Manage Certificates > + > Apple Development**. Relancez la commande.
+2. Copiez les 40 chiffres hexadécimaux de la ligne **Apple Development** de votre équipe. Cette empreinte publique identifie le certificat. La clé privée reste dans le trousseau.
+3. Dans un terminal réservé à votre copie de confiance du dépôt, remplacez la valeur ci-dessous et lancez la commande habituelle.
+
+```sh
+export FADOGEN_DEV_SIGNING_IDENTITY="empreinte_de_40_caracteres"
+vp run tauri dev
+```
+
+Au premier lancement, vérifiez les demandes de macOS. L’outil Apple `codesign` peut demander à utiliser la clé de développement. Fadogen Dev peut aussi demander l’accès à l’entrée existante `app.fadogen.app.dev`. Pour mémoriser votre accord, choisissez **Toujours autoriser** uniquement pour les demandes vérifiées. Les recompilations suivantes utilisent la même identité tant que la variable est définie. Une nouvelle identité, un trousseau verrouillé ou une règle de confirmation systématique peuvent redéclencher une demande.
+
+La signature intervient entre la compilation et le lancement du binaire de débogage. Une empreinte incorrecte ou une signature refusée interrompt le lancement. `unset FADOGEN_DEV_SIGNING_IDENTITY` rétablit le lancement habituel. La signature de distribution et la confiance de l’autorité HTTPS locale restent indépendantes de ce réglage.
+
+Voir les notes Apple [TN3127 sur l’identité du code](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements) et [TN2206 sur les autorisations du trousseau](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
 
 ## Logo et icônes
+
+Au premier lancement, [welcome.svg](src/assets/welcome.svg) s'anime avant les fenêtres de configuration.
+Pour revoir l'animation en développement avec un profil déjà configuré, arrêter le serveur Vite
+puis lancer `VITE_REPLAY_INTRO=1 vp run tauri dev` dans un shell POSIX. Cet aperçu préserve
+l'état de lecture du profil et respecte la préférence système de réduction des animations.
 
 Les ressources ont trois usages distincts :
 
@@ -76,3 +90,11 @@ l'attache de la poignée sont définis dans `src/lib/logo-motion.ts`. Les groupe
 et `data-logo-grip` du SVG doivent conserver leurs coordonnées locales lors des retouches.
 Les disques sont de vrais cercles dans ce plan, projetés en ellipses par la même matrice.
 Il n'y a plus de détourage ni de reconstruction de pixels à régénérer.
+
+## Journaux de synchronisation en développement
+
+Avec `vp run tauri dev`, les messages réseau d’iroh sont limités aux avertissements et aux erreurs.
+Pour diagnostiquer une connexion, lancer `FADOGEN_IROH_LOG=debug vp run tauri dev` dans un shell
+POSIX. Les niveaux `info` et `trace` sont aussi disponibles. Retirer la variable au prochain
+lancement pour retrouver le réglage habituel. Les traces réseau peuvent contenir des adresses
+et des identifiants de pairs.

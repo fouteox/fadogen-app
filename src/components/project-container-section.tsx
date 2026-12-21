@@ -67,19 +67,23 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
 
   return (
     <div>
-      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("Container")}
-      </h2>
+      <h2 className="border-b pb-2 text-sm font-semibold">{t("Container")}</h2>
       <div className="divide-y divide-border">
-        <div className="flex items-center justify-between py-3.5">
+        <div className="flex items-center justify-between py-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm">{t("Pod")}</span>
             {pod !== null && <UnitState unit={pod} tone={unitTone(pod)} />}
           </div>
           <div className="flex items-center gap-1">
-            <UnitLogsButton unit={pod} openService={openLogsService} onToggle={toggleLogs} />
+            <UnitLogsButton
+              label={t("Pod")}
+              unit={pod}
+              openService={openLogsService}
+              onToggle={toggleLogs}
+            />
             {mutation.isPending && <Loader2 className="size-3 animate-spin" />}
             <Switch
+              aria-label={t("Pod")}
               size="sm"
               checked={switchedOn}
               disabled={mutation.isPending || stateQuery.isPending || stateQuery.isError}
@@ -87,15 +91,20 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
             />
           </div>
         </div>
-        {/* The members the pod's service drives: the app, database and
+        {/* The members the pod's service drives: the app, and the database and
             cache the project's `.env` asked for (ADR 0013). */}
         {members.map(({ unit, role }) => (
-          <div key={unit.name} className="flex items-center justify-between py-3.5">
+          <div key={unit.name} className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2 min-w-0">
               <span className="truncate text-sm">{unitRoleLabel(t, role)}</span>
               <UnitState unit={unit} tone={memberTone(unit, pod)} />
             </div>
-            <UnitLogsButton unit={unit} openService={openLogsService} onToggle={toggleLogs} />
+            <UnitLogsButton
+              label={unitRoleLabel(t, role)}
+              unit={unit}
+              openService={openLogsService}
+              onToggle={toggleLogs}
+            />
           </div>
         ))}
         {recorded?.applicationReady != null && switchedOn && (
@@ -118,7 +127,7 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
           </div>
         )}
         {owed.length > 0 && (
-          <div className="flex items-center justify-between gap-3 py-3.5">
+          <div className="flex items-center justify-between gap-3 py-2.5">
             <p className="text-xs text-destructive">
               {t(
                 "Not copied into the pod yet: {{members}}. The native side still holds this data, and coming back to the Native mode now leaves it as it is.",
@@ -141,7 +150,7 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
             that switches the pod on; the PHP member has no database client
             to reload it itself (issue #153). */}
         {recorded?.carriesSchemaDump && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-muted-foreground">
               {t(
                 "migrate:fresh, or db:wipe then migrate, cannot reload the schema dump from the PHP container. Run db:wipe, switch the pod off and on again so Fadogen loads it into the empty database, then run migrate. Or delete database/schema/.",
@@ -150,12 +159,12 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
           </div>
         )}
         {stateError && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-destructive">{stateError}</p>
           </div>
         )}
         {openUnit !== null && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <UnitLogsViewer service={openUnit.name} />
           </div>
         )}
@@ -175,23 +184,27 @@ function UnitState({ unit, tone }: { unit: UnitStatus | null; tone: UnitTone }) 
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <StatusIndicator tone={tone} className="size-2" />
-      {unit.active ? t("Active") : t("Inactive")}
+      {tone === "failed" ? t("Failed") : unit.active ? t("Active") : t("Inactive")}
     </span>
   );
 }
 
 /** Opens the journal of one observed Unit, one panel at a time. */
 function UnitLogsButton({
+  label,
   unit,
   openService,
   onToggle,
 }: {
+  label: string;
   unit: UnitStatus | null;
   openService: string | null;
   onToggle: (service: string) => void;
 }) {
   const { t } = useTranslation();
 
+  const logs = t("{{unit}} Logs", { unit: label });
+  const expanded = unit !== null && openService === unit.name;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -199,11 +212,9 @@ function UnitLogsButton({
           <Button
             variant="ghost"
             size="icon-xs"
-            // The tooltip is not a name: an icon-only button needs its
-            // own, or nothing reading by name, a screen reader or a test,
-            // can tell these rows apart.
-            aria-label={t("Logs")}
-            className={cn(unit !== null && openService === unit.name && "bg-accent")}
+            aria-label={logs}
+            aria-expanded={expanded}
+            className={cn(expanded && "bg-accent")}
             disabled={unit === null}
             onClick={() => unit !== null && onToggle(unit.name)}
           >
@@ -211,7 +222,7 @@ function UnitLogsButton({
           </Button>
         }
       />
-      <TooltipContent>{t("Logs")}</TooltipContent>
+      <TooltipContent>{logs}</TooltipContent>
     </Tooltip>
   );
 }

@@ -20,6 +20,7 @@ export function GlassIconButton({
       type="button"
       onClick={onClick}
       title={title}
+      aria-label={title}
       disabled={disabled}
       className={cn(
         "glass-icon-button size-9 rounded-full flex items-center justify-center",

@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 2004 1254" fill="none" role="img" aria-label="Fadogen">
+  <title>Fadogen</title>
+  <defs>
+    <linearGradient id="fadogen-case" x1="-330" y1="-280" x2="260" y2="260" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0a4358"/><stop offset="1" stop-color="#063649"/>
+    </linearGradient>
+    <linearGradient id="fadogen-side" x1="-420" y1="-250" x2="-230" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#397b90"/><stop offset="1" stop-color="#20566c"/>
+    </linearGradient>
+    <linearGradient id="fadogen-wheel" x1="-150" y1="-200" x2="190" y2="220" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff542c"/><stop offset="1" stop-color="#f74024"/>
+    </linearGradient>
+    <linearGradient id="fadogen-grip" x1="80" y1="-32" x2="55" y2="75" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff2d4"/><stop offset="0.65" stop-color="#f4e5c6"/><stop offset="1" stop-color="#deceb0"/>
+    </linearGradient>
+    <linearGradient id="fadogen-cap" x1="98" y1="0" x2="151" y2="80" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0b475d"/><stop offset="1" stop-color="#063649"/>
+    </linearGradient>
+    <path id="fadogen-shell" d="M-460 270-410-82Q-407-122-375-134L-235-169Q-211-175-204-198L-182-264Q-176-287-149-287H61Q91-287 106-263L125-249Q260-216 275-45L307 232Q312 255 274 270L284 291Q289 303 270 303H172Q157 303 145 291L128 270H-325L-339 291Q-346 303-362 303H-421Q-438 303-446 287Z"/>
+    <radialGradient id="fd-contact">
+      <stop stop-color="#032d3d" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#05354a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <style>
+    :root.dark #fd-contact stop { stop-color: #000; }
+    /* The shadow, face and side move together. Each pair of polygon vertices
+       follows the same point on the case, from flat on the floor to upright. */
+    @keyframes fd-slide {
+      from { transform: translate(-575px,70px); }
+      to { transform: translate(0,0); }
+    }
+    @keyframes fd-stand {
+      from { transform: translateY(89.25px) scaleY(.25) skewX(14deg); }
+      to { transform: translateY(0) scaleY(1) skewX(0deg); }
+    }
+    @keyframes fd-edge {
+      from {
+        clip-path: polygon(
+          1015px 547px, 1015px 685px, 1017px 689px, 1009px 692px, 991px 695px,
+          1007px 700px, 1009px 702px, 1005px 703px, 996px 703px, 898px 703px,
+          888px 703px, 878px 702px, 868px 700px, 845px 695px, 392px 695px,
+          384px 700px, 380px 702px, 373px 703px, 364px 703px, 305px 703px,
+          294px 703px, 284px 701px, 276px 699px, 276px 699px, 257px 695px,
+          220px 607px, 220px 469px, 219px 463px, 226px 459px, 242px 456px,
+          373px 447px, 386px 446px, 393px 443px, 397px 440px, 402px 423px,
+          405px 420px, 414px 418px, 429px 418px, 639px 418px, 658px 418px,
+          675px 420px, 690px 424px, 639px 418px, 672px 431px, 790px 449px,
+          890px 489px
+        );
+      }
+      to {
+        clip-path: polygon(
+          957px 632px, 957px 632px, 956px 646px, 945px 659px, 924px 670px,
+          934px 691px, 935px 698px, 930px 702px, 920px 703px, 822px 703px,
+          812px 702px, 803px 698px, 795px 691px, 778px 670px, 325px 670px,
+          311px 691px, 305px 698px, 298px 702px, 288px 703px, 229px 703px,
+          219px 701px, 210px 696px, 204px 687px, 128px 662px, 114px 645px,
+          164px 293px, 164px 293px, 169px 269px, 181px 252px, 199px 241px,
+          339px 206px, 353px 200px, 363px 190px, 370px 177px, 392px 111px,
+          398px 98px, 409px 91px, 425px 88px, 635px 88px, 653px 91px,
+          668px 99px, 680px 112px, 711px 113px, 730px 166px, 830px 240px,
+          890px 400px
+        );
+      }
+    }
+    @keyframes fd-hide {
+      0%, 96% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+    @keyframes fd-side {
+      0%, 90% { opacity: 0; }
+      96%, 100% { opacity: 1; }
+    }
+    /* Stagger the peaks on each axis so the wheel keeps moving at the
+       top of its arc. The centre never overshoots the axle. */
+    @keyframes fd-wheel {
+      0% { transform: translateX(29px); }
+      42% { transform: translateX(92px); }
+      100% { transform: translateX(0); }
+    }
+    @keyframes fd-rise {
+      0% { transform: translateY(390px); }
+      70% { transform: translateY(-26px); }
+      100% { transform: translateY(0); }
+    }
+    @keyframes fd-tilt {
+      from { transform: scale(1.09,.22); }
+      to { transform: scale(1,1); }
+    }
+    @keyframes fd-spokes {
+      from { transform: rotate(132deg); }
+      to { transform: rotate(0deg); }
+    }
+    @keyframes fd-rim {
+      from { opacity: 1; transform: translateY(78px); }
+      to { opacity: 0; transform: translateY(0); }
+    }
+    /* The hub lands at 620ms, just as the case starts rising. Only the tip
+       rocks after contact, so the hub and its shadow stay grounded. */
+    @keyframes fd-hop {
+      0% { transform: translateY(0) rotate(0deg); animation-timing-function: cubic-bezier(.22,.44,.55,1); }
+      36% { transform: translateY(-127px) rotate(-12deg); animation-timing-function: cubic-bezier(.45,0,.78,.56); }
+      72% { transform: translateY(0) rotate(0deg); animation-timing-function: ease-out; }
+      84% { transform: translateY(0) rotate(-4deg); }
+      100% { transform: translateY(0) rotate(0deg); }
+    }
+    @keyframes fd-hop-shadow {
+      0%, 100% { opacity: 1; }
+      50% { opacity: .24; }
+    }
+    @keyframes fd-crank {
+      0% { transform: rotate(26deg); }
+      48% { transform: rotate(-14deg); }
+      100% { transform: rotate(0deg); }
+    }
+    @keyframes fd-align {
+      from { transform: translateX(388px); }
+      to { transform: translateX(0); }
+    }
+    @keyframes fd-lift {
+      0% { transform: translateY(236px); }
+      49% { transform: translateY(-153px); }
+      100% { transform: translateY(0); }
+    }
+    @keyframes fd-ground {
+      0%, 10% { transform: scaleY(1); }
+      82%, 100% { transform: scaleY(.32); }
+    }
+    @keyframes fd-away {
+      from { opacity: 1; }
+      to { opacity: 0; }
+    }
+    /* Counter-rotate the grip to keep it parallel to the axle. Both tracks
+       turn for 840ms, then hold the assembled logo for 280ms. */
+    @keyframes fd-turn { from { transform: rotate(0deg); } 75%, 100% { transform: rotate(360deg); } }
+    @keyframes fd-level { from { transform: rotate(0deg); } 75%, 100% { transform: rotate(-360deg); } }
+    @media (prefers-reduced-motion: no-preference) {
+      @supports (clip-path: polygon(0 0, 100% 0, 0 100%)) {
+        .fd-slide, .fd-stand, .fd-edge, .fd-side {
+          animation: fd-slide 810ms 620ms cubic-bezier(.43,0,.34,1) backwards;
+        }
+        .fd-stand { animation-name: fd-stand; }
+        .fd-edge { animation-name: fd-edge, fd-hide; }
+        .fd-side { animation-name: fd-side; }
+        /* Hold the compressed shadow until its parent finishes fading out. */
+        .fd-ground { animation: fd-ground 810ms 620ms ease-in-out forwards; }
+        .fd-wheel { animation: fd-wheel 660ms 920ms ease-in-out backwards; }
+        .fd-rise { animation: fd-rise 660ms 920ms cubic-bezier(.38,0,.36,1) backwards; }
+        .fd-tilt { animation: fd-tilt 462ms 920ms ease-in-out backwards; }
+        .fd-spokes { animation: fd-spokes 660ms 920ms ease-in-out backwards; }
+        .fd-rim { animation: fd-rim 416ms 920ms ease-out backwards; }
+        .fd-hop { animation: fd-hop 500ms 260ms ease-in-out; }
+        .fd-hop-shadow { animation: fd-hop-shadow 360ms 260ms ease-in-out; }
+        .fd-crank { animation: fd-crank 640ms 1220ms ease-in-out backwards; }
+        .fd-align { animation: fd-align 512ms 1348ms cubic-bezier(.48,0,.43,1) backwards; }
+        .fd-lift { animation: fd-lift 640ms 1220ms cubic-bezier(.38,0,.41,1) backwards; }
+        .fd-wheel-shadow { animation: fd-away 277ms 920ms ease-in-out backwards; }
+        .fd-grip-shadow { animation: fd-away 230ms 1220ms ease-in-out backwards; }
+        .fd-fade { animation: fd-away 672ms 1636ms ease-in-out backwards; }
+        .fd-turn, .fd-level {
+          /* Keep the same edge smoothing when the turn ends before setup is ready. */
+          will-change: transform;
+          transform-origin: 0 0;
+          animation: fd-turn 1120ms 1960ms cubic-bezier(.36,0,.39,1) backwards;
+        }
+        .fd-level { animation-name: fd-level; }
+      }
+    }
+  </style>
+  <g class="fd-fade" opacity="0" fill="url(#fd-contact)">
+    <ellipse cx="985" cy="990" rx="983" ry="123" opacity=".23"/>
+    <g class="fd-slide">
+      <g transform="matrix(.906308 -.058817 0 .990268 1060 658)">
+        <g transform="translate(-85 303)">
+          <g class="fd-ground">
+            <ellipse cy="-60" rx="482" ry="136" opacity=".85"/>
+            <ellipse cy="-14" rx="440" ry="50" opacity=".85"/>
+          </g>
+          <ellipse cx="-303" cy="-1" rx="108" ry="16"/>
+          <ellipse cx="296" cy="-1" rx="115" ry="16"/>
+        </g>
+      </g>
+    </g>
+    <ellipse class="fd-wheel-shadow" cx="1089" cy="1083" rx="304" ry="69" opacity="0"/>
+    <g class="fd-grip-shadow" opacity="0">
+      <g class="fd-hop-shadow">
+        <ellipse cx="1620" cy="942" rx="263" ry="32" opacity=".66"/>
+        <ellipse cx="1470" cy="942" rx="78" ry="17"/>
+        <ellipse cx="1773" cy="942" rx="78" ry="17"/>
+      </g>
+    </g>
+  </g>
+  <g transform="translate(375 0)">
+    <g class="fd-slide">
+      <g transform="matrix(.906308 -.058817 0 .990268 685 658)">
+        <path class="fd-side" d="M-536 245-486-107Q-483-147-451-159L-311-194Q-287-200-280-223L-258-289Q-252-312-225-312H-15Q15-312 30-288L61-287Q91-287 106-263L125-249Q260-216 275-45L307 232Q312 255 274 270L284 291Q289 303 270 303H172Q157 303 145 291L128 270H-325L-339 291Q-346 303-362 303H-421Q-438 303-446 287L-522 262Z" fill="url(#fadogen-side)"/>
+        <rect class="fd-edge" x="-650" y="-400" width="1150" height="830" opacity="0" fill="url(#fadogen-side)"/>
+        <g class="fd-stand">
+          <use href="#fadogen-shell" fill="url(#fadogen-case)"/>
+          <path d="M-365 95H-287M-375 168H-272" stroke="#f7eace" stroke-width="33" stroke-linecap="round"/>
+        </g>
+      </g>
+    </g>
+    <g transform="translate(685 658)">
+      <g class="fd-wheel">
+        <g class="fd-rise">
+          <g class="fd-tilt">
+            <g transform="matrix(0.906308 -0.058817 0 0.990268 0 0)">
+              <circle class="fd-rim" opacity="0" r="248" fill="#ce381c"/>
+              <circle r="248" fill="url(#fadogen-wheel)"/>
+              <g class="fd-spokes" stroke="#083d50" stroke-width="47" stroke-linecap="round">
+                <path d="M-159.748 -58.143A170 170 0 0 1-52.533-161.68"/>
+                <path d="M159.748 58.143A170 170 0 0 1 52.533 161.68"/>
+              </g>
+              <circle r="85" fill="#073b50"/>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g transform="translate(706.130913 664.306683)">
+      <g class="fd-lift">
+        <g class="fd-align">
+          <g class="fd-hop">
+            <g class="fd-crank">
+              <g transform="translate(-706.130913 -664.306683)">
+                <g transform="matrix(0.906308 -0.058817 0 0.990268 685 658)">
+                  <path d="M0 0 23.315383 7.753074" stroke="#ddceac" stroke-width="87" stroke-linecap="round"/>
+                </g>
+                <g transform="matrix(0.906308 -0.058817 0 0.990268 706.130913 664.306683)">
+                  <g class="fd-turn">
+                    <g data-logo-arm="">
+                      <path d="M0 0 83.875919-26.923134A50 50 0 0 0 116.428181-59.972593L139.5-135.78Q144.46-152.52 159.34-156.86L173.6-161.82" stroke="#dfd0b2" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+                      <path d="M0 0 83.875919-26.923134A50 50 0 0 0 116.428181-59.972593L139.5-135.78Q144.46-152.52 159.34-156.86L173.6-161.82" stroke="#f7eace" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+                    </g>
+                    <g transform="translate(173.6 -161.82)">
+                      <g class="fd-level" data-logo-grip="">
+                        <circle r="48" fill="#0b475d"/>
+                        <!-- End the barrel at the cap diameter so only the cap paints its outer rim. -->
+                        <path d="M28.8795-36.7676 139.8795 .1304 112.1205 83.6376 1.1205 46.7396A44 44 0 0 1 28.8795-36.7676Z" fill="url(#fadogen-grip)"/>
+                        <circle cx="126" cy="41.884" r="44" fill="url(#fadogen-cap)"/>
+                      </g>
+                    </g>
+                  </g>
+                  <g data-logo-hub="">
+                    <circle r="42" fill="#f7eace"/>
+                    <path d="M-35-4A36 36 0 0 1 8-35" stroke="#fff2d7" stroke-width="6" stroke-linecap="round"/>
+                  </g>
+                </g>
+              </g>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

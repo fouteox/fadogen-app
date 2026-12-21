@@ -55,6 +55,7 @@ pub trait RuntimeRepository: RuntimeIdentity {
     async fn is_installed(&self, version: &str) -> Result<bool>;
     async fn get_installed_versions(&self) -> Result<Vec<String>>;
     async fn get_default_version(&self) -> Result<Option<String>>;
+    /// Persists the default version and writes its shell marker.
     async fn set_default_version(&self, version: &str) -> Result<()>;
     async fn register_version(&self, version: &str, metadata: &Self::Metadata) -> Result<()>;
     async fn unregister_version(&self, version: &str) -> Result<()>;
@@ -353,7 +354,6 @@ pub async fn remove_version<S: VersionedRuntimeOps>(
         if let Some(new_ver) = s.pick_new_default().await? {
             info!("[{tool} Remove] Default {version} removed, migrating to {new_ver}");
             s.set_default_version(&new_ver).await?;
-            markers::set_default(service_id, &new_ver)?;
             Some(new_ver)
         } else {
             info!("[{tool} Remove] No versions left, removing default marker");

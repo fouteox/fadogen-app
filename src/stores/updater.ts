@@ -9,6 +9,7 @@ type UpdaterStatus =
   | "up-to-date"
   | "update-available"
   | "downloading"
+  | "installing"
   | "ready-to-install"
   | "error";
 
@@ -22,7 +23,7 @@ interface UpdaterStoreState {
   currentVersion: string | null;
   availableVersion: string | null;
   progress: UpdaterProgress | null;
-  error: string | null;
+  failedStep: "check" | "download" | "install" | null;
 
   checkForUpdates: () => Promise<void>;
   startDownload: () => Promise<void>;
@@ -31,29 +32,47 @@ interface UpdaterStoreState {
 }
 
 let pendingUpdate: Update | null = null;
+let checkId = 0;
+
+// Diagnostics and resource cleanup must not prevent a retry or a restart.
+function bestEffort(operation: Promise<void>) {
+  void operation.catch(() => {});
+}
+
+function releaseUpdate() {
+  const update = pendingUpdate;
+  pendingUpdate = null;
+  if (update) bestEffort(update.close());
+}
 
 export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
   status: "idle",
   currentVersion: null,
   availableVersion: null,
   progress: null,
-  error: null,
+  failedStep: null,
 
   checkForUpdates: async () => {
     const { status } = get();
-    if (status === "checking" || status === "downloading") return;
+    if (status === "checking" || status === "downloading" || status === "installing") return;
 
-    set({ status: "checking", error: null });
+    const id = ++checkId;
+    releaseUpdate();
+    set({ status: "checking", failedStep: null, availableVersion: null });
 
     try {
-      const update = await check();
+      const update = await check({ timeout: 30_000 });
+      if (id !== checkId) {
+        if (update) bestEffort(update.close());
+        return;
+      }
 
       if (!update) {
         set({ status: "up-to-date" });
         return;
       }
 
-      await info(`[Updater] Update available: ${update.version}`);
+      bestEffort(info(`[Updater] Update available: ${update.version}`));
       pendingUpdate = update;
       set({
         status: "update-available",
@@ -61,61 +80,80 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
         availableVersion: update.version,
       });
     } catch (err) {
-      await logError(`[Updater] Failed to check for updates: ${err}`);
-      set({ status: "error", error: String(err) });
+      if (id !== checkId) return;
+      // Plugin errors may contain local paths or signed URLs.
+      const manifestError = "Could not fetch a valid release JSON from the remote";
+      const reason = err instanceof Error ? err.message : err;
+      bestEffort(
+        logError(
+          reason === manifestError
+            ? `[Updater] ${manifestError}`
+            : "[Updater] Failed to check for updates",
+        ),
+      );
+      set({ status: "error", failedStep: "check" });
     }
   },
 
   startDownload: async () => {
     if (!pendingUpdate || get().status !== "update-available") return;
 
+    const update = pendingUpdate;
     set({ status: "downloading", progress: { contentLength: null, downloaded: 0 } });
 
     try {
       let downloaded = 0;
 
-      await pendingUpdate.download((event) => {
-        if (event.event === "Started") {
-          set({ progress: { contentLength: event.data.contentLength ?? null, downloaded: 0 } });
-        } else if (event.event === "Progress") {
-          downloaded += event.data.chunkLength;
-          set((prev) => ({
-            progress: { contentLength: prev.progress?.contentLength ?? null, downloaded },
-          }));
-        }
-      });
+      await update.download(
+        (event) => {
+          if (pendingUpdate !== update || get().status !== "downloading") return;
+          if (event.event === "Started") {
+            downloaded = 0;
+            set({ progress: { contentLength: event.data.contentLength ?? null, downloaded: 0 } });
+          } else if (event.event === "Progress") {
+            downloaded += event.data.chunkLength;
+            set((prev) => ({
+              progress: { contentLength: prev.progress?.contentLength ?? null, downloaded },
+            }));
+          }
+        },
+        { timeout: 15 * 60_000 },
+      );
 
-      await info("[Updater] Download complete");
+      bestEffort(info("[Updater] Download complete"));
       set({ status: "ready-to-install", progress: null });
-    } catch (err) {
-      await logError(`[Updater] Download failed: ${err}`);
-      set({ status: "error", error: String(err), progress: null });
+    } catch {
+      releaseUpdate();
+      bestEffort(logError("[Updater] Download failed"));
+      set({ status: "error", failedStep: "download", progress: null });
     }
   },
 
   install: async () => {
     if (!pendingUpdate || get().status !== "ready-to-install") return;
 
+    set({ status: "installing" });
     try {
       await pendingUpdate.install();
-      await info("[Updater] Update installed, relaunching");
+      releaseUpdate();
+      bestEffort(info("[Updater] Update installed, relaunching"));
       await relaunch();
-    } catch (err) {
-      await logError(`[Updater] Install failed: ${err}`);
-      set({ status: "error", error: String(err) });
+    } catch {
+      releaseUpdate();
+      bestEffort(logError("[Updater] Installation or restart failed"));
+      set({ status: "error", failedStep: "install" });
     }
   },
 
   dismiss: () => {
-    if (pendingUpdate) {
-      pendingUpdate.close();
-      pendingUpdate = null;
-    }
+    if (get().status === "downloading" || get().status === "installing") return;
+    checkId++;
+    releaseUpdate();
     set({
       status: "idle",
       availableVersion: null,
       progress: null,
-      error: null,
+      failedStep: null,
     });
   },
 }));

@@ -8,5 +8,11 @@
       "icons/icon.icns",
       "../src/assets/Fadogen.icon"
     ]
+  },
+  "build": {
+    "runner": {
+      "cmd": "cargo",
+      "args": ["--config", "target.'cfg(unix)'.runner = '../scripts/macos-dev-runner.sh'"]
+    }
   }
 }

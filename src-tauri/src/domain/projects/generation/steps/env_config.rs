@@ -28,6 +28,15 @@ pub fn database_name(app_url: &str) -> String {
     project_slug(app_url).replace('-', "_")
 }
 
+pub(crate) fn laravel_database(database: Database) -> (&'static str, Option<u16>) {
+    match database {
+        Database::Sqlite => ("sqlite", None),
+        Database::Mysql => ("mysql", Some(3306u16)),
+        Database::Mariadb => ("mariadb", Some(3306)),
+        Database::Postgresql => ("pgsql", Some(5432)),
+    }
+}
+
 /// Builds the env values for the project based on the request and resolved service ports.
 ///
 /// `app_url` is the project's resolved `local_url` (sanitized + deduplicated
@@ -45,13 +54,7 @@ pub fn build_env_values(
     values.push(("APP_URL", app_url.to_string()));
 
     // Database configuration
-    let (connection, default_port) = match request.database {
-        Database::Sqlite => ("sqlite", None),
-        Database::Mysql => ("mysql", Some(3306u16)),
-        Database::Mariadb => ("mariadb", Some(3306)),
-        Database::Postgresql => ("pgsql", Some(5432)),
-    };
-
+    let (connection, default_port) = laravel_database(request.database);
     values.push(("DB_CONNECTION", connection.into()));
 
     if let Some(default_port) = default_port {
@@ -109,6 +112,9 @@ pub fn build_symfony_env_values(
             symfony_database_url(request.database, ports, app_url),
         ),
         ("MAILER_DSN", "smtp://127.0.0.1:1025".into()),
+        // The address of the links a command or a worker builds, outside any
+        // request.
+        ("DEFAULT_URI", app_url.to_owned()),
     ]
 }
 
@@ -137,14 +143,11 @@ fn symfony_database_url(database: Database, ports: &EnvServicePorts, app_url: &s
         ),
         Database::Postgresql => ("postgresql", 5432, DatabaseEngine::PostgreSql, "", "utf8"),
     };
-    let fallback_version = catalog::database_image(engine, catalog::highest_database_major(engine))
-        .expect("the highest pinned major has an image")
-        .tag;
     let port = ports.db_port.unwrap_or(default_port);
     let server_version = ports
         .db_server_version
         .as_deref()
-        .unwrap_or(&fallback_version);
+        .unwrap_or_else(|| catalog::latest_database_tag(engine));
     format!(
         "\"{scheme}://root@127.0.0.1:{port}/{database}?serverVersion={server_version}{version_suffix}&charset={charset}\"",
         database = database_name(app_url),
@@ -454,6 +457,13 @@ mod tests {
             .find(|(key, _)| *key == "DATABASE_URL")
             .unwrap()
             .1
+    }
+
+    #[test]
+    fn a_symfony_command_builds_the_urls_of_the_project() {
+        let values =
+            build_symfony_env_values(&base_symfony_request(), &default_ports(), TEST_APP_URL);
+        assert_eq!(env_value(&values, "DEFAULT_URI"), TEST_APP_URL);
     }
 
     #[test]

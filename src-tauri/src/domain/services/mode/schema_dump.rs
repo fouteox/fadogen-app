@@ -194,13 +194,15 @@ pub async fn load_into_member(podman: &impl PodmanPort, pod: &ProjectPod) -> Res
 /// The dump in base64, wrapped at 76 columns as `base64` itself writes it.
 fn encode(dump: &[u8]) -> String {
     use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(dump);
+    // Each 57-byte block encodes to 76 characters without intermediate padding.
+    let mut encoded = String::new();
+    for block in dump.chunks(57) {
+        if !encoded.is_empty() {
+            encoded.push('\n');
+        }
+        base64::engine::general_purpose::STANDARD.encode_string(block, &mut encoded);
+    }
     encoded
-        .as_bytes()
-        .chunks(76)
-        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]
@@ -226,9 +228,13 @@ mod tests {
             project_id: "ab123456".into(),
             slug: "app".into(),
             path: tree.path().to_path_buf(),
-            webroot: tree.path().join("public"),
-            runtime: Default::default(),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::current(),
+                tree.path(),
+                &tree.path().join("public"),
+            )
+            .unwrap(),
+            server: crate::domain::projects::server::ProjectServer::Php,
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
             container_port: 18080,
@@ -421,6 +427,21 @@ mod tests {
             .lines()
             .find(|line| line.contains("< \"$dump\""))
             .expect("the load reads the decoded file")
+    }
+
+    #[test]
+    fn base64_lines_have_padding_only_at_the_end() {
+        use base64::Engine;
+        for size in [0, 1, 56, 57, 58, 114, 115] {
+            let bytes = vec![0xA5; size];
+            let encoded = encode(&bytes);
+            assert!(!encoded.ends_with('\n'));
+            assert!(encoded.lines().all(|line| line.len() <= 76));
+            assert_eq!(
+                encoded.replace('\n', ""),
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            );
+        }
     }
 
     #[test]

@@ -1,223 +1,104 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError, DeploymentSite, Project, Team } from "@/bindings";
-// The translator `main.tsx` initializes, which the error messages read
-// outside the React tree.
-import i18n from "@/i18n";
-import { ServerSitesSection } from "@/components/servers/server-sites-section";
+import { SiteSecretsBlockedNotice } from "@/components/teams/site-secrets-blocked-notice";
+import { afterEach, expect, test } from "bun:test";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
+import type { Team } from "@/types";
+import { ServerSitesSection } from "./server-sites-section";
 import { projectKeys, teamKeys } from "@/lib/query-keys";
+import { siteQuery } from "@/lib/queries/deployment";
 import { renderWithProviders, testQueryClient } from "@/test/render";
-import type { Server } from "@/types";
+import { project } from "@/test/project";
+import { server } from "@/test/server";
+import { withRouter } from "@/test/router";
+import { team } from "@/test/team";
+import { linked, deployed } from "@/test/production";
 
-const server: Server = {
-  id: "srv",
-  name: "srv",
-  provider: null,
-  ip: "203.0.113.1",
-  status: "ready",
-  providerServerId: null,
-  integrationId: null,
-  provisioningIntegrationId: null,
-  providerSshKeyId: null,
-  username: null,
-  port: 22,
-  password: null,
-  sudoPassword: null,
-  initialPrivateKey: null,
-  initialAgentPublicKey: null,
-  managedUsername: "deploy",
-  managedPrivateKey: null,
-  managedPublicKey: null,
-  adminPrivateKey: null,
-  adminPublicKey: null,
-  tunnel: null,
-  dnsProviders: [{ provider: "cloudflare", zone: "example.org" }],
-  createdAt: "2026-09-27T00:00:00Z",
-};
-
-const team: Team = {
-  id: "team",
-  name: "Team",
-  description: null,
-  topicId: null,
-  integrations: [],
-  servers: [server],
-  deploymentSites: [],
-  members: [],
-  memberCount: 1,
-  role: "admin",
-  rotationRequired: false,
-  blockedSiteSecrets: [],
-  createdAt: "2026-09-27T00:00:00Z",
-  updatedAt: "2026-09-27T00:00:00Z",
-};
-
-const project: Project = {
-  id: "project",
-  path: "/work/app",
-  name: "app",
-  local_url: "https://app.dev.localhost",
-  runtime: "php",
-  php_version: "default",
-  watched_directory_id: null,
-  mode: "native",
-  mode_notice_acknowledged: false,
-  sharing_password: null,
-  sharing_password_hash: null,
-  container_port: null,
-  octane_port: null,
-  octane_admin_port: null,
-  container_born_on: false,
-  octane: false,
-  created_at: "2026-09-27T00:00:00Z",
-  updated_at: "2026-09-27T00:00:00Z",
-};
-
-/** What `link_http_site` answers when the server holds no token for the zone. */
-const TOKEN_MISSING: AppError = {
-  kind: "dns01TokenMissing",
-  message:
-    "This server holds no {{provider}} DNS-01 token for the zone {{zone}}; deposit one first",
-  args: { provider: "Cloudflare", zone: "example.com" },
-};
-
-/** What it answers when the linking device has no ACME email. */
-const EMAIL_MISSING: AppError = {
-  kind: "dns01AcmeEmailMissing",
-  message: "DNS-01 needs the ACME email, set it in the settings first",
-  args: {},
-};
-
-afterEach(async () => {
+afterEach(() => {
   cleanup();
   clearMocks();
-  // The translator outlives a test.
-  await i18n.changeLanguage("en");
 });
-
-/**
- * The section under a mocked IPC whose `link_http_site` answers `link`, and
- * whose team, read again once a link settles, holds the sites it linked.
- */
-async function renderSection(link: () => unknown, language = "en") {
-  const calls: Record<string, unknown>[] = [];
-  const linked: DeploymentSite[] = [];
-  mockIPC((cmd, args) => {
-    switch (cmd) {
-      case "link_http_site": {
-        calls.push(args as Record<string, unknown>);
-        const site = link() as DeploymentSite | null;
-        if (site) linked.push(site);
-        return site;
-      }
-      case "list_http_sites":
-        return [];
-      case "resolve_current_team":
-        return { ...team, deploymentSites: linked };
-      case "list_projects":
-        return [project];
-      default:
-        return null;
-    }
+async function renderSection(remote = false) {
+  const { calls } = mockCommands({
+    prepareProductionProxy: () => {
+      throw new Error("offline");
+    },
+    listHttpSites: () => [deployed],
   });
   const client = testQueryClient();
-  client.setQueryData(teamKeys.currentTeam(), team);
-  client.setQueryData(projectKeys.list(), [project]);
-  client.setQueryData(["http-sites", team.id, server.id], []);
-  const { container } = await renderWithProviders(<ServerSitesSection server={server} />, {
-    client,
-    language,
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [linked],
   });
-  return { calls, container };
+  client.setQueryData(projectKeys.list(), remote ? [] : [project]);
+  client.setQueryData(siteQuery(team.id, server.id).queryKey, [deployed]);
+  await renderWithProviders(withRouter(<ServerSitesSection server={server} />), { client });
+  return { calls };
 }
-
-/** Fills the link form by its fields, whatever the language of the app. */
-function fillSite(container: HTMLElement, dns01: boolean) {
-  const fill = (id: string, value: string) =>
-    fireEvent.change(container.querySelector(`#${id}`)!, { target: { value } });
-  fill("deploy-project", project.id);
-  fill("deploy-site", "my-app");
-  fill("deploy-domain", "app.example.com");
-  fill("deploy-repository", "ghcr.io/acme/app");
-  if (dns01) fireEvent.click(container.querySelector("#deploy-dns01")!);
-  fireEvent.submit(container.querySelector("form")!);
-}
-
-const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
-
-describe("ServerSitesSection", () => {
-  test("links a site without DNS-01 unless it is chosen", async () => {
-    const { calls, container } = await renderSection(() => null);
-    expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
-    fillSite(container, false);
-
-    await waitFor(() => expect(calls.length).toBe(1));
-    expect(calls[0].dns01).toBe(false);
-    expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+test("server is read-only for sites and preserves proxy preparation", async () => {
+  const { calls } = await renderSection();
+  const link = screen.getByRole("link", { name: "Production · app.example.com" });
+  expect(link.getAttribute("href")).toContain("/projects/project?space=production&site=site");
+  screen.getByText("bbbbbbb");
+  expect(screen.queryByText("Deploy image") === null).toBe(true);
+  expect(screen.queryByText("Unlink site") === null).toBe(true);
+  fireEvent.click(screen.getByText("Prepare the production proxy"));
+  const image = screen.getByLabelText("Fadogen Caddy image");
+  fireEvent.change(image, { target: { value: "  " } });
+  expect(button("Prepare proxy").hasAttribute("disabled")).toBe(true);
+  const ref = "ghcr.io/example/caddy@sha256:" + "a".repeat(64);
+  fireEvent.change(image, { target: { value: ref } });
+  click("Prepare proxy");
+  await screen.findByRole("alert");
+  expect(calls[0]).toEqual({
+    command: "prepareProductionProxy",
+    args: { serverId: server.id, image: ref },
   });
+});
 
-  test("sends the DNS-01 opt-in apart from the site request", async () => {
-    const { calls, container } = await renderSection(() => null);
-    fillSite(container, true);
+test("team sites without a local checkout still open production controls", async () => {
+  await renderSection(true);
+  click("Production · app.example.com");
+  button("Generate workflow");
+  click("Back to sites");
+  expect(document.activeElement === button("Production · app.example.com")).toBe(true);
+});
 
-    await waitFor(() => expect(calls.length).toBe(1));
-    expect(calls[0].dns01).toBe(true);
-    expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+test("a blocked site reports the current cause and disappears after recovery", async () => {
+  mockCommands();
+  const view = (blockedSiteSecrets: Team["blockedSiteSecrets"]) => (
+    <SiteSecretsBlockedNotice team={{ ...team, deploymentSites: [linked], blockedSiteSecrets }} />
+  );
+  const { rerender } = await renderWithProviders(
+    view([{ siteId: linked.id, reason: "recoveryRequired" }]),
+  );
+  expect(screen.getByRole("status").textContent).toContain("A member removal");
+  expect(screen.getByRole("status").textContent).toContain(linked.configuration.domain);
+  rerender(view([{ siteId: linked.id, reason: "concurrentIssuances" }]));
+  expect(screen.getByRole("status").textContent).toContain("Two devices");
+  rerender(view([]));
+  expect(screen.queryByRole("status") === null).toBe(true);
+});
+
+test("a preview environment reports its previews instead of a deployment", async () => {
+  const environment = { ...linked, id: "env", environment: "preview" as const };
+  const preview = { ...deployed, id: "env-pr-7", domain: "pr-7.example.com" };
+  mockCommands();
+  const client = testQueryClient();
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [environment],
   });
-
-  // In English an untranslated kind would still show the backend's own
-  // sentence: French tells the translated refusal apart.
-  test("states in the form, in the language of the app, why DNS-01 was refused", async () => {
-    await i18n.changeLanguage("fr");
-    const { container } = await renderSection(() => {
-      throw TOKEN_MISSING;
-    }, "fr");
-    fillSite(container, true);
-
-    await waitFor(() =>
-      expect(
-        screen.queryByText(/aucun jeton DNS-01 Cloudflare pour la zone example\.com/) !== null,
-      ).toBe(true),
-    );
-  });
-
-  test("states a refusal without arguments in the language of the app", async () => {
-    await i18n.changeLanguage("fr");
-    const { container } = await renderSection(() => {
-      throw EMAIL_MISSING;
-    }, "fr");
-    fillSite(container, true);
-
-    await waitFor(() => expect(screen.queryByText(/e-mail ACME/) !== null).toBe(true));
-  });
-
-  test("shows the DNS-01 binding of a linked site", async () => {
-    const linked: DeploymentSite = {
-      id: "site",
-      serverId: server.id,
-      environment: "production",
-      projectName: "app",
-      configuration: {
-        id: "my-app",
-        projectId: project.id,
-        domain: "app.example.com",
-        repository: "ghcr.io/acme/app",
-        containerPort: 8080,
-        bluePort: 18080,
-        greenPort: 18081,
-        healthPath: "/ready",
-        dns01: { provider: "cloudflare", zone: "example.com", acmeEmail: "ops@example.com" },
-      },
-      removalRequested: false,
-      removed: false,
-      createdAt: "2026-09-27T00:00:00Z",
-    };
-    const { container } = await renderSection(() => linked);
-    fillSite(container, true);
-
-    await waitFor(() =>
-      expect(screen.queryByText("DNS-01 · cloudflare · example.com") !== null).toBe(true),
-    );
-  });
+  client.setQueryData(projectKeys.list(), []);
+  client.setQueryData(siteQuery(team.id, server.id).queryKey, [preview]);
+  await renderWithProviders(withRouter(<ServerSitesSection server={server} />), { client });
+  screen.getByText(/Pull request previews · 1 preview running/);
+  expect(screen.queryByText("Not deployed yet.") === null).toBe(true);
+  click("Production · " + environment.configuration.domain);
+  screen.getByRole("heading", { name: "Pull request previews" });
+  screen.getByRole("list", { name: "Previews" });
 });

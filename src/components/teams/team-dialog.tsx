@@ -1,3 +1,4 @@
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useNavigate } from "@tanstack/react-router";
@@ -82,8 +83,10 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
     });
   });
 
+  const busy = createTeam.isPending || updateTeam.isPending;
+  const close = useGuardedDialogClose(busy, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={() => onOpenChange(false)}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
         <form
           onSubmit={(e) => {
@@ -100,7 +103,7 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-4 py-4">
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4 py-4">
             <form.AppField
               name="name"
               children={(field) => (
@@ -120,10 +123,10 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
             />
 
             <FormError message={serverError} />
-          </div>
+          </fieldset>
 
           <DialogFooter>
-            <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>
+            <Button variant="outline" type="button" disabled={busy} onClick={close}>
               {t("Cancel")}
             </Button>
             <form.Subscribe

@@ -1,3 +1,4 @@
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
@@ -12,7 +13,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
 import { getErrorMessage } from "@/lib/utils";
 import { useUpdateMember } from "@/hooks/queries/use-teams";
@@ -78,8 +78,10 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
     });
   });
 
+  const busy = updateMember.isPending;
+  const close = useGuardedDialogClose(busy, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={() => onOpenChange(false)}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
         <form
           onSubmit={(e) => {
@@ -92,7 +94,7 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
             <DialogDescription>{t("Edit the member information.")}</DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-4 py-4">
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4 py-4">
             <form.AppField
               name="name"
               children={(field) => (
@@ -107,25 +109,25 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
             <form.Field
               name="role"
               children={(field) => (
-                <RoleSelector value={field.state.value} onChange={field.handleChange} />
+                <RoleSelector
+                  disabled={busy}
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                />
               )}
             />
 
             <FormError message={serverError} />
-          </div>
+          </fieldset>
 
           <DialogFooter>
-            <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? t("Saving...") : t("Save")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={close}
+                label={t("Save")}
+                loadingLabel={t("Saving...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

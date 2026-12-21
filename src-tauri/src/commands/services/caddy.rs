@@ -41,7 +41,6 @@ async fn start_fpm_and_caddy(
 
 /// Starts the Caddy web server.
 #[tauri::command]
-#[specta::specta]
 pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
     *state.caddy.startup_error.write().await = None;
@@ -56,7 +55,6 @@ pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Stops the Caddy web server and all PHP-FPM processes.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
     info!("[Caddy] Stop requested...");
 
@@ -79,7 +77,6 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Reloads the Caddy configuration.
 #[tauri::command]
-#[specta::specta]
 pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
     if state.caddy.running.read().await.is_none() {
         return Err(ServiceError::NotRunning("Caddy".into()).into());
@@ -90,7 +87,6 @@ pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Gets the current Caddy status including any startup error.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusResponse> {
     let caddy = state.caddy.running.read().await;
     let startup_error = state.caddy.startup_error.read().await;
@@ -109,7 +105,6 @@ pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusR
 
 /// Reconciles a single project's Caddyfile and reloads Caddy if needed.
 #[tauri::command]
-#[specta::specta]
 pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -> Result<()> {
     if reconcile_project_internal(&state.db, &project_id).await? {
         reload_if_running(&state.caddy.running).await?;
@@ -119,7 +114,6 @@ pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -
 
 /// Reconciles all projects' Caddyfiles and reloads Caddy if needed.
 #[tauri::command]
-#[specta::specta]
 pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
     if reconcile_all_projects_internal(&state.db).await? {
         reload_if_running(&state.caddy.running).await?;
@@ -129,7 +123,6 @@ pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
 
 /// Gets the buffered Caddy logs.
 #[tauri::command]
-#[specta::specta]
 pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
     crate::domain::services::singleton::get_logs(&state.caddy.logs)
 }
@@ -139,7 +132,6 @@ pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
 /// capability of Caddy, which a Caddy replaced by this launch does not carry
 /// yet, and a status read before the replacement would call it ready.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_pki_status(app: tauri::AppHandle) -> PkiStatus {
     use tauri::Manager;
     pki_status_once_settled(
@@ -164,7 +156,6 @@ async fn pki_status_once_settled(
 /// Sets up PKI (generates CA and installs to trust stores).
 /// Caddy/FPM startup is fire-and-forget so the UI is never blocked.
 #[tauri::command]
-#[specta::specta]
 pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     let caddy_binary = crate::infra::paths::caddy_binary_path()?;
     tokio::task::spawn_blocking(move || {

@@ -1,6 +1,8 @@
 mod bootstrap;
 mod events;
 pub(crate) mod lifecycle;
+mod logging;
+mod project_feedback;
 mod tray;
 pub(crate) mod window;
 
@@ -27,6 +29,12 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use crate::shared::events as ev;
 
     tauri_specta::Builder::<tauri::Wry>::new()
+        // A command that fails resolves to `{ status: "error", error }`, the
+        // shape the frontend reads, where the default rejects the promise.
+        .error_handling(tauri_specta::ErrorHandlingMode::Result)
+        // Adds `mockCommands`, which the frontend tests stub the backend with. The
+        // app never calls it, so the bundler leaves it out of the build.
+        .mocks()
         .commands(tauri_specta::collect_commands![
             // App commands
             crate::commands::app::consume_initial_minimize,
@@ -146,6 +154,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::datastore::get_service_credentials,
             // Cloudflared tunnel commands
             crate::commands::services::cloudflared::start_quick_tunnel,
+            crate::commands::services::cloudflared::local_vite_assets,
             crate::commands::services::cloudflared::stop_quick_tunnel,
             crate::commands::services::cloudflared::get_tunnel_status,
             crate::commands::services::cloudflared::get_all_tunnel_statuses,
@@ -157,12 +166,26 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::list_projects,
             crate::commands::projects::get_project,
             crate::commands::projects::update_project,
+            crate::commands::projects::detect_project_server,
+            crate::commands::projects::get_compiler,
+            crate::commands::projects::prepare_project_rust,
+            crate::commands::projects::prepare_project_go,
+            crate::commands::project_processes::project_activity,
+            crate::commands::project_processes::project_processes,
+            crate::commands::project_processes::project_proxy_notice,
+            crate::commands::project_processes::manual_processes,
+            crate::commands::project_processes::save_project_process,
+            crate::commands::project_processes::remove_project_process,
+            crate::commands::project_processes::start_project_processes,
+            crate::commands::project_processes::stop_project_processes,
+            crate::commands::projects::prepare_laravel_cli,
             crate::commands::projects::set_project_octane,
             crate::commands::services::native_octane::get_native_octane_state,
             crate::commands::services::native_octane::restart_native_octane_server,
             crate::commands::projects::acknowledge_project_mode_notice,
             crate::commands::projects::delete_project,
             crate::commands::projects::check_project_name_available,
+            crate::commands::projects::create_laravel_cli_project,
             crate::commands::projects::create_laravel_project,
             crate::commands::projects::create_symfony_project,
             // GitHub commands
@@ -307,7 +330,17 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new(tray::macos::ARG)) {
+            let show = args.next().ok_or("Missing Show label")?;
+            let quit = args.next().ok_or("Missing Quit label")?;
+            return tray::macos::run(show.to_string_lossy().into(), quit.to_string_lossy().into());
+        }
+    }
+    let _ = fix_path_env::fix();
     let specta_builder = build_specta_builder();
 
     #[cfg(debug_assertions)]
@@ -316,40 +349,43 @@ pub fn run() {
             specta_typescript::Typescript::default(),
             "../src/bindings.ts",
         )
-        .expect("Failed to export typescript bindings");
+        .map_err(|error| format!("Failed to export TypeScript bindings: {error}"))?;
 
+    let mut logger = tauri_plugin_log::Builder::new()
+        .targets([tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Stdout,
+        )])
+        .level(log::LevelFilter::Debug)
+        .level_for("h2", log::LevelFilter::Warn)
+        .level_for("hyper", log::LevelFilter::Warn)
+        .level_for("hyper_util", log::LevelFilter::Warn)
+        .level_for("tracing", log::LevelFilter::Error)
+        .level_for("rustls", log::LevelFilter::Warn)
+        .level_for("reqwest", log::LevelFilter::Warn)
+        .level_for("tao", log::LevelFilter::Warn)
+        .level_for("sqlx", log::LevelFilter::Warn)
+        .level_for("iroh", log::LevelFilter::Error)
+        .level_for("iroh_gossip", log::LevelFilter::Error)
+        .level_for("iroh_relay", log::LevelFilter::Error)
+        .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
+        .level_for("hickory_proto", log::LevelFilter::Error)
+        .level_for("hickory_resolver", log::LevelFilter::Error)
+        .level_for("netlink_packet_route", log::LevelFilter::Error)
+        .level_for("portmapper", log::LevelFilter::Error)
+        .level_for("igd_next", log::LevelFilter::Error)
+        .level_for("i18n_embed", log::LevelFilter::Error)
+        .level_for("keyring", log::LevelFilter::Error);
+    if cfg!(debug_assertions) {
+        let requested = std::env::var("FADOGEN_IROH_LOG").ok();
+        for (target, level) in logging::transport_levels(requested.as_deref()) {
+            logger = logger.level_for(target, level);
+        }
+    }
     let builder = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .targets([tauri_plugin_log::Target::new(
-                    tauri_plugin_log::TargetKind::Stdout,
-                )])
-                .level(log::LevelFilter::Debug)
-                .level_for("h2", log::LevelFilter::Warn)
-                .level_for("hyper", log::LevelFilter::Warn)
-                .level_for("hyper_util", log::LevelFilter::Warn)
-                .level_for("tracing", log::LevelFilter::Error)
-                .level_for("rustls", log::LevelFilter::Warn)
-                .level_for("reqwest", log::LevelFilter::Warn)
-                .level_for("tao", log::LevelFilter::Warn)
-                .level_for("sqlx", log::LevelFilter::Warn)
-                .level_for("iroh", log::LevelFilter::Error)
-                .level_for("iroh_gossip", log::LevelFilter::Error)
-                .level_for("iroh_relay", log::LevelFilter::Error)
-                .level_for("iroh_quinn", log::LevelFilter::Error)
-                .level_for("iroh_quinn_proto", log::LevelFilter::Error)
-                .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
-                .level_for("hickory_proto", log::LevelFilter::Error)
-                .level_for("hickory_resolver", log::LevelFilter::Error)
-                .level_for("netlink_packet_route", log::LevelFilter::Error)
-                .level_for("portmapper", log::LevelFilter::Error)
-                .level_for("igd_next", log::LevelFilter::Error)
-                .level_for("i18n_embed", log::LevelFilter::Error)
-                .level_for("keyring", log::LevelFilter::Error)
-                .build(),
-        )
+        .plugin(logger.build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -363,7 +399,10 @@ pub fn run() {
     builder
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
-            specta_builder.mount_events(app);
+            if cfg!(debug_assertions) {
+                logging::install();
+            }
+            specta_builder.mount_events(app)?;
             bootstrap::setup(app)
         })
         .on_window_event(|_window, _event| {
@@ -379,27 +418,32 @@ pub fn run() {
             }
         })
         .build({
-            let mut context = tauri::generate_context!();
+            // Each block below takes the context by value and gives it back, so
+            // that a release build for Windows or macOS, where neither applies,
+            // holds no binding that is mutable for nothing.
+            let context = tauri::generate_context!();
             #[cfg(debug_assertions)]
-            {
+            let context = {
+                let mut context = context;
                 let config = context.config_mut();
                 config.identifier = "app.fadogen.app.dev".into();
                 config.product_name = Some("Fadogen Dev".into());
                 config.main_binary_name = Some("fadogen-dev".into());
-            }
+                context
+            };
             #[cfg(target_os = "linux")]
-            {
+            let context = {
+                let mut context = context;
                 let config = context.config_mut();
                 if let Some(win) = config.app.windows.first_mut() {
-                    win.transparent = false;
                     win.visible = true;
                     win.title_bar_style = tauri::utils::TitleBarStyle::Visible;
                     win.hidden_title = false;
                 }
-            }
+                context
+            };
             context
-        })
-        .expect("error building tauri application")
+        })?
         .run(|app_handle, event| match &event {
             tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
                 api.prevent_exit();
@@ -415,4 +459,5 @@ pub fn run() {
             }
             _ => {}
         });
+    Ok(())
 }

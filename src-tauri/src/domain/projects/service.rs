@@ -2,8 +2,9 @@
 
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
-use super::model::{CreateProjectRequest, Project, WatchedDirectory};
+use super::model::{CreateProjectRequest, Project};
 use super::repository::{SqliteProjectRepository, SqliteWatchedDirectoryRepository};
+use super::server::ProjectServer;
 use crate::domain::projects::DevMode;
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::services::php::{self, RunningFpm};
@@ -15,9 +16,10 @@ use log::warn;
 type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
+
+mod watched;
 
 /// Held by each rewrite of the shim's index across the read of the rows
 /// and the write of the file. Every change to the rows asks for a rewrite
@@ -56,9 +58,28 @@ impl ProjectService {
         self.project_repo.get_all().await
     }
 
+    /// The UI can reveal all entries, including unrecognized folders.
+    pub async fn list_entries(&self) -> Result<Vec<super::listing::ProjectListEntry>> {
+        self.project_repo.list_entries().await
+    }
+
     /// Gets a project by ID.
     pub async fn get_project(&self, id: &str) -> Result<Project> {
         self.project_repo.get_by_id(id).await
+    }
+
+    pub async fn detect_server(&self, id: &str) -> Result<Project> {
+        self.project_repo.detect_server(id).await
+    }
+
+    /// Records the server the files of a project name now, `None` when it
+    /// keeps the one it has.
+    pub async fn identify_server(
+        &self,
+        id: &str,
+        server: ProjectServer,
+    ) -> Result<Option<Project>> {
+        self.project_repo.identify_server(id, server).await
     }
 
     /// Gets a project by path if it exists.
@@ -95,6 +116,19 @@ impl ProjectService {
 
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
+        self.register(request, None).await
+    }
+
+    /// Laravel and Symfony reserve their hostname before their entry point exists.
+    pub async fn reserve_php_project(&self, request: CreateProjectRequest) -> Result<Project> {
+        self.register(request, Some(ProjectServer::Php)).await
+    }
+
+    async fn register(
+        &self,
+        request: CreateProjectRequest,
+        server: Option<ProjectServer>,
+    ) -> Result<Project> {
         if self
             .project_repo
             .get_by_path(&request.path)
@@ -106,10 +140,18 @@ impl ProjectService {
 
         let local_url = self.unique_local_url(&request.name).await?;
 
-        let project = self
-            .project_repo
-            .create(request, &local_url, VERSION_DEFAULT)
-            .await?;
+        let project = match server {
+            Some(kind) => {
+                self.project_repo
+                    .create_with_server(request, &local_url, VERSION_DEFAULT, kind)
+                    .await?
+            }
+            None => {
+                self.project_repo
+                    .create(request, &local_url, VERSION_DEFAULT)
+                    .await?
+            }
+        };
         // A Native project in the tree of a Container one keeps its
         // terminal on the host from its first run.
         self.rewrite_project_index().await;
@@ -171,152 +213,6 @@ impl ProjectService {
         }
     }
 
-    /// Lists the projects registered under one watched directory.
-    pub async fn projects_of_watched_directory(
-        &self,
-        watched_dir_id: &str,
-    ) -> Result<Vec<Project>> {
-        self.project_repo
-            .get_by_watched_directory(watched_dir_id)
-            .await
-    }
-
-    /// Lists all watched directories.
-    pub async fn list_watched_directories(&self) -> Result<Vec<WatchedDirectory>> {
-        self.watched_dir_repo.get_all().await
-    }
-
-    /// Creates a new watched directory.
-    pub async fn create_watched_directory(&self, path: &str) -> Result<WatchedDirectory> {
-        if let Some(existing) = self.watched_dir_repo.get_by_path(path).await? {
-            return Ok(existing);
-        }
-
-        self.watched_dir_repo.create(path).await
-    }
-
-    /// Deletes a watched directory and removes associated Caddyfiles.
-    /// Returns the deleted projects so the caller can emit events and tear down
-    /// per-project resources (e.g. tunnels) from a single authoritative set.
-    pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<Project>> {
-        let projects = self.project_repo.get_by_watched_directory(id).await?;
-
-        // Every tombstone is staged BEFORE any teardown: one failed write
-        // refuses the whole deletion while every project is still fully
-        // operational. The Caddyfiles only go AFTER the rows commit, like
-        // the single deletion (review of PR #63).
-        for project in &projects {
-            write_deletion_tombstone(project)?;
-        }
-
-        self.watched_dir_repo.delete(id).await?;
-        // Removed AGAIN after the rows committed, like the single deletion:
-        // an overlapping container gesture can have recreated a Caddyfile
-        // while a row still existed (review of PR #63).
-        for project in &projects {
-            if let Err(e) = caddy::remove_project_caddyfile(project) {
-                warn!(
-                    "[Projects] Failed to remove Caddyfile for '{}': {}",
-                    project.name, e
-                );
-            }
-        }
-        // Like the single deletion: terminals in these trees run their PHP
-        // on the host again before the orphan sweep removes their pods.
-        self.rewrite_project_index().await;
-        Ok(projects)
-    }
-
-    /// Scans a directory and creates projects for each valid subdirectory.
-    pub async fn scan_directory_for_projects(
-        &self,
-        watched_dir_id: &str,
-        watched_path: &Path,
-    ) -> Result<Vec<Project>> {
-        let mut projects = Vec::new();
-
-        let path_owned = watched_path.to_path_buf();
-        let candidates: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
-            let mut result = Vec::new();
-            let entries = std::fs::read_dir(&path_owned)?;
-            for entry in entries {
-                let entry = entry?;
-                let metadata = entry.metadata()?;
-                if !metadata.is_dir() {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') {
-                    continue;
-                }
-                let path_str = entry.path().display().to_string();
-                result.push((name, path_str));
-            }
-            Ok::<_, std::io::Error>(result)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
-
-        for (name, path_str) in candidates {
-            if self.project_repo.get_by_path(&path_str).await?.is_some() {
-                continue;
-            }
-
-            let request = CreateProjectRequest {
-                name,
-                path: path_str,
-                watched_directory_id: Some(watched_dir_id.to_string()),
-                // A project the watcher discovers is born native: the
-                // Container mode is always a deliberate gesture (ADR 0025).
-                mode: crate::domain::projects::DevMode::Native,
-                container_born_on: false,
-                octane: false,
-            };
-
-            match self.create_project(request).await {
-                Ok(project) => projects.push(project),
-                Err(e) => {
-                    log::warn!("Failed to create project: {}", e);
-                }
-            }
-        }
-
-        Ok(projects)
-    }
-
-    /// Checks if a project name is available in the given watched directory.
-    ///
-    /// Returns `true` if the name can be used (no conflict in DB or filesystem).
-    pub async fn check_project_name_available(
-        &self,
-        watched_directory_id: &str,
-        project_name: &str,
-    ) -> Result<bool> {
-        let dir = self
-            .watched_dir_repo
-            .get_by_id(watched_directory_id)
-            .await?
-            .ok_or_else(|| {
-                ProjectError::NotFound(format!(
-                    "Watched directory not found: {}",
-                    watched_directory_id
-                ))
-            })?;
-
-        let full_path = std::path::PathBuf::from(&dir.path).join(project_name);
-        let path_str = full_path.display().to_string();
-
-        if self.project_repo.get_by_path(&path_str).await?.is_some() {
-            return Ok(false);
-        }
-
-        let exists = tokio::task::spawn_blocking(move || full_path.exists())
-            .await
-            .map_err(std::io::Error::other)?;
-
-        Ok(!exists)
-    }
-
     /// The first local URL no project uses yet, its hostname sanitized from
     /// the name and suffixed -2, -3, etc. on collision.
     async fn unique_local_url(&self, base_name: &str) -> Result<String> {
@@ -333,81 +229,6 @@ impl ProjectService {
         }
 
         Err(ProjectError::HostnameCollision(base_name.to_string()))
-    }
-
-    /// Removes projects whose path no longer exists on the filesystem, and
-    /// returns them.
-    pub async fn cleanup_missing_projects(&self) -> Result<Vec<Project>> {
-        let projects = self.project_repo.get_all().await?;
-        let mut removed = Vec::new();
-
-        for project in projects
-            .into_iter()
-            .filter(|p| !Path::new(&p.path).exists())
-        {
-            log::info!(
-                "[Projects] Removing missing project '{}': {}",
-                project.name,
-                project.path
-            );
-            match self.delete_project(&project.id).await {
-                Ok(()) => removed.push(project),
-                Err(e) => warn!(
-                    "[Projects] Failed to delete project '{}': {}",
-                    project.name, e
-                ),
-            }
-        }
-
-        Ok(removed)
-    }
-
-    /// Scans all watched directories for new projects.
-    pub async fn scan_all_watched_directories(&self) -> Result<Vec<Project>> {
-        let dirs = self.watched_dir_repo.get_all().await?;
-        let mut all_projects = Vec::new();
-
-        for dir in dirs {
-            let path = Path::new(&dir.path);
-            if !path.exists() {
-                continue;
-            }
-
-            match self.scan_directory_for_projects(&dir.id, path).await {
-                Ok(projects) => all_projects.extend(projects),
-                Err(e) => log::warn!("[Projects] Failed to scan '{}': {}", dir.path, e),
-            }
-        }
-
-        Ok(all_projects)
-    }
-
-    /// Removes watched directories whose path no longer exists on the
-    /// filesystem, and returns the count of directories and the projects
-    /// removed with them.
-    pub async fn cleanup_missing_watched_directories(&self) -> Result<(usize, Vec<Project>)> {
-        let dirs = self.watched_dir_repo.get_all().await?;
-        let mut removed = 0;
-        let mut projects = Vec::new();
-
-        for dir in dirs.into_iter().filter(|d| !Path::new(&d.path).exists()) {
-            log::info!(
-                "[Projects] Removing missing watched directory: {}",
-                dir.path
-            );
-            match self.delete_watched_directory(&dir.id).await {
-                Ok(deleted) => {
-                    removed += 1;
-                    projects.extend(deleted);
-                }
-                Err(e) => warn!(
-                    "[Projects] Failed to delete watched directory '{}': {}",
-                    dir.path, e
-                ),
-            }
-        }
-
-        Ok((removed, projects))
     }
 }
 
@@ -439,7 +260,7 @@ pub async fn on_project_registered(
     // A container project runs PHP in its pod and owes the native FPM
     // nothing (ADR 0025).
     if project.mode == DevMode::Native
-        && project.runtime.is_php()
+        && !project.server.is_compiled()
         && project.php_version != VERSION_DEFAULT
         && let Err(e) = php::start_fpm_internal(&project.php_version, running_fpm).await
     {
@@ -550,6 +371,28 @@ mod tests {
             .await
             .expect("create project");
         slug_from_local_url(&project).expect("a generated local URL")
+    }
+
+    #[sqlx::test]
+    async fn php_generation_reserves_a_php_project_before_scaffolding(pool: SqlitePool) {
+        let service = ProjectService::new(pool);
+        let parent = tempfile::tempdir().unwrap();
+        let project = service
+            .reserve_php_project(CreateProjectRequest {
+                name: "shop".into(),
+                path: parent.path().join("shop").display().to_string(),
+                watched_directory_id: None,
+                mode: DevMode::Native,
+                container_born_on: false,
+                octane: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(project.server, ProjectServer::Php);
+        assert_eq!(
+            service.get_project(&project.id).await.unwrap().server,
+            ProjectServer::Php
+        );
     }
 
     #[sqlx::test]

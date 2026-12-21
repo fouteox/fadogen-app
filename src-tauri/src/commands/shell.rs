@@ -11,7 +11,6 @@ use crate::error::Result;
 /// startup setup has run: a file that now holds its line, and the uncovered
 /// shell the user said was done, are left out.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_shell_warnings(state: State<'_, AppState>) -> Result<Vec<ShellWarning>> {
     let warnings = startup_warnings(&state).await;
     let dismissed = repository::get_dismissed_uncovered_shell(&state.db).await?;
@@ -21,7 +20,6 @@ pub async fn get_shell_warnings(state: State<'_, AppState>) -> Result<Vec<ShellW
 /// Records that the user added the line for their uncovered login shell,
 /// which hides its warning until the login shell changes.
 #[tauri::command]
-#[specta::specta]
 pub async fn dismiss_uncovered_shell(state: State<'_, AppState>) -> Result<()> {
     let warnings = startup_warnings(&state).await;
     if let Some(shell) = shell::uncovered_shell(&warnings) {

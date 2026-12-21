@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { LaravelExtensionsSection } from "./laravel-extensions-section";
+import { LaravelCliSection } from "./laravel-cli-section";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { useServiceQueries } from "@/hooks/queries/use-datastore";
-import { toast } from "sonner";
 import { events } from "@/bindings";
 import type {
   CreateLaravelProjectRequest,
@@ -15,12 +16,16 @@ import type {
   ServiceType,
 } from "@/types";
 import { Toolbar } from "@/components/toolbar";
-import { GlassIconButton } from "@/components/glass-icon-button";
+import { ErrorBanner } from "@/components/error-banner";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
-import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/queries/use-projects";
+import {
+  useCreateLaravelCliProject,
+  useCreateLaravelProject,
+  useCreateSymfonyProject,
+} from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useVpNodeVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
@@ -30,6 +35,9 @@ import {
   projectFormOpts,
   projectCreationRefinedSchema,
   Framework,
+  isCompiledLaravel,
+  usesPhpCli,
+  toLaravelCliRequest,
   type ProjectCreationFormValues,
 } from "@/lib/schemas/project-creation";
 import {
@@ -132,9 +140,12 @@ interface PendingCreation {
 export function NewProjectPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const createCliMutation = useCreateLaravelCliProject();
   const createLaravelMutation = useCreateLaravelProject();
   const createSymfonyMutation = useCreateSymfonyProject();
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const [creationError, setCreationError] = useState<string | null>(null);
   const [generationProgress, setGenerationProgress] = useState<ProjectGenerationProgress | null>(
     null,
   );
@@ -163,7 +174,8 @@ export function NewProjectPage() {
   // Listen for generation progress events
   useEffect(() => {
     const unlisten = events.projectGenerationProgress.listen((event) => {
-      setGenerationProgress(event.payload);
+      // A late event must not hide the form after a failed creation.
+      setGenerationProgress((current) => (current ? event.payload : null));
     });
     return () => {
       void unlisten.then((fn) => fn());
@@ -185,6 +197,7 @@ export function NewProjectPage() {
       setOutdatedServices(null);
       setPendingCreation(null);
 
+      setCreationError(null);
       setGenerationProgress({
         step: "creatingProject",
         progress: 0,
@@ -203,10 +216,15 @@ export function NewProjectPage() {
         onError: (error: Error) => {
           setGenerationProgress(null);
           setShowLogs(true);
-          toast.error(getErrorMessage(error, t("An error occurred. Please try again.")));
+          setCreationError(getErrorMessage(error, t("An error occurred. Please try again.")));
         },
       };
-      if (values.framework === Framework.symfony) {
+      if (isCompiledLaravel(values.framework) || usesPhpCli(values)) {
+        createCliMutation.mutate(
+          toLaravelCliRequest(values, toOutdatedDatastoreChoices(outdatedChoices)),
+          mutationCallbacks,
+        );
+      } else if (values.framework === Framework.symfony) {
         createSymfonyMutation.mutate(
           toCreateSymfonyRequest(values, outdatedChoices),
           mutationCallbacks,
@@ -218,7 +236,7 @@ export function NewProjectPage() {
         );
       }
     },
-    [createLaravelMutation, createSymfonyMutation, navigate, t],
+    [createCliMutation, createLaravelMutation, createSymfonyMutation, navigate, t],
   );
 
   const handleSubmit = useCallback(
@@ -270,6 +288,14 @@ export function NewProjectPage() {
       onSubmit: projectCreationRefinedSchema,
     },
     onSubmit: handleSubmit,
+    onSubmitInvalid: () => {
+      // Wait until the fields have rendered their validation messages.
+      requestAnimationFrame(() => {
+        const first = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+        first?.focus({ preventScroll: true });
+        first?.scrollIntoView({ block: "center" });
+      });
+    },
   });
 
   const stepLabel = useStepLabel(generationProgress?.step ?? "");
@@ -288,9 +314,11 @@ export function NewProjectPage() {
               })}
             </p>
           )}
-          <h2 className="text-lg font-medium">{stepLabel}</h2>
+          <h2 role="status" className="text-lg font-medium">
+            {stepLabel}
+          </h2>
           <div className="w-full max-w-lg space-y-3">
-            <Progress value={generationProgress.progress} />
+            <Progress aria-label={stepLabel} value={generationProgress.progress} />
             <p className="text-muted-foreground text-center text-xs">
               {Math.round(generationProgress.progress)}%
             </p>
@@ -301,6 +329,7 @@ export function NewProjectPage() {
             variant="ghost"
             size="sm"
             onClick={() => setShowLogs((prev) => !prev)}
+            aria-expanded={showLogs}
             className="mb-2 gap-1"
           >
             {showLogs ? (
@@ -316,7 +345,7 @@ export function NewProjectPage() {
             )}
           </Button>
           {showLogs && (
-            <div className="h-48">
+            <div className="flex h-48">
               <LogsViewer logs={generationLogs} title={t("Build output")} />
             </div>
           )}
@@ -332,21 +361,42 @@ export function NewProjectPage() {
         showBack
         actions={
           <form.Subscribe
-            selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-            children={({ canSubmit, isSubmitting }) => (
-              <GlassIconButton
-                onClick={() => form.handleSubmit()}
-                disabled={!canSubmit || isSubmitting}
+            selector={(s) => s.isSubmitting || s.isFieldsValidating}
+            children={(busy) => (
+              <Button
                 title={t("Create")}
+                type="submit"
+                form="new-project"
+                size="sm"
+                disabled={busy}
               >
-                <Check className="size-5" />
-              </GlassIconButton>
+                <Check className="size-4" />
+                {t("Create")}
+              </Button>
             )}
           />
         }
       />
-      <div className="flex-1 overflow-y-auto px-2 py-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        {creationError && (
+          <div className="mx-auto mb-5 max-w-3xl space-y-3">
+            <ErrorBanner error={creationError} onDismiss={() => setCreationError(null)} />
+            {generationLogs.length > 0 && (
+              <details open={showLogs} onToggle={(event) => setShowLogs(event.currentTarget.open)}>
+                <summary className="cursor-pointer text-sm font-medium">
+                  {t("Build output")}
+                </summary>
+                <div className="mt-2 flex h-48">
+                  <LogsViewer logs={generationLogs} />
+                </div>
+              </details>
+            )}
+          </div>
+        )}
         <form
+          ref={formRef}
+          id="new-project"
+          className="@container mx-auto max-w-3xl"
           onSubmit={(e) => {
             e.preventDefault();
             form.handleSubmit();
@@ -360,10 +410,17 @@ export function NewProjectPage() {
             />
 
             <form.Subscribe
-              selector={(s) => s.values.framework}
-              children={(framework) => (
+              selector={(s) => [s.values.framework, s.values.generator] as const}
+              children={([framework, generator]) => (
                 <>
-                  {framework === Framework.laravel && (
+                  {framework === Framework.laravel && generator === "cli" && (
+                    <LaravelCliSection form={form} />
+                  )}
+                  {(isCompiledLaravel(framework) ||
+                    (framework === Framework.laravel && generator === "cli")) && (
+                    <LaravelExtensionsSection form={form} />
+                  )}
+                  {framework === Framework.laravel && generator === "fadogen" && (
                     <>
                       <LaravelStarterKitSection form={form} jsAvailability={jsAvailability} />
                       <LaravelFeaturesSection form={form} />

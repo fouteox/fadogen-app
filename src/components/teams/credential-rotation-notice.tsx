@@ -1,6 +1,9 @@
+import { ErrorBanner } from "@/components/error-banner";
+import { getErrorMessage } from "@/lib/utils";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { toast } from "sonner";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ShieldAlert,
@@ -95,7 +98,7 @@ export function CredentialRotationNotice({ team, providers }: CredentialRotation
               return (
                 <li
                   key={integration.id}
-                  className="bg-background flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                  className="bg-background flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
                 >
                   <span className="flex items-center gap-2">
                     {getProviderDisplayName(providers, integration.provider)}
@@ -114,12 +117,30 @@ export function CredentialRotationNotice({ team, providers }: CredentialRotation
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => openUrl(PROVIDER_TOKEN_URLS[integration.provider])}
+                      aria-label={
+                        t("Dashboard") +
+                        " " +
+                        getProviderDisplayName(providers, integration.provider)
+                      }
+                      onClick={() =>
+                        void openUrl(PROVIDER_TOKEN_URLS[integration.provider]).catch(() =>
+                          toast.error(t("Failed to open URL")),
+                        )
+                      }
                     >
                       {t("Dashboard")}
                       <ExternalLink className="size-3" />
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setRotating(integration)}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={
+                        (done ? t("Rotate again") : t("Rotate token")) +
+                        " " +
+                        getProviderDisplayName(providers, integration.provider)
+                      }
+                      onClick={() => setRotating(integration)}
+                    >
                       {done ? t("Rotate again") : t("Rotate token")}
                     </Button>
                   </span>
@@ -145,7 +166,7 @@ export function CredentialRotationNotice({ team, providers }: CredentialRotation
             {rotatingServers.map((server) => (
               <li
                 key={server.id}
-                className="bg-background flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                className="bg-background flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
               >
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{server.name}</span>
@@ -180,6 +201,18 @@ export function CredentialRotationNotice({ team, providers }: CredentialRotation
         </Button>
       </div>
 
+      {acknowledge.error && (
+        <ErrorBanner
+          error={getErrorMessage(acknowledge.error, t("Operation failed"))}
+          onDismiss={acknowledge.reset}
+        />
+      )}
+      {retryRotation.error && (
+        <ErrorBanner
+          error={getErrorMessage(retryRotation.error, t("Operation failed"))}
+          onDismiss={retryRotation.reset}
+        />
+      )}
       {rotating && rotatingProvider && (
         <IntegrationDialog
           open

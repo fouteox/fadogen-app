@@ -5,6 +5,7 @@ import { tunnelKeys } from "@/lib/query-keys";
 export const tunnelQueries = {
   allStatuses: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: tunnelKeys.statuses(),
       queryFn: () => api.getAllTunnelStatuses(),
     }),

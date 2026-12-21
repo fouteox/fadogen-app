@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
@@ -72,17 +73,19 @@ export function ServiceListPage({
             >
               <RefreshCw className={cn("size-4", isRefreshing && "animate-spin")} />
             </GlassIconButton>
-            <GlassIconButton
-              onClick={() => setShowAddDialog(true)}
-              disabled={isAnyOperating}
-              title={t("Add")}
-            >
-              <Plus className="size-4" />
-            </GlassIconButton>
+            {services.length > 0 && (
+              <GlassIconButton
+                onClick={() => setShowAddDialog(true)}
+                disabled={isAnyOperating}
+                title={t("Add")}
+              >
+                <Plus className="size-4" />
+              </GlassIconButton>
+            )}
           </>
         }
       />
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         {services.length === 0 ? (
           <Empty className="border">
             <EmptyHeader>
@@ -90,6 +93,10 @@ export function ServiceListPage({
               <EmptyTitle>{emptyTitle}</EmptyTitle>
               <EmptyDescription>{emptyDescription}</EmptyDescription>
             </EmptyHeader>
+            <Button onClick={() => setShowAddDialog(true)} disabled={isAnyOperating}>
+              <Plus className="size-4" />
+              {category === SERVICE_CATEGORY.DATABASE ? t("Add Database") : t("Add Cache")}
+            </Button>
           </Empty>
         ) : (
           <div className="space-y-2">

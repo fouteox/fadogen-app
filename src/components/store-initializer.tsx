@@ -1,7 +1,7 @@
 import i18n from "i18next";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Spinner } from "@/components/ui/spinner";
+import { StartupScreen } from "@/components/startup-screen";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
@@ -20,6 +20,9 @@ import { useTauriQueryBridge } from "@/hooks/use-tauri-query-bridge";
 import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
+
+// Preview the intro locally without resetting an existing profile.
+const previewIntro = import.meta.env.DEV && import.meta.env.VITE_REPLAY_INTRO === "1";
 
 interface StoreInitializerProps {
   children: ReactNode;
@@ -45,6 +48,8 @@ async function initializeLanguage(savedLanguage: string | null): Promise<void> {
 export function StoreInitializer({ children }: StoreInitializerProps) {
   const { t } = useTranslation();
   const [isReady, setIsReady] = useState(false);
+  const [introDone, setIntroDone] = useState(false);
+  const finishIntro = useCallback(() => setIntroDone(true), []);
   const [pkiStatus, setPkiStatus] = useState<PkiStatus | null>(null);
   const [pkiReady, setPkiReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
@@ -57,7 +62,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const queryClient = useQueryClient();
 
   // TanStack Query for settings
-  const { data: settings, isLoading, error: settingsError } = useSettings();
+  const { data: settings, isPlaceholderData, error: settingsError } = useSettings();
   const updateSettings = useUpdateSettings();
 
   // Activate Tauri → Query bridge for event-based invalidation
@@ -87,7 +92,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   };
 
   useEffect(() => {
-    if (!settings || isLoading) return;
+    // The placeholder says onboarding is not completed. Read as the saved
+    // settings, it would make every launch look like the end of onboarding.
+    if (!settings || isPlaceholderData) return;
 
     const initialize = async () => {
       // Coherence check: run once at startup when onboarding is already completed
@@ -132,7 +139,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       void getCurrentWindow().show();
       setIsReady(true);
     });
-  }, [settings, isLoading, isReady, initializeTheme]);
+  }, [settings, isPlaceholderData, isReady, initializeTheme]);
 
   // Show window on settings error so user can see the error message
   useEffect(() => {
@@ -187,15 +194,15 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     );
   }
 
-  if (!isReady) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <div className="text-center">
-          <Spinner className="size-8 mx-auto" />
-          <p className="text-sm text-muted-foreground mt-4">{t("Loading...")}</p>
-        </div>
-      </div>
-    );
+  // Tauri keeps the window hidden until the theme and settings are ready.
+  if (!isReady) return null;
+
+  // Run the live certificate check in parallel. Keep the assembled logo on
+  // screen if the check takes longer than the animation.
+  const onboarding = !settings?.onboardingCompleted;
+  const waitingForIntro = (onboarding || previewIntro) && !introDone;
+  if (waitingForIntro || (onboarding && !pkiStatus && !pkiReady)) {
+    return <StartupScreen onFinish={finishIntro} preview={previewIntro} />;
   }
 
   // Show PKI setup dialog if needed (blocks until PKI is ready)

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
 import { projectKeys } from "@/lib/query-keys";
+import { sent } from "@/test/calls";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { DEV_MODE, type DevMode, type NativeOctaneState, type Project } from "@/types";
 import { ProjectOctaneSection } from "./project-octane-section";
@@ -22,7 +24,6 @@ function project(mode: DevMode, octane: boolean): Project {
     path: "/home/dev/Sites/shop",
     name: "shop",
     local_url: "https://shop.dev.localhost",
-    runtime: "php",
     php_version: "8.5",
     watched_directory_id: null,
     mode,
@@ -32,6 +33,9 @@ function project(mode: DevMode, octane: boolean): Project {
     container_port: null,
     octane_port: octane ? 49160 : null,
     octane_admin_port: octane ? 49161 : null,
+    process_port: null,
+    manual_port: null,
+    server: "php",
     container_born_on: false,
     octane,
     created_at: "2026-12-09T00:00:00Z",
@@ -47,8 +51,8 @@ afterEach(() => {
 
 /**
  * The section as the project page mounts it: the server state seeded where
- * the hook reads it, under a mocked IPC that answers every command the
- * section could send and lets none reach a real backend.
+ * the hook reads it, under mocked commands, so that none reaches a real
+ * backend.
  */
 async function renderSection({
   mode = DEV_MODE.NATIVE,
@@ -63,21 +67,14 @@ async function renderSection({
   restarted?: NativeOctaneState;
   language?: string;
 } = {}) {
-  const commands: { cmd: string; args: unknown }[] = [];
   let current = state;
-  mockIPC((cmd, args) => {
-    commands.push({ cmd, args });
-    switch (cmd) {
-      case "get_native_octane_state":
-        return current;
-      case "restart_native_octane_server":
-        current = restarted;
-        return restarted;
-      case "set_project_octane":
-        return project(mode, !octane);
-      default:
-        return null;
-    }
+  const { calls } = mockCommands({
+    getNativeOctaneState: () => current,
+    restartNativeOctaneServer: () => {
+      current = restarted;
+      return restarted;
+    },
+    setProjectOctane: () => project(mode, !octane),
   });
   const client = testQueryClient();
   client.setQueryData(projectKeys.nativeOctane(PROJECT_ID), state);
@@ -91,7 +88,7 @@ async function renderSection({
     current = next;
     client.setQueryData(projectKeys.nativeOctane(PROJECT_ID), next);
   };
-  return { container, commands, observe };
+  return { container, calls, observe };
 }
 
 /** The tone the server row's indicator carries, or null without a row. */
@@ -101,12 +98,12 @@ function serverTone(container: HTMLElement): string | null {
 
 describe("the Octane toggle of a project", () => {
   test("says the pod runs Octane in the Container mode, with no server row", async () => {
-    const { container, commands } = await renderSection({ mode: DEV_MODE.CONTAINER });
+    const { container, calls } = await renderSection({ mode: DEV_MODE.CONTAINER });
 
     expect(container.textContent).toContain("Runs the pod on octane:start");
     expect(serverTone(container)).toBeNull();
     // The Container mode has no native server to read.
-    expect(commands.some(({ cmd }) => cmd === "get_native_octane_state")).toBe(false);
+    expect(sent(calls, "getNativeOctaneState")).toHaveLength(0);
   });
 
   test("says FrankenPHP runs Octane in the Native mode", async () => {
@@ -116,18 +113,12 @@ describe("the Octane toggle of a project", () => {
   });
 
   test("a click turns Octane on for this project", async () => {
-    const { commands } = await renderSection({ octane: false, state: { state: "off" } });
+    const { calls } = await renderSection({ octane: false, state: { state: "off" } });
 
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(screen.getByRole("switch", { name: "Laravel Octane" }));
 
     await waitFor(() =>
-      expect(
-        commands.some(
-          ({ cmd, args }) =>
-            cmd === "set_project_octane" &&
-            JSON.stringify(args) === JSON.stringify({ id: PROJECT_ID, octane: true }),
-        ),
-      ).toBe(true),
+      expect(sent(calls, "setProjectOctane")).toEqual([{ id: PROJECT_ID, octane: true }]),
     );
   });
 
@@ -165,18 +156,12 @@ describe("the native Octane server of a project", () => {
   });
 
   test("starts an exited server again and shows it running", async () => {
-    const { container, commands } = await renderSection({ state: EXITED });
+    const { container, calls } = await renderSection({ state: EXITED });
 
     fireEvent.click(screen.getByRole("button", { name: "Start again" }));
 
     await waitFor(() =>
-      expect(
-        commands.some(
-          ({ cmd, args }) =>
-            cmd === "restart_native_octane_server" &&
-            JSON.stringify(args) === JSON.stringify({ id: PROJECT_ID }),
-        ),
-      ).toBe(true),
+      expect(sent(calls, "restartNativeOctaneServer")).toEqual([{ id: PROJECT_ID }]),
     );
     await waitFor(() => expect(serverTone(container) === "active").toBe(true));
     expect(container.textContent).toContain("Running on port 49160");

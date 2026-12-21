@@ -13,6 +13,7 @@ import {
   serverKeys,
   datastoreKeys,
   caddyKeys,
+  singletonServiceKeys,
   modeKeys,
   phpKeys,
   composerKeys,
@@ -129,7 +130,9 @@ export function useTauriQueryBridge() {
     );
 
     // Services ready
-    unlisteners.push(events.servicesReady.listen(invalidate(caddyKeys.all)));
+    unlisteners.push(
+      events.servicesReady.listen(invalidate(caddyKeys.all, singletonServiceKeys.mailpit())),
+    );
 
     // Datastore
     unlisteners.push(events.serviceInstallComplete.listen(invalidate(datastoreKeys.all)));

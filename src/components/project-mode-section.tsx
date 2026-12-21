@@ -20,7 +20,7 @@ import { EMPTY_NATIVE_PLAN, isNativePlanEmpty } from "@/lib/native-plan";
 import { announcesLinger, containerModeUnavailableReason } from "@/lib/podman";
 import { getErrorMessage } from "@/lib/utils";
 import { useDataCopyStore } from "@/stores/data-copy";
-import type { NativeSwitchPlan } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
 
 /**
@@ -34,7 +34,7 @@ export function ProjectModeSection({ project }: { project: Project }) {
   const status = useModeStatus();
   const modeMutation = useProjectMode(project.id);
   const { data: settings } = useSettings();
-  const updateSettings = useUpdateSettings();
+  const updateSettings = useUpdateSettings({ networkMode: "always" });
   // The pending gesture: which mode it moves to, and the plan the developer
   // decides on. Going Native the plan IS the gesture, going Container it
   // announces what coming back will take (ADR 0025).
@@ -66,49 +66,6 @@ export function ProjectModeSection({ project }: { project: Project }) {
       },
     );
   };
-
-  if (project.runtime !== "php") {
-    const ambiguous = project.runtime === "ambiguous";
-    return (
-      <div className="space-y-2">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          {t("Mode")}
-        </h2>
-        {ambiguous ? (
-          <p className="text-sm text-destructive">
-            {t(
-              "Both Laravel Rust and Laravel Go were detected. Open each application in its own directory.",
-            )}
-          </p>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-sm">
-                {project.runtime === "laravelRust" ? "Laravel Rust" : "Laravel Go"}
-              </span>
-              {project.mode === DEV_MODE.NATIVE ? (
-                <Button
-                  size="sm"
-                  disabled={isBusy || unavailable !== null}
-                  onClick={() => switchTo(DEV_MODE.CONTAINER)}
-                >
-                  {isBusy && <Loader2 className="size-3 animate-spin" />}
-                  {t("Start in Container mode")}
-                </Button>
-              ) : (
-                <span className="text-sm">{t("Container")}</span>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t("The first build can take several minutes. Restart the pod to compile changes.")}
-            </p>
-            <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
-            {unavailable && <p className="text-xs text-destructive">{unavailable}</p>}
-          </>
-        )}
-      </div>
-    );
-  }
 
   const handleChange = async (value: string | null) => {
     if (value === null || isBusy || value === project.mode) return;
@@ -168,17 +125,23 @@ export function ProjectModeSection({ project }: { project: Project }) {
 
   return (
     <div>
-      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("Mode")}
-      </h2>
+      <h2 className="border-b pb-2 text-sm font-semibold">{t("Mode")}</h2>
       <div className="divide-y divide-border">
-        <div className="flex items-center justify-between py-3.5">
+        <div className="flex items-center justify-between py-2.5">
           <div className="min-w-0">
             <span className="text-sm">{t("Local mode")}</span>
             <p className="text-xs text-muted-foreground">
               {project.mode === DEV_MODE.CONTAINER
                 ? t("Served from this project's pod")
-                : t("Served from the PHP-FPM of its version")}
+                : project.manual_port !== null
+                  ? t("Project domain")
+                  : project.server === "laravel-go"
+                    ? "Laravel Go"
+                    : project.server === "laravel-rust"
+                      ? "Laravel Rust"
+                      : project.octane
+                        ? t("Laravel Octane")
+                        : t("Served from the PHP-FPM of its version")}
             </p>
             {project.mode === DEV_MODE.CONTAINER && (
               <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
@@ -186,26 +149,45 @@ export function ProjectModeSection({ project }: { project: Project }) {
           </div>
           <div className="flex items-center gap-1">
             {isBusy && <Loader2 className="size-3 animate-spin" />}
-            <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
-              <SelectTrigger size="sm" className="w-32" disabled={isBusy}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
-                <SelectItem value={DEV_MODE.CONTAINER} disabled={unavailable !== null}>
-                  {t("Container")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
+            {project.mode === DEV_MODE.NATIVE &&
+            (project.server === "laravel-go" || project.server === "laravel-rust") ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isBusy || unavailable !== null}
+                onClick={() => void handleChange(DEV_MODE.CONTAINER)}
+              >
+                {t("Run in container")}
+              </Button>
+            ) : (
+              <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
+                <SelectTrigger
+                  aria-label={t("Local mode")}
+                  size="sm"
+                  className="w-32"
+                  disabled={isBusy}
+                >
+                  <SelectValue>
+                    {project.mode === DEV_MODE.NATIVE ? t("Native") : t("Container")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
+                  <SelectItem value={DEV_MODE.CONTAINER} disabled={unavailable !== null}>
+                    {t("Container")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
         </div>
         {copyPhase !== undefined && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-muted-foreground">{dataCopyPhaseLabel(t, copyPhase)}</p>
           </div>
         )}
         {unavailable !== null && project.mode === DEV_MODE.NATIVE && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-muted-foreground">{unavailable}</p>
           </div>
         )}

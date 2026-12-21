@@ -115,7 +115,6 @@ crate::singleton_trivial_commands!(garage, garage, ServiceId::Garage);
 /// The block of variables the Garage page offers to copy into a project's
 /// `.env`, addressing the installed Garage.
 #[tauri::command]
-#[specta::specta]
 pub async fn get_garage_credentials(state: State<'_, AppState>) -> Result<ServiceCredentials> {
     Ok(credentials::installed(&state.db).await?)
 }
@@ -124,7 +123,6 @@ pub async fn get_garage_credentials(state: State<'_, AppState>) -> Result<Servic
 /// to the key the page's block carries. A bucket that already exists is
 /// granted again, so the gesture can be replayed.
 #[tauri::command]
-#[specta::specta]
 pub async fn create_garage_bucket(name: String) -> Result<()> {
     Ok(buckets::create_named_bucket(&name).await?)
 }

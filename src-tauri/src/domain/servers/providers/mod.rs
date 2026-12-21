@@ -167,24 +167,6 @@ impl CloudProviderImpl {
         forward_to_provider!(self, list_sizes(token))
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str, size_slug: &str) -> Result<String> {
-        forward_to_provider!(self, get_latest_debian_image(token, size_slug))
-    }
-
-    /// Registers (or inlines) an SSH public key for use at server creation.
-    pub async fn register_ssh_key(
-        &self,
-        token: &str,
-        name: &str,
-        public_key: &str,
-    ) -> Result<SshKeyRef> {
-        forward_to_provider!(self, register_ssh_key(token, name, public_key))
-    }
-
-    pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
-        forward_to_provider!(self, create_server(params))
-    }
-
     /// Fetches the public IPv4 of a server, if the provider has assigned one yet.
     pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
         forward_to_provider!(self, get_server_ip(token, provider_id))
@@ -193,9 +175,47 @@ impl CloudProviderImpl {
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         forward_to_provider!(self, delete_server(token, provider_id))
     }
+}
+
+/// Provider operations that participate in the lifetime of a bootstrap key.
+pub(crate) trait ServerCreator {
+    async fn get_latest_debian_image(&self, token: &str, size_slug: &str) -> Result<String>;
+
+    /// Registers (or inlines) an SSH public key for use at server creation.
+    async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef>;
+
+    async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo>;
 
     /// Deletes a previously registered SSH key (teardown of [`SshKeyRef`]).
-    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+    async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()>;
+}
+
+impl ServerCreator for CloudProviderImpl {
+    async fn get_latest_debian_image(&self, token: &str, size_slug: &str) -> Result<String> {
+        forward_to_provider!(self, get_latest_debian_image(token, size_slug))
+    }
+
+    /// Registers (or inlines) an SSH public key for use at server creation.
+    async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        forward_to_provider!(self, register_ssh_key(token, name, public_key))
+    }
+
+    async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
+        forward_to_provider!(self, create_server(params))
+    }
+
+    /// Deletes a previously registered SSH key (teardown of [`SshKeyRef`]).
+    async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
         forward_to_provider!(self, delete_ssh_key(token, key_id))
     }
 }

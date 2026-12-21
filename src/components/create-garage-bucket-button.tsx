@@ -64,7 +64,7 @@ export function CreateGarageBucketButton() {
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
-              create.mutate(name.trim());
+              if (!create.isPending && name.trim()) create.mutate(name.trim());
             }}
           >
             <div className="space-y-2">

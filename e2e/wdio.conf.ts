@@ -4,7 +4,7 @@ import path from "node:path";
 
 import type { TauriCapabilities } from "@wdio/tauri-service";
 
-import { APP_BINARY, LOGS, ROOT, SCREENSHOTS } from "./paths.ts";
+import { APP_BINARY, IDENTITY_TEST, LOGS, ROOT, SCREENSHOTS } from "./paths.ts";
 
 // A first launch writes the data directory of the debug identifier, the OS
 // credential store, the trust store and the shell startup files of the user
@@ -81,7 +81,7 @@ export const config: WebdriverIO.Config = {
     await browser.switchToWindow(await browser.getWindowHandle());
   },
   afterTest: async (test, _context, result) => {
-    if (!result.passed) {
+    if (!result.passed && !test.title.includes(IDENTITY_TEST)) {
       const name = test.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
       await browser.saveScreenshot(path.join(SCREENSHOTS, `failed-${name}.png`));
       captureDesktop(path.join(SCREENSHOTS, `failed-${name}-desktop.png`));

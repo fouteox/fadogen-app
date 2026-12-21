@@ -74,8 +74,14 @@ def durable_unlink(path):
         os.close(directory)
 
 
-def https_routes(configuration):
-    return configuration.get('apps', {}).get('http', {}).get('servers', {}).get('https', {}).get('routes', [])
+SITE_SERVERS = ('https', 'tunnel')
+
+
+def site_routes(configuration):
+    """The routes of every site, exposed on the HTTPS server or tunneled on the
+    plain HTTP listener the server's Cloudflare connector reaches."""
+    servers = configuration.get('apps', {}).get('http', {}).get('servers', {})
+    return [route for name in SITE_SERVERS for route in servers.get(name, {}).get('routes', [])]
 
 
 class AdminConnection(http.client.HTTPConnection):
@@ -197,7 +203,7 @@ class Deployment:
             return
         def domain(route):
             return route['match'][0]['host'][0]
-        intended_routes, current_routes = https_routes(intended), https_routes(current)
+        intended_routes, current_routes = site_routes(intended), site_routes(current)
         intended_domains = {domain(route) for route in intended_routes}
         if len(intended_domains) != len(intended_routes) or len({domain(route) for route in current_routes}) != len(current_routes):
             raise RuntimeError('Ambiguous proxy routes; refusing to guess the serving site')
@@ -251,7 +257,7 @@ class Deployment:
         if self.fragment.exists():
             raise RuntimeError('An active site cannot be relinked')
         _, current = self.read_configurations()
-        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+        if any(self.site['domain'] in match.get('host', []) for route in site_routes(current) for match in route.get('match', [])):
             raise RuntimeError('The proxy still serves this pending site; retry its existing configuration before changing it')
         for color in self.site['ports']:
             if self.unit(color).exists():
@@ -279,7 +285,7 @@ class Deployment:
         # unready divergent upstreams must never be published by this removal.
         self.reconcile()
         _, current = self.read_configurations()
-        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+        if any(self.site['domain'] in match.get('host', []) for route in site_routes(current) for match in route.get('match', [])):
             raise RuntimeError('The proxy still serves this site; retry removal before stopping its colours')
         for color in self.site['ports']:
             if self.unit(color).exists():
@@ -307,7 +313,7 @@ class Deployment:
         if intended_color is None:
             raise ValueError('No deployment to roll back')
         _, current = self.read_configurations()
-        current_routes = [route for route in https_routes(current) if route.get('match') == [{'host': [self.site['domain']]}]]
+        current_routes = [route for route in site_routes(current) if route.get('match') == [{'host': [self.site['domain']]}]]
         if len(current_routes) > 1:
             raise RuntimeError('Ambiguous running route; refusing recovery')
         if current_routes and current_routes[0] != self.route(intended_color):
@@ -387,6 +393,32 @@ class Deployment:
                 'image': image, 'previousImage': old_image}
 
 
+def under(name, base):
+    return name.endswith('.' + base)
+
+
+def claims(root, exclude=()):
+    """The domain and host ports every registered site and preview environment
+    holds: a preview environment holds every name under its domain."""
+    for path in (root / 'sites').glob('*.json'):
+        if not path.name.startswith('.') and path not in exclude:
+            site = json.loads(path.read_text())
+            yield site['domain'], set(site['ports'].values()), False
+    for path in (root / 'previews').glob('*.json'):
+        if not path.name.startswith('.') and path not in exclude:
+            template = json.loads(path.read_text())
+            first, last = template['previewPorts']
+            yield template['domain'], set(range(first, last + 1)), True
+
+
+def refuse_conflicts(root, domain, ports, preview, exclude=()):
+    for other_domain, other_ports, other_preview in claims(root, exclude):
+        if (other_domain == domain or other_ports & ports
+                or (other_preview and under(domain, other_domain))
+                or (preview and under(other_domain, domain))):
+            raise ValueError('Domain or host ports already belong to another site')
+
+
 def register_site(root, site_id, staged, recover=None):
     if (root / 'sites' / ('.removed-' + site_id)).exists():
         raise RuntimeError('Site was removed; create a new deployment identity')
@@ -402,15 +434,178 @@ def register_site(root, site_id, staged, recover=None):
         return
     if existing and ((root / 'caddy/sites' / (site_id + '.json')).exists() or recover is None):
         raise ValueError('Existing active site configuration differs; relinking is not supported')
-    for other_path in (root / 'sites').glob('*.json'):
-        if other_path.name.startswith('.') or other_path == site_file:
-            continue
-        other = json.loads(other_path.read_text())
-        if other['domain'] == proposed['domain'] or set(other['ports'].values()) & set(proposed['ports'].values()):
-            raise ValueError('Domain or host ports already belong to another site')
+    refuse_conflicts(root, proposed['domain'], set(proposed['ports'].values()), False, [site_file])
     if existing:
         recover(existing)
     atomic_write(site_file, json.dumps(proposed))
+
+
+PREVIEW_NUMBER = '[1-9][0-9]{0,5}'
+
+
+def preview_key_prefix(site_id):
+    return f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked --preview {site_id}" '
+
+
+class Previews:
+    """A preview environment: a template from which each pull request's
+    preview is derived as a site of its own, `<site>-pr-<number>`, served as
+    `pr-<number>.<domain>` on the first free pair of the environment's ports."""
+
+    def __init__(self, home, site_id):
+        self.home = Path(home)
+        self.root = self.home / '.config/fadogen'
+        self.site_id = site_id
+        self.template_path = self.root / 'previews' / (site_id + '.json')
+        self.removed = self.root / 'previews' / ('.removed-' + site_id)
+
+    def register(self, staged):
+        if self.removed.exists():
+            raise RuntimeError('Preview environment was removed; create a new deployment identity')
+        proposed = json.loads(staged.read_text())
+        staged.unlink()
+        if proposed['id'] != self.site_id:
+            raise ValueError('Site identifier mismatch')
+        first, last = proposed['previewPorts']
+        # At most 50 previews of two ports each, as the app validates.
+        if not (isinstance(first, int) and isinstance(last, int) and 1024 <= first < last < 65536 and last - first < 100):
+            raise ValueError('Invalid preview port range')
+        existing = json.loads(self.template_path.read_text()) if self.template_path.exists() else None
+        if existing == proposed:
+            return
+        if self.instances():
+            raise ValueError('Existing preview environment differs and still serves previews; relinking is not supported')
+        refuse_conflicts(self.root, proposed['domain'], set(range(first, last + 1)), True, [self.template_path])
+        atomic_write(self.template_path, json.dumps(proposed))
+
+    def instance_id(self, number):
+        if not re.fullmatch(PREVIEW_NUMBER, number):
+            raise ValueError('Invalid pull request number')
+        return self.site_id + '-pr-' + number
+
+    def instances(self):
+        pattern = re.escape(self.site_id) + '-pr-' + PREVIEW_NUMBER
+        found = set()
+        for path in (self.root / 'sites').iterdir() if (self.root / 'sites').exists() else []:
+            name = path.name.removeprefix('.removing-').removesuffix('.json')
+            if (path.name.endswith('.json') or path.name.startswith('.removing-')) and re.fullmatch(pattern, name):
+                found.add(name)
+        return sorted(found)
+
+    def template(self):
+        if not self.template_path.exists() or self.removed.exists():
+            raise RuntimeError('Preview environment is not registered on this server')
+        return json.loads(self.template_path.read_text())
+
+    def instance(self, number, image):
+        """The preview of a pull request, registered on its first deployment
+        of an image of the environment's repository."""
+        template = self.template()
+        validate_image(image, template['repository'])
+        instance_id = self.instance_id(number)
+        site_file = self.root / 'sites' / (instance_id + '.json')
+        if site_file.exists():
+            return json.loads(site_file.read_text())
+        if (self.root / 'sites' / ('.removing-' + instance_id)).exists():
+            raise RuntimeError('Preview removal is pending; finish removal before deploying it again')
+        # A removal interrupted after its cleanup leaves only its tombstone:
+        # the preview is gone, so its identity is free again.
+        removed = self.root / 'sites' / ('.removed-' + instance_id)
+        if removed.exists():
+            durable_unlink(removed)
+        first, last = template['previewPorts']
+        taken = set()
+        for _, ports, preview in claims(self.root):
+            if not preview:
+                taken |= ports
+        # A preview being removed keeps its ports until its Units are gone.
+        for marker in (self.root / 'sites').glob('.removing-*'):
+            taken |= set(json.loads(marker.read_text())['ports'].values())
+        blue = next((port for port in range(first, last, 2) if not {port, port + 1} & taken), None)
+        if blue is None:
+            raise RuntimeError('Every preview port of this environment is taken; close a preview first')
+        ports = {'blue': blue, 'green': blue + 1}
+        site = {'id': instance_id, 'projectId': template['projectId'],
+                'domain': 'pr-' + number + '.' + template['domain'],
+                'repository': template['repository'], 'ports': ports,
+                'healthPath': template['healthPath'],
+                'units': {color: template['units'][color].replace('FADOGEN_SITE_ID', instance_id)
+                          .replace('FADOGEN_HOST_PORT', str(ports[color])) for color in ports}}
+        refuse_conflicts(self.root, site['domain'], set(ports.values()), False, [self.template_path])
+        atomic_write(site_file, json.dumps(site))
+        return site
+
+    def remove_instance(self, number):
+        """Removes a pull request's preview. Its identity is freed, so a
+        reopened pull request gets its preview again."""
+        instance_id = self.instance_id(number)
+        site_file = self.root / 'sites' / (instance_id + '.json')
+        marker = self.root / 'sites' / ('.removing-' + instance_id)
+        if site_file.exists():
+            Deployment(self.home, json.loads(site_file.read_text())).remove()
+        elif marker.exists():
+            # The registration goes last: its absence proves the cleanup.
+            durable_unlink(marker)
+        removed = self.root / 'sites' / ('.removed-' + instance_id)
+        if removed.exists():
+            durable_unlink(removed)
+
+    def remove(self):
+        """Removes the environment: its removal marker first, so that no
+        command already past the key derives a preview, then its key, every
+        preview and its template."""
+        atomic_write(self.removed, self.site_id)
+        keys = self.home / '.ssh/authorized_keys'
+        if keys.exists():
+            prefix = preview_key_prefix(self.site_id)
+            suffix = ' fadogen-preview:' + self.site_id
+            retained = ''.join(line for line in keys.read_text().splitlines(keepends=True)
+                               if not (line.startswith(prefix) and line.rstrip('\r\n').endswith(suffix)))
+            atomic_write(keys, retained)
+        for instance_id in self.instances():
+            self.remove_instance(instance_id.removeprefix(self.site_id + '-pr-'))
+        if self.template_path.exists():
+            durable_unlink(self.template_path)
+
+
+def run_preview(home, args, forced_command):
+    """`--preview SITE register STAGED` and `--preview SITE remove` come from
+    the app; `--preview SITE NUMBER IMAGE|remove` from the environment's
+    workflow, whose forced command passes NUMBER and IMAGE in one argument."""
+    if forced_command:
+        if len(args) != 2:
+            raise ValueError('Usage: NUMBER IMAGE|remove')
+        args = [args[0]] + args[1].split()
+    if not args or not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', args[0]):
+        raise ValueError('Invalid site identifier')
+    previews = Previews(home, args[0])
+    action = args[1:]
+    if action[:1] == ['register'] and len(action) == 2 and not forced_command:
+        previews.register(Path(action[1]))
+        return None
+    if action == ['remove'] and not forced_command:
+        previews.remove()
+        return None
+    if len(action) != 2:
+        raise ValueError('Usage: fadogen-site-deploy --preview SITE register STAGED|remove|NUMBER IMAGE|NUMBER remove')
+    number, image = action
+    if image == 'remove':
+        previews.remove_instance(number)
+        return None
+    site = previews.instance(number, image)
+    return deploy_or_discard(Deployment(home, site), lambda deployment: deployment.deploy(image))
+
+
+def deploy_or_discard(deployment, action):
+    try:
+        return action(deployment)
+    except Exception:
+        if not deployment.fragment.exists():
+            try:
+                deployment.discard_unpublished()
+            except Exception as cleanup_error:
+                print('Pending site retained: ' + str(cleanup_error), file=sys.stderr)
+        raise
 
 
 def main():
@@ -421,7 +616,8 @@ def main():
     externally_locked = sys.argv[1:2] == ['--locked']
     if externally_locked:
         del sys.argv[1]
-    forced_command = len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ
+    preview = sys.argv[1:2] == ['--preview']
+    forced_command = len(sys.argv) == (3 if preview else 2) and 'SSH_ORIGINAL_COMMAND' in os.environ
     if forced_command:
         sys.argv.append(os.environ['SSH_ORIGINAL_COMMAND'])
     root = home / '.config/fadogen'
@@ -430,6 +626,9 @@ def main():
         if lock is not None:
             acquire_lock(lock)
         refresh_executor(home, Path(__file__))
+        if preview:
+            print(json.dumps(run_preview(home, sys.argv[2:], forced_command)))
+            return
         if sys.argv[1:] == ['list']:
             sites = []
             paths = {path.stem: path for path in (root / 'sites').glob('*.json') if not path.name.startswith('.')}
@@ -475,15 +674,7 @@ def main():
         deployment = Deployment(home, site)
         if forced_command:
             validate_image(image, site['repository'])
-        try:
-            result = deployment.rollback() if image == 'rollback' else deployment.deploy(image)
-        except Exception:
-            if not deployment.fragment.exists():
-                try:
-                    deployment.discard_unpublished()
-                except Exception as cleanup_error:
-                    print('Pending site retained: ' + str(cleanup_error), file=sys.stderr)
-            raise
+        result = deploy_or_discard(deployment, lambda deployment: deployment.rollback() if image == 'rollback' else deployment.deploy(image))
         print(json.dumps(result))
 
 

@@ -1,3 +1,4 @@
+import { OptionsError } from "./options-error";
 import { useEffect } from "react";
 import { useStore } from "@tanstack/react-form";
 import { useTranslation } from "react-i18next";
@@ -37,9 +38,8 @@ export const TunnelFieldGroup = withFieldGroup({
     const zoneId = useStore(group.store, (s) => s.values.zoneId);
     const sshSubdomain = useStore(group.store, (s) => s.values.sshSubdomain);
 
-    const { data: zones = [], isLoading: isLoadingZones } = useCloudflareZones(
-      enabled ? cfIntegrationId : "",
-    );
+    const zoneQuery = useCloudflareZones(active && enabled ? cfIntegrationId : "");
+    const { data: zones = [], isLoading: isLoadingZones } = zoneQuery;
 
     // Auto-select when only one Cloudflare integration (once the tunnel is on).
     useEffect(() => {
@@ -54,6 +54,29 @@ export const TunnelFieldGroup = withFieldGroup({
     }));
     const zoneOptions = zones.map((z) => ({ value: z.id, label: z.name }));
     const selectedZone = zones.find((z) => z.id === zoneId);
+    const zoneName = useStore(group.store, (s) => s.values.zoneName);
+    // Never submit an old zone after its account or DNS record disappears.
+    useEffect(() => {
+      if (!active || !enabled) return;
+      const missing =
+        cfIntegrationId && !cfIntegrations.some((item) => item.id === cfIntegrationId);
+      if (missing) group.setFieldValue("cfIntegrationId", "");
+      if (zoneId && (missing || !zoneQuery.isSuccess || selectedZone?.name !== zoneName)) {
+        group.setFieldValue("zoneId", "");
+        group.setFieldValue("zoneName", "");
+      }
+    }, [
+      active,
+      enabled,
+      cfIntegrationId,
+      cfIntegrations,
+      group,
+      zoneId,
+      zoneName,
+      selectedZone,
+      zoneQuery.isSuccess,
+    ]);
+
     const sshHostname =
       selectedZone && sshSubdomain.trim() ? `${sshSubdomain.trim()}.${selectedZone.name}` : "";
 
@@ -75,7 +98,7 @@ export const TunnelFieldGroup = withFieldGroup({
                 id="tunnel-enabled"
                 checked={field.state.value}
                 onCheckedChange={field.handleChange}
-                disabled={cfIntegrations.length === 0}
+                disabled={!enabled && cfIntegrations.length === 0}
               />
             )}
           />
@@ -94,7 +117,7 @@ export const TunnelFieldGroup = withFieldGroup({
               name="cfIntegrationId"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Cloudflare account")}</Label>
+                  <Label htmlFor="tunnel-account">{t("Cloudflare account")}</Label>
                   <Select
                     value={field.state.value}
                     onValueChange={(v) => {
@@ -106,7 +129,7 @@ export const TunnelFieldGroup = withFieldGroup({
                     }}
                     items={cfIntegrationOptions}
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="tunnel-account" className="w-full">
                       <SelectValue
                         className="!block min-w-0 truncate"
                         placeholder={t("Select a Cloudflare account")}
@@ -129,12 +152,21 @@ export const TunnelFieldGroup = withFieldGroup({
               name="zoneId"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Domain")}</Label>
+                  <Label htmlFor="tunnel-zone">{t("Domain")}</Label>
                   {isLoadingZones ? (
-                    <div className="text-muted-foreground flex items-center gap-2 text-sm">
+                    <div
+                      role="status"
+                      className="text-muted-foreground flex items-center gap-2 text-sm"
+                    >
                       <Spinner className="size-4" />
                       {t("Loading domains...")}
                     </div>
+                  ) : zoneQuery.isError ? (
+                    <OptionsError label={t("Domain")} retry={zoneQuery.refetch} />
+                  ) : cfIntegrationId && zones.length === 0 ? (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t("No domains available.")}
+                    </p>
                   ) : (
                     <Select
                       value={field.state.value}
@@ -146,7 +178,7 @@ export const TunnelFieldGroup = withFieldGroup({
                       disabled={zones.length === 0}
                       items={zoneOptions}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="tunnel-zone" className="w-full">
                         <SelectValue
                           className="!block min-w-0 truncate"
                           placeholder={t("Select a domain")}
@@ -179,7 +211,8 @@ export const TunnelFieldGroup = withFieldGroup({
                   />
                   {sshHostname && (
                     <p className="text-muted-foreground text-xs">
-                      {t("SSH hostname")}: <span className="font-mono">{sshHostname}</span>
+                      {t("SSH hostname")}:{" "}
+                      <span className="font-mono [overflow-wrap:anywhere]">{sshHostname}</span>
                     </p>
                   )}
                 </div>

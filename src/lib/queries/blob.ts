@@ -5,6 +5,7 @@ import { blobKeys } from "@/lib/query-keys";
 export const blobQueries = {
   hasBlob: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: blobKeys.hasBlob(),
       queryFn: () => api.hasUserBlob(),
     }),

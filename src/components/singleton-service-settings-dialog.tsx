@@ -1,3 +1,4 @@
+import { parsePort } from "@/lib/port-input";
 import { useState } from "react";
 import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
@@ -45,19 +46,20 @@ export function SingletonServiceSettingsDialog({
   serviceId,
 }: SingletonServiceSettingsDialogProps) {
   const { t } = useTranslation();
-  const [port, setPort] = useState(defaultPort);
+  const [portInput, setPortInput] = useState(String(defaultPort));
+  const port = parsePort(portInput);
   const [autoStart, setAutoStart] = useState(defaultAutoStart);
   const currentPort = mode === "config" ? defaultPort : null;
-  const { portValidation, isValidatingPort, isPortValid, resetValidation } = usePortValidation(
+  const { portValidation, isValidatingPort, isPortValid, failed, retry } = usePortValidation(
     port,
     currentPort,
+    open,
     serviceId,
   );
 
   useDialogReset(open, () => {
-    setPort(defaultPort);
+    setPortInput(String(defaultPort));
     setAutoStart(defaultAutoStart);
-    resetValidation();
   });
   const hasChanges = mode === "install" || port !== defaultPort || autoStart !== defaultAutoStart;
 
@@ -69,7 +71,7 @@ export function SingletonServiceSettingsDialog({
   const submitLabel = mode === "install" ? t("Install") : t("Save");
 
   const handleSubmit = () => {
-    onSubmit(port, autoStart);
+    if (port !== null) onSubmit(port, autoStart);
   };
 
   const handleClose = useGuardedDialogClose(isSubmitting, onOpenChange);
@@ -90,13 +92,22 @@ export function SingletonServiceSettingsDialog({
             <Input
               id="port-singleton"
               type="number"
-              value={port || ""}
-              onChange={(e) => setPort(parseInt(e.target.value) || 0)}
+              value={portInput}
+              aria-invalid={!isPortValid}
+              aria-describedby="singleton-port-error"
+              onChange={(e) => setPortInput(e.target.value)}
               min={1}
               max={65535}
               disabled={isSubmitting}
             />
-            <PortValidationMessage validation={portValidation} />
+            <div id="singleton-port-error">
+              <PortValidationMessage
+                validation={portValidation}
+                invalid={port === null}
+                failed={failed}
+                retry={retry}
+              />
+            </div>
             {portHint && !portValidation && (
               <p className="text-xs text-muted-foreground">{portHint}</p>
             )}

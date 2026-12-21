@@ -1,56 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { NativeSwitchPlan, Settings } from "@/bindings";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { mockCommands } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { projectFixture } from "@/test/project";
+import { SETTINGS } from "@/test/settings";
 import { fullProject, modeStatus } from "@/test/units";
-import { DEV_MODE, type DevMode, type Project } from "@/types";
+import { DEV_MODE, type DevMode } from "@/types";
 import { ProjectModeSection } from "./project-mode-section";
 
 const NOTE = {
   en: "The pod pins versions, it does not isolate the project's code from your machine.",
   fr: "Le pod épingle les versions, il n'isole pas le code du projet de votre machine.",
 };
-
-const SETTINGS: Settings = {
-  onboardingCompleted: true,
-  phpDefaultVersion: "8.4",
-  theme: "system",
-  userName: null,
-  language: null,
-  lastProjectMode: DEV_MODE.NATIVE,
-  preferredIde: null,
-  minimizeOnStartup: false,
-  autostart: false,
-  pkiCompleted: true,
-  acmeEmail: null,
-  modeDataNoticeAcknowledged: false,
-};
-
-function project(mode: DevMode): Project {
-  return {
-    id: "11112222-3333-4444-5555-666677778888",
-    path: "/Users/dev/Sites/app",
-    name: "app",
-    local_url: "https://app.dev.localhost",
-    runtime: "php",
-    php_version: "8.4",
-    watched_directory_id: null,
-    mode,
-    mode_notice_acknowledged: true,
-    sharing_password: null,
-    sharing_password_hash: null,
-    container_port: mode === DEV_MODE.CONTAINER ? 49152 : null,
-    octane_port: null,
-    octane_admin_port: null,
-    container_born_on: false,
-    octane: false,
-    created_at: "2026-09-18T00:00:00Z",
-    updated_at: "2026-09-18T00:00:00Z",
-  };
-}
 
 afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
@@ -64,22 +29,14 @@ async function renderSection(
   language = "en",
   plan: NativeSwitchPlan = EMPTY_NATIVE_PLAN,
 ) {
-  mockIPC((cmd) => {
-    switch (cmd) {
-      case "plan_native_switch":
-        return plan;
-      case "get_mode_status":
-        return modeStatus(fullProject());
-      case "get_settings":
-        return SETTINGS;
-      default:
-        return null;
-    }
-  });
+  mockCommands({ planNativeSwitch: () => plan });
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
   client.setQueryData(settingsKeys.all, SETTINGS);
-  return renderWithProviders(<ProjectModeSection project={project(mode)} />, { language, client });
+  return renderWithProviders(<ProjectModeSection project={projectFixture(mode)} />, {
+    language,
+    client,
+  });
 }
 
 describe("what a project's page says of the Container mode", () => {
@@ -112,7 +69,7 @@ describe("what entering the Container mode announces", () => {
     });
     // The popup positions itself in a promise of its own, settled here.
     await act(async () => {
-      fireEvent.click(screen.getByRole("combobox"));
+      fireEvent.click(screen.getByRole("combobox", { name: "Local mode" }));
     });
     // Base UI only commits a mouse click that started on the item itself.
     const option = await screen.findByRole("option", { name: "Container" });
@@ -130,43 +87,25 @@ describe("what entering the Container mode announces", () => {
   });
 });
 
-describe("compiled Laravel projects", () => {
-  test.each(["laravelGo", "laravelRust"] as const)(
-    "starts %s with one click and no PHP plan",
-    async (runtime) => {
-      const calls: string[] = [];
-      const site = { ...project(DEV_MODE.NATIVE), runtime, mode_notice_acknowledged: false };
-      const client = testQueryClient();
-      client.setQueryData(modeKeys.status(), modeStatus([]));
-      client.setQueryData(settingsKeys.all, SETTINGS);
-      mockIPC((cmd) => {
-        calls.push(cmd);
-        return null;
-      });
-      await renderWithProviders(<ProjectModeSection project={site} />, { client });
-      expect(screen.queryByRole("combobox")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Start in Container mode" }));
-      await waitFor(() => expect(calls.filter((cmd) => cmd === "set_project_mode").length).toBe(1));
-      expect(calls).not.toContain("plan_native_switch");
-    },
-  );
-
-  test("explains an unavailable engine and keeps a mixed root stopped", async () => {
+test.each(["laravel-rust", "laravel-go"] as const)(
+  "one click runs %s in a pod after the data notice",
+  async (server) => {
+    const { calls } = mockCommands({
+      planNativeSwitch: () => EMPTY_NATIVE_PLAN,
+      setProjectMode: () => null,
+    });
+    const project = { ...projectFixture(DEV_MODE.NATIVE), server, mode_notice_acknowledged: true };
     const client = testQueryClient();
-    const status = modeStatus(null);
-    status.podman.unavailableReason = "podmanNotInstalled";
-    client.setQueryData(modeKeys.status(), status);
+    client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
     client.setQueryData(settingsKeys.all, SETTINGS);
-    mockIPC(() => null);
-    const site = project(DEV_MODE.NATIVE);
-    const { rerender } = await renderWithProviders(
-      <ProjectModeSection project={{ ...site, runtime: "laravelGo" }} />,
-      { client },
+    await renderWithProviders(<ProjectModeSection project={project} />, { language: "en", client });
+    expect(screen.queryByText(/PHP-FPM/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Run in container" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        command: "setProjectMode",
+        args: { projectId: project.id, mode: DEV_MODE.CONTAINER, planAccepted: false },
+      }),
     );
-    expect(screen.getByText("Podman is not installed")).toBeTruthy();
-    expect(screen.getByRole("button").hasAttribute("disabled")).toBe(true);
-    rerender(<ProjectModeSection project={{ ...site, runtime: "ambiguous" }} />);
-    expect(screen.getByText(/Both Laravel Rust and Laravel Go/)).toBeTruthy();
-    expect(screen.queryByRole("button")).toBeNull();
-  });
-});
+  },
+);

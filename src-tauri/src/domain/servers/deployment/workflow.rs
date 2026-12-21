@@ -5,16 +5,38 @@ use crate::domain::servers::error::Result;
 
 const SSH_SCRIPT: &str = include_str!("workflow-ssh.sh");
 
+pub(crate) fn expand(template: &str) -> String {
+    fn indent(source: &str, spaces: usize) -> String {
+        source
+            .lines()
+            .map(|line| format!("{:spaces$}{line}\n", ""))
+            .collect()
+    }
+    template
+        .replace(
+            "      - __BUILD_STEPS__:\n",
+            &indent(include_str!("build-steps.yml"), 6),
+        )
+        .replace("          __SSH_SCRIPT__\n", &indent(SSH_SCRIPT, 10))
+}
+
 pub fn render(site: &SiteRequest) -> Result<String> {
     site.validate()?;
-    let script = SSH_SCRIPT
-        .lines()
-        .map(|line| format!("          {line}\n"))
-        .collect::<String>();
-    Ok(include_str!("workflow.yml")
+    Ok(expand(include_str!("workflow.yml"))
         .replace("__SITE__", &site.id)
         .replace("__REPOSITORY__", &site.repository)
-        .replace("          __SSH_SCRIPT__\n", &script))
+        .replace("__TUNNEL__", if site.tunneled { "true" } else { "false" }))
+}
+
+/// The workflow of a preview environment: each labeled pull request of the
+/// repository itself is built and deployed through the environment's own
+/// key, and removed once unlabeled or closed.
+pub fn render_preview(site: &SiteRequest) -> Result<String> {
+    site.validate_preview()?;
+    Ok(expand(include_str!("workflow-preview.yml"))
+        .replace("__SITE__", &site.id)
+        .replace("__REPOSITORY__", &site.repository)
+        .replace("__DOMAIN__", &site.domain))
 }
 
 #[cfg(test)]
@@ -32,6 +54,7 @@ mod tests {
             green_port: 18081,
             health_path: "/ready".into(),
             dns01: None,
+            tunneled: false,
         }
     }
 
@@ -51,6 +74,31 @@ mod tests {
         assert!(!artifact.contains("ssh-keyscan"));
         assert!(!artifact.contains("environment:"));
         assert!(!artifact.contains("APP_KEY"));
+    }
+
+    #[test]
+    fn only_a_tunneled_site_reaches_its_server_through_the_tunnel() {
+        let exposed = render(&site()).unwrap();
+        assert!(exposed.contains("FADOGEN_TUNNEL: \"false\""));
+        let tunneled = render(&SiteRequest {
+            tunneled: true,
+            ..site()
+        })
+        .unwrap();
+        assert!(tunneled.contains("FADOGEN_TUNNEL: \"true\""));
+        assert!(tunneled.contains("ProxyCommand=$ssh_dir/cloudflared access ssh --hostname %h"));
+        assert!(!tunneled.contains("__TUNNEL__"));
+    }
+
+    #[test]
+    fn the_ci_cloudflared_is_the_bundled_release_checked_by_digest() {
+        let versions: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../bundled-versions.json")).unwrap();
+        let version = versions["cloudflared"].as_str().unwrap();
+        assert!(SSH_SCRIPT.contains(&format!(
+            "https://github.com/cloudflare/cloudflared/releases/download/{version}/cloudflared-linux-amd64"
+        )));
+        assert!(SSH_SCRIPT.contains("sha256sum --check"));
     }
 
     #[test]
@@ -89,6 +137,63 @@ mod tests {
         }
     }
 
+    fn preview() -> SiteRequest {
+        SiteRequest {
+            domain: "preview.example.com".into(),
+            blue_port: 19000,
+            green_port: 19009,
+            ..site()
+        }
+    }
+
+    #[test]
+    fn a_preview_workflow_serves_labeled_pull_requests_of_the_repository_only() {
+        let artifact = render_preview(&preview()).unwrap();
+        for token in ["__SITE__", "__REPOSITORY__", "__DOMAIN__", "__SSH_SCRIPT__"] {
+            assert!(!artifact.contains(token), "{token}");
+        }
+        let (head, jobs) = artifact.split_once("jobs:\n").unwrap();
+        assert!(head.contains(
+            "pull_request:\n    types: [labeled, unlabeled, synchronize, reopened, closed]"
+        ));
+        assert!(!head.contains("pull_request_target"));
+        assert!(
+            head.contains("group: fadogen-preview-demo-${{ github.event.pull_request.number }}")
+        );
+        let (build, rest) = jobs.split_once("  deploy:\n").unwrap();
+        let (deploy, remove) = rest.split_once("  remove:\n").unwrap();
+        for guarded in [build, remove] {
+            assert!(
+                guarded
+                    .contains("github.event.pull_request.head.repo.full_name == github.repository")
+            );
+        }
+        assert!(
+            build.contains("contains(github.event.pull_request.labels.*.name, 'fadogen-preview')")
+        );
+        assert!(build.contains("github.event.pull_request.state == 'open'"));
+        assert!(build.contains("tags: ghcr.io/acme/app:${{ github.sha }}"));
+        assert!(!build.contains("FADOGEN_PREVIEW_KEY"));
+        assert!(deploy.contains("needs: build"));
+        assert!(deploy.contains("FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_PREVIEW_KEY }}"));
+        assert!(deploy.contains("FADOGEN_PREVIEW_ACTION: deploy"));
+        assert!(deploy.contains("https://pr-$FADOGEN_PREVIEW.preview.example.com"));
+        assert!(remove.contains(
+            "(github.event.pull_request.state != 'open' ||\n       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))"
+        ));
+        assert!(remove.contains("FADOGEN_PREVIEW_ACTION: remove"));
+        assert!(!artifact.contains("secrets.FADOGEN_DEPLOY_KEY"));
+        assert!(!artifact.contains("FADOGEN_TUNNEL: \"true\""));
+        assert!(
+            render_preview(&SiteRequest {
+                blue_port: 19009,
+                green_port: 19000,
+                ..preview()
+            })
+            .is_err()
+        );
+    }
+
     #[cfg(unix)]
     fn run_ssh_fixture(overrides: &[(&str, &str)]) -> (tempfile::TempDir, std::process::Output) {
         let directory = tempfile::tempdir().unwrap();
@@ -113,6 +218,7 @@ mod tests {
             .env("FADOGEN_PORT", "2222")
             .env("FADOGEN_REPOSITORY", "ghcr.io/acme/app")
             .env("GITHUB_SHA", "a".repeat(40))
+            .env("FADOGEN_TUNNEL", "false")
             .env("FADOGEN_DEPLOY_KEY", "dummy dedicated key")
             .env(
                 "FADOGEN_SSH_KNOWN_HOSTS",
@@ -153,6 +259,51 @@ mod tests {
             2,
             "only the mock and captured arguments survive"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn workflow_ssh_sends_a_preview_its_number_and_image_or_its_removal() {
+        let image = format!("ghcr.io/acme/app:{}", "a".repeat(40));
+        for (action, expected) in [
+            ("deploy", format!("42 {image}")),
+            ("remove", "42 remove".to_owned()),
+        ] {
+            let (directory, output) = run_ssh_fixture(&[
+                ("FADOGEN_PREVIEW", "42"),
+                ("FADOGEN_PREVIEW_ACTION", action),
+            ]);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let arguments = std::fs::read_to_string(directory.path().join("arguments")).unwrap();
+            assert_eq!(arguments.lines().last().unwrap(), expected);
+        }
+        for overrides in [
+            [
+                ("FADOGEN_PREVIEW", "0"),
+                ("FADOGEN_PREVIEW_ACTION", "deploy"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "4 2"),
+                ("FADOGEN_PREVIEW_ACTION", "deploy"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "1234567"),
+                ("FADOGEN_PREVIEW_ACTION", "remove"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "42"),
+                ("FADOGEN_PREVIEW_ACTION", "register"),
+            ],
+            [("FADOGEN_PREVIEW", "42"), ("FADOGEN_PREVIEW_ACTION", "")],
+        ] {
+            let (directory, output) = run_ssh_fixture(&overrides);
+            assert!(!output.status.success(), "accepted {overrides:?}");
+            assert!(!directory.path().join("arguments").exists());
+        }
     }
 
     #[test]

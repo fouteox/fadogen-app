@@ -1,4 +1,4 @@
-import i18n from "i18next";
+import i18n from "@/i18n";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { isAppError } from "@/types";
@@ -70,6 +70,26 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         port: interp(args.port),
         processInfo: interp(args.processInfo),
       });
+    case "portManaged":
+      return i18n.t(
+        "Port {{port}} is already in use by {{processInfo}}. To stop the {{service}} service and disable automatic startup, run `{{command}}`.",
+        {
+          port: interp(args.port),
+          processInfo: interp(args.processInfo),
+          service: interp(args.service),
+          command: interp(args.command),
+        },
+      );
+    case "portPublished":
+      return i18n.t(
+        "Port {{port}} is already in use by {{processInfo}}. Use `{{command}}` to find the container and stop it, or quit {{service}}.",
+        {
+          port: interp(args.port),
+          processInfo: interp(args.processInfo),
+          service: interp(args.service),
+          command: interp(args.command),
+        },
+      );
     case "portHeldBySystemWithHttpSysClients":
       return i18n.t(
         "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {{programs}}. `netsh http show servicestate view=requestq` lists the address each program registered with it",
@@ -274,6 +294,28 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "invalidInput":
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
+    case "rustMissingXcodeTools":
+      return i18n.t(
+        "Rust needs the Xcode Command Line Tools. Open Rust in the sidebar to install them.",
+      );
+    case "rustMissingCc":
+      return i18n.t(
+        "A C compiler is required. Install build-essential on Debian or Ubuntu, or gcc on Fedora.",
+      );
+    case "rustMissingMsvc":
+      return i18n.t(
+        "Install Visual Studio Build Tools with the Desktop development with C++ workload.",
+      );
+    case "rustOutdated":
+      return i18n.t(
+        "This project requires Rust {{minimum}} or later. Open Rust in the sidebar to update it.",
+        { minimum: interp(args.minimum) },
+      );
+    case "rustSelectionRequired":
+      return i18n.t(
+        "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
+        { minimum: interp(args.minimum) },
+      );
     case "garageBucketFailed":
       return i18n.t("garage bucket {{command}} failed: {{detail}}", {
         command: interp(args.command),

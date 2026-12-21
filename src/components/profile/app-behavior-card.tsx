@@ -3,6 +3,7 @@ import { Settings2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FormError } from "@/components/ui/form-error";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useSettings, useUpdateSettings, useToggleAutostart } from "@/hooks/queries/use-settings";
@@ -13,7 +14,8 @@ export function AppBehaviorCard() {
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
   const toggleAutostart = useToggleAutostart();
-  const { data: autostart = false } = useQuery(autostartQueries.isEnabled());
+  const startup = useQuery(autostartQueries.isEnabled());
+  const busy = updateSettings.isPending || toggleAutostart.isPending;
 
   if (!settings) return null;
 
@@ -31,6 +33,7 @@ export function AppBehaviorCard() {
           <Label htmlFor="minimize-on-startup">{t("Minimize on startup")}</Label>
           <Switch
             id="minimize-on-startup"
+            disabled={busy}
             checked={settings.minimizeOnStartup}
             onCheckedChange={(checked) => updateSettings.mutate({ minimizeOnStartup: checked })}
           />
@@ -39,10 +42,19 @@ export function AppBehaviorCard() {
           <Label htmlFor="launch-at-login">{t("Launch at login")}</Label>
           <Switch
             id="launch-at-login"
-            checked={autostart}
+            disabled={busy || !startup.isSuccess}
+            checked={startup.data ?? false}
             onCheckedChange={(checked) => toggleAutostart.mutate(checked)}
           />
         </div>
+        {startup.isError && (
+          <button className="text-sm underline" onClick={() => startup.refetch()}>
+            {t("Retry")}
+          </button>
+        )}
+        {(updateSettings.isError || toggleAutostart.isError) && (
+          <FormError message={t("Failed to save")} />
+        )}
       </CardContent>
     </Card>
   );

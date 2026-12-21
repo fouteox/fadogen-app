@@ -12,7 +12,7 @@ use super::error::{IdentityError, Result};
 use crate::infra::keychain as credentials;
 
 /// Keychain key for storing the age private key.
-const AGE_PRIVATE_KEY: &str = "age_private_key";
+pub(crate) const AGE_PRIVATE_KEY: &str = "age_private_key";
 
 /// HKDF salt for deterministic derivation.
 const HKDF_SALT: &[u8] = b"fadogen";
@@ -27,13 +27,22 @@ const PERSONAL_TOPIC_INFO: &[u8] = b"fadogen:sync:personal-topic-v1";
 const SIGNING_IDENTITY_INFO: &[u8] = b"fadogen:identity:member-signing-v1";
 
 /// A generated identity containing the public key, mnemonic phrase, and private key.
-#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[derive(Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedIdentity {
     pub public_key: String,
     pub mnemonic: String,
     #[serde(skip)]
     pub private_key: String,
+}
+
+impl std::fmt::Debug for GeneratedIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GeneratedIdentity")
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Generates a new 12-word BIP-39 mnemonic phrase.
@@ -101,10 +110,19 @@ pub fn generate_identity() -> Result<GeneratedIdentity> {
 }
 
 /// A keypair containing both public and private keys as strings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KeyPair {
     pub public_key: String,
     pub private_key: String,
+}
+
+impl std::fmt::Debug for KeyPair {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KeyPair")
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Saves a private key to the OS keychain, off the async executor so a
@@ -187,6 +205,18 @@ pub fn test_keypair() -> KeyPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_material_stays_out_of_debug_output_and_the_private_key_stays_native() {
+        let identity = generate_identity().unwrap();
+        let pair = derive_keypair_from_mnemonic(&identity.mnemonic).unwrap();
+        let debug = format!("{identity:?} {pair:#?}");
+        assert!(!debug.contains(&identity.private_key));
+        assert!(!debug.contains(&identity.mnemonic));
+        let serialized = serde_json::to_string(&identity).unwrap();
+        assert!(!serialized.contains(&identity.private_key));
+        assert!(serialized.contains(&identity.mnemonic));
+    }
 
     #[test]
     fn test_generate_mnemonic_produces_12_words() {

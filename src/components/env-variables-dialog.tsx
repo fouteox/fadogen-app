@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, type QueryKey, type UseQueryOptions } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
@@ -89,7 +90,8 @@ function FetchedBlock<TKey extends QueryKey>({ query }: { query: CredentialsQuer
  *  that leaves nothing to copy. */
 function Block({ env, error, loading }: { env?: string; error?: string; loading?: boolean }) {
   const { t } = useTranslation();
-  const { hasCopied, copy } = useCopyToClipboard();
+  const { hasCopied, copy, reset } = useCopyToClipboard();
+  useEffect(() => reset(), [env, reset]);
 
   return (
     <>

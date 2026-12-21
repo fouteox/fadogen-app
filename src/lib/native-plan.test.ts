@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { NativeSwitchPlan } from "@/bindings";
+import type { NativeSwitchPlan } from "@/types";
 import {
   EMPTY_NATIVE_PLAN,
   isNativePlanEmpty,
