@@ -406,8 +406,8 @@
       "rule": "The Vite configuration, which also carries the oxlint and oxfmt settings the toolchain reads: `vp run lint` and `vp run format` take their rules from HERE, not from any .oxlintrc or .oxfmtrc, which vp ignores in silence. A check removed or downgraded in this file is a check that stops running repository-wide, and nothing else in the review will notice. Flag any lint rule turned off or lowered, any broadened override, and any new ignore path, unless the change states why the code it silenced cannot be fixed instead. Narrow overrides that already exist are legitimate; judge the change, not their presence. This app has no production users: backward-compatibility shims and fallback branches for old shapes are dead weight, flag them. Comments must be in English and describe the code as it is."
     },
     {
-      "path": "{i18next.config.js,public/**/*.js,index.html,src/**/*.css,src-tauri/templates/**/*.html}",
-      "rule": "Tracked frontend sources that no other rule reaches: the i18next extractor configuration, the theme bootstrap served before the bundle, the HTML entry point and the stylesheets. This app has no production users: backward-compatibility shims, fallback branches for old shapes and dead migration paths are dead weight, flag them. Comments must be in English and describe the code as it is.",
+      "path": "{i18next.config.js,public/**/*.js,index.html,src/**/*.css,src/assets/welcome.svg,src-tauri/templates/**/*.html}",
+      "rule": "Tracked frontend sources that no other rule reaches: the i18next extractor configuration, the theme bootstrap served before the bundle, the HTML entry point, the stylesheets and the animated welcome SVG. This app has no production users: backward-compatibility shims, fallback branches for old shapes and dead migration paths are dead weight, flag them. Comments must be in English and describe the code as it is.",
       "merge_system_rule": true
     },
     {

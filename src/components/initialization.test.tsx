@@ -16,6 +16,7 @@ import { mockPlatform } from "@/test/platform";
 import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
+import type { PkiStatus } from "@/types";
 import { settingsKeys } from "@/lib/query-keys";
 import { ErrorFallback } from "./error-fallback";
 import { StoreInitializer } from "./store-initializer";
@@ -23,10 +24,12 @@ import { StoreInitializer } from "./store-initializer";
 let restorePlatform: () => void;
 beforeEach(() => {
   restorePlatform = mockPlatform("windows");
+  localStorage.removeItem("fadogen-startup-played");
 });
 
 afterEach(async () => {
   restorePlatform();
+  localStorage.removeItem("fadogen-startup-played");
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();
@@ -89,20 +92,32 @@ test("startup checks certificate trust even if settings report completion", asyn
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
+  const trust = Promise.withResolvers<PkiStatus>();
   const backend = mockCommands({
     getSettings: () => ({ ...SETTINGS, onboardingCompleted: false, language: "en" }),
     consumeInitialMinimize: () => false,
-    getPkiStatus: () => ({ status: "NeedsInstallation" }),
+    getPkiStatus: () => trust.promise,
     setupPki: () => null,
   });
   mockStartupPlugins();
   try {
     await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
+    await waitFor(() => expect(sent(backend.calls, "getPkiStatus")).toHaveLength(1));
+    const intro = document.querySelector('[data-playing="true"]');
+    expect(intro !== null).toBe(true);
+    expect(screen.queryByText("Home") === null).toBe(true);
+    await act(async () => trust.resolve({ status: "NeedsInstallation" }));
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+    expect(document.querySelector('[data-playing="true"]') === intro).toBe(true);
+    const end = new Event("animationend", { bubbles: true });
+    Object.defineProperty(end, "animationName", { value: "fd-turn" });
+    fireEvent(intro!, end);
     const proceed = await screen.findByRole("button", { name: "Continue" });
     expect(screen.queryByText("Home") === null).toBe(true);
     fireEvent.click(proceed);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
     expect(sent(backend.calls, "setupPki")).toHaveLength(1);
+    expect(document.querySelector('[data-playing="true"]') === null).toBe(true);
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -131,6 +146,7 @@ test("a completed profile starts with its saved settings and never replays the e
     expect(sent(backend.calls, "postOnboardingInit")).toHaveLength(0);
     expect(initialize.mock.calls).toEqual([["dark"]]);
     expect(i18n.language).toBe("fr");
+    expect(localStorage.getItem("fadogen-startup-played")).toBeNull();
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -139,6 +155,7 @@ test("a completed profile starts with its saved settings and never replays the e
 });
 
 test("finishing onboarding starts the backend services once", async () => {
+  localStorage.setItem("fadogen-startup-played", "1");
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});

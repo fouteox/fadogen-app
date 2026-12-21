@@ -253,6 +253,7 @@ describe("first launch", () => {
       const title = "SSL Certificate Setup";
       // Extraction of the bundled binaries comes first on a cold start.
       await dialog(title).waitForDisplayed({ timeout: 180_000 });
+      await expect($(".fd-turn")).not.toBeExisting();
       await screenshot("certificate-authority");
       await dialog(title).$("button=Continue").click();
       // The trust store asks the OS for consent, which the workflow gives in
@@ -264,6 +265,7 @@ describe("first launch", () => {
 
   it(IDENTITY_TEST, async () => {
     await dialog("Welcome to Fadogen!").waitForDisplayed();
+    await expect($(".fd-turn")).not.toBeExisting();
     await screenshot("welcome");
     await $("button*=I'm new").click();
 
