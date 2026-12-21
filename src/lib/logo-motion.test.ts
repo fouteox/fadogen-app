@@ -9,6 +9,12 @@ import {
   svgMatrix,
 } from "./logo-motion";
 
+test("holds the compressed ground shadow while the welcome logo's shadows fade", async () => {
+  const artwork = await Bun.file(new URL("../assets/welcome.svg", import.meta.url)).text();
+  const ground = artwork.match(/\.fd-ground\s*\{([^}]+)\}/)?.[1];
+  expect(ground).toMatch(/animation:\s*fd-ground\b[^;]*\b(forwards|both)\b/);
+});
+
 describe("the crank geometry", () => {
   test("starts exactly where the authored SVG places both moving parts", async () => {
     const artwork = await Bun.file(new URL("../assets/logo.svg", import.meta.url)).text();

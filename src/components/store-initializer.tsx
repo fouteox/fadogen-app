@@ -189,7 +189,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     );
   }
 
-  if (!isReady) {
+  // The certificate dialog precedes onboarding. Do not mount the welcome
+  // screen briefly while the live trust check is still pending.
+  if (!isReady || (!settings?.onboardingCompleted && !pkiStatus && !pkiReady)) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="text-center">

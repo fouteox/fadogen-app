@@ -16,6 +16,7 @@ import { mockPlatform } from "@/test/platform";
 import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
+import type { PkiStatus } from "@/types";
 import { settingsKeys } from "@/lib/query-keys";
 import { ErrorFallback } from "./error-fallback";
 import { StoreInitializer } from "./store-initializer";
@@ -89,15 +90,20 @@ test("startup checks certificate trust even if settings report completion", asyn
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
+  const trust = Promise.withResolvers<PkiStatus>();
   const backend = mockCommands({
     getSettings: () => ({ ...SETTINGS, onboardingCompleted: false, language: "en" }),
     consumeInitialMinimize: () => false,
-    getPkiStatus: () => ({ status: "NeedsInstallation" }),
+    getPkiStatus: () => trust.promise,
     setupPki: () => null,
   });
   mockStartupPlugins();
   try {
     await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
+    await waitFor(() => expect(sent(backend.calls, "getPkiStatus")).toHaveLength(1));
+    // Mounting the welcome screen even briefly would consume its one animation.
+    expect(screen.queryByText("Home") === null).toBe(true);
+    trust.resolve({ status: "NeedsInstallation" });
     const proceed = await screen.findByRole("button", { name: "Continue" });
     expect(screen.queryByText("Home") === null).toBe(true);
     fireEvent.click(proceed);
