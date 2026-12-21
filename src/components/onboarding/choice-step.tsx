@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { WelcomeLogo } from "./welcome-logo";
 
 interface ChoiceStepProps {
   onNewUser: () => void;
@@ -15,12 +14,9 @@ export function ChoiceStep({ onNewUser, onExistingUser }: ChoiceStepProps) {
 
   return (
     <>
-      <DialogHeader className="text-center">
-        <WelcomeLogo />
-        <DialogTitle className="text-lg font-semibold tracking-tight text-balance sm:text-xl">
-          {t("Welcome to Fadogen!")}
-        </DialogTitle>
-        <DialogDescription className="text-balance">
+      <DialogHeader>
+        <DialogTitle>{t("Welcome to Fadogen!")}</DialogTitle>
+        <DialogDescription>
           {t("To securely protect your data, Fadogen uses a unique encryption key.")}
         </DialogDescription>
       </DialogHeader>

@@ -23,6 +23,7 @@
     </radialGradient>
   </defs>
   <style>
+    :root.dark #fd-contact stop { stop-color: #000; }
     /* The shadow, face and side move together. Each pair of polygon vertices
        follows the same point on the case, from flat on the floor to upright. */
     @keyframes fd-slide {

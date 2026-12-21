@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
@@ -20,7 +20,6 @@ interface OnboardingState {
 export function OnboardingModal() {
   const { data: settings, isPlaceholderData } = useSettings();
   const updateSettings = useUpdateSettings();
-  const popup = useRef<HTMLDivElement>(null);
 
   const [state, setState] = useState<OnboardingState>({
     step: "choice",
@@ -59,19 +58,12 @@ export function OnboardingModal() {
   };
 
   const handleBack = () => {
-    popup.current?.focus();
-    popup.current?.scrollTo(0, 0);
     setState((s) => ({ ...s, step: "choice", error: null }));
   };
 
   return (
     <Dialog open>
-      <DialogContent
-        ref={popup}
-        initialFocus={popup}
-        showCloseButton={false}
-        className="motion-reduce:animate-none!"
-      >
+      <DialogContent showCloseButton={false}>
         {state.step === "choice" && (
           <ChoiceStep onNewUser={handleNewUser} onExistingUser={handleExistingUser} />
         )}

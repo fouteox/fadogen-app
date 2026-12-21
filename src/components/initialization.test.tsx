@@ -24,10 +24,12 @@ import { StoreInitializer } from "./store-initializer";
 let restorePlatform: () => void;
 beforeEach(() => {
   restorePlatform = mockPlatform("windows");
+  localStorage.removeItem("fadogen-welcome-seen");
 });
 
 afterEach(async () => {
   restorePlatform();
+  localStorage.removeItem("fadogen-welcome-seen");
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();
@@ -101,14 +103,21 @@ test("startup checks certificate trust even if settings report completion", asyn
   try {
     await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
     await waitFor(() => expect(sent(backend.calls, "getPkiStatus")).toHaveLength(1));
-    // Mounting the welcome screen even briefly would consume its one animation.
+    const intro = document.querySelector('[data-playing="true"]');
+    expect(intro !== null).toBe(true);
     expect(screen.queryByText("Home") === null).toBe(true);
-    trust.resolve({ status: "NeedsInstallation" });
+    await act(async () => trust.resolve({ status: "NeedsInstallation" }));
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+    expect(document.querySelector('[data-playing="true"]') === intro).toBe(true);
+    const end = new Event("animationend", { bubbles: true });
+    Object.defineProperty(end, "animationName", { value: "fd-turn" });
+    fireEvent(intro!, end);
     const proceed = await screen.findByRole("button", { name: "Continue" });
     expect(screen.queryByText("Home") === null).toBe(true);
     fireEvent.click(proceed);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
     expect(sent(backend.calls, "setupPki")).toHaveLength(1);
+    expect(document.querySelector('[data-playing="true"]') === null).toBe(true);
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -137,6 +146,7 @@ test("a completed profile starts with its saved settings and never replays the e
     expect(sent(backend.calls, "postOnboardingInit")).toHaveLength(0);
     expect(initialize.mock.calls).toEqual([["dark"]]);
     expect(i18n.language).toBe("fr");
+    expect(localStorage.getItem("fadogen-welcome-seen")).toBeNull();
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -145,6 +155,7 @@ test("a completed profile starts with its saved settings and never replays the e
 });
 
 test("finishing onboarding starts the backend services once", async () => {
+  localStorage.setItem("fadogen-welcome-seen", "1");
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
