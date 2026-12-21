@@ -131,9 +131,10 @@
       from { opacity: 1; }
       to { opacity: 0; }
     }
-    /* Counter-rotate the grip in the projected plane so it stays parallel to the axle. */
-    @keyframes fd-turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    @keyframes fd-level { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+    /* Counter-rotate the grip to keep it parallel to the axle. Both tracks
+       turn for 840ms, then hold the assembled logo for 280ms. */
+    @keyframes fd-turn { from { transform: rotate(0deg); } 75%, 100% { transform: rotate(360deg); } }
+    @keyframes fd-level { from { transform: rotate(0deg); } 75%, 100% { transform: rotate(-360deg); } }
     @media (prefers-reduced-motion: no-preference) {
       @supports (clip-path: polygon(0 0, 100% 0, 0 100%)) {
         .fd-slide, .fd-stand, .fd-edge, .fd-side {
@@ -158,8 +159,10 @@
         .fd-grip-shadow { animation: fd-away 230ms 1220ms ease-in-out backwards; }
         .fd-fade { animation: fd-away 672ms 1636ms ease-in-out backwards; }
         .fd-turn, .fd-level {
+          /* Keep the same edge smoothing when the turn ends before setup is ready. */
+          will-change: transform;
           transform-origin: 0 0;
-          animation: fd-turn 840ms 1960ms cubic-bezier(.36,0,.39,1) backwards;
+          animation: fd-turn 1120ms 1960ms cubic-bezier(.36,0,.39,1) backwards;
         }
         .fd-level { animation-name: fd-level; }
       }
@@ -234,7 +237,8 @@
                     <g transform="translate(173.6 -161.82)">
                       <g class="fd-level" data-logo-grip="">
                         <circle r="48" fill="#0b475d"/>
-                        <path d="M15 4.986 126 41.884" stroke="url(#fadogen-grip)" stroke-width="88" stroke-linecap="round"/>
+                        <!-- End the barrel at the cap diameter so only the cap paints its outer rim. -->
+                        <path d="M28.8795-36.7676 139.8795 .1304 112.1205 83.6376 1.1205 46.7396A44 44 0 0 1 28.8795-36.7676Z" fill="url(#fadogen-grip)"/>
                         <circle cx="126" cy="41.884" r="44" fill="url(#fadogen-cap)"/>
                       </g>
                     </g>
