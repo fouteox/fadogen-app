@@ -4,19 +4,61 @@ use super::super::recognition::MARKERS;
 use notify::{Event, EventKind, event::ModifyKind};
 use std::path::{Path, PathBuf};
 
+// A queue can write to SQLite continuously. Only its presence affects detection.
+const SQLITE: &str = "database/database.sqlite";
+const DEPENDENCIES: &str = "node_modules";
+
+fn presence_only(path: &Path) -> bool {
+    path == Path::new(SQLITE) || path == Path::new(DEPENDENCIES)
+}
+
 /// Files the app reads in addition to the markers used for its list.
 fn signs() -> impl Iterator<Item = &'static str> {
-    MARKERS
-        .iter()
-        .copied()
-        .chain([".env", "bootstrap/app.go", "src/app.rs"])
+    MARKERS.iter().copied().chain([
+        ".env",
+        ".env.local",
+        ".env.local.php",
+        ".env.dev",
+        ".env.dev.local",
+        "bootstrap/app.go",
+        "src/app.rs",
+        "bootstrap/app.php",
+        "bootstrap/cache/config.php",
+        "routes/console.php",
+        "app/Console/Kernel.php",
+        "vendor/autoload.php",
+        "vendor/symfony/messenger/composer.json",
+        "vendor/pda/pheanstalk/composer.json",
+        DEPENDENCIES,
+        ".pnp.cjs",
+        "npm-shrinkwrap.json",
+        SQLITE,
+        "bin/console",
+        "vendor/laravel/horizon/composer.json",
+        "config/horizon.php",
+        "vendor/laravel/horizon/config/horizon.php",
+        "vendor/laravel/reverb/composer.json",
+        "vendor/laravel/pail/composer.json",
+        "vendor/inertiajs/inertia-laravel/composer.json",
+        "bun.lock",
+        "bun.lockb",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "config/packages/messenger.yaml",
+        "config/packages/dev/messenger.yaml",
+        "bootstrap/ssr/ssr.js",
+        "bootstrap/ssr/ssr.mjs",
+    ])
 }
 
 /// The folders of a project that hold a sign, its root included.
 pub(super) fn folders(project: &Path) -> impl Iterator<Item = PathBuf> {
-    ["", "bootstrap", "public", "src"]
-        .map(|folder| project.join(folder))
+    signs()
+        .flat_map(|file| Path::new(file).ancestors().skip(1))
+        .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
+        .map(|folder| project.join(folder))
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,9 +93,11 @@ pub(super) fn read(directory: &Path, event: Event) -> Option<Change> {
             if moved {
                 return Some(Change::Entry(event));
             }
+        } else if !moved && presence_only(inner) {
+            continue;
         } else if signs().any(|sign| {
             let sign = Path::new(sign);
-            inner == sign || (moved && sign.parent() == Some(inner))
+            inner == sign || (moved && sign.starts_with(inner))
         }) {
             projects.push(directory.join(name));
         }
@@ -78,7 +122,11 @@ mod tests {
         let written = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
         for sign in signs() {
-            assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
+            if presence_only(Path::new(sign)) {
+                assert_eq!(change(written, &format!("shop/{sign}")), None);
+            } else {
+                assert_eq!(change(written, &format!("shop/{sign}")), shop, "{sign}");
+            }
         }
         for other in [
             "shop",
@@ -97,7 +145,12 @@ mod tests {
         let created = EventKind::Create(CreateKind::Folder);
         let shop = Some(Change::Files(vec![Path::new("/code").join("shop")]));
         assert_eq!(change(created, "shop/public"), shop);
-        assert_eq!(change(created, "shop/vendor"), None);
+        assert_eq!(change(created, "shop/vendor"), shop);
+        assert_eq!(change(created, "shop/node_modules"), shop);
+        assert_eq!(change(created, "shop/routes"), shop);
+        assert_eq!(change(created, "shop/database/database.sqlite"), shop);
+        assert_eq!(change(created, "shop/vendor/laravel"), shop);
+        assert_eq!(change(created, "shop/vendor/unrelated"), None);
         assert!(matches!(change(created, "shop"), Some(Change::Entry(_))));
     }
 

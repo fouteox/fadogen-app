@@ -218,6 +218,17 @@ pub struct ProjectReconciliationError {
     pub value: serde_json::Value,
 }
 
+impl Project {
+    pub fn supports_development_tools(&self) -> bool {
+        self.mode == DevMode::Native
+            && self.manual_port.is_none()
+            && matches!(
+                self.server,
+                super::server::ProjectServer::Php | super::server::ProjectServer::Custom
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

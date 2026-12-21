@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Npm(String),
+    Script(&'static str, String),
     CargoRun,
     GoRun,
 }
@@ -12,7 +12,7 @@ pub enum Command {
 impl Command {
     pub fn watches(&self, relative: &Path) -> bool {
         match self {
-            Self::Npm(_) => false,
+            Self::Script(..) => false,
             Self::CargoRun => {
                 ["src", "database/migrations", "database/schema"]
                     .iter()
@@ -33,7 +33,7 @@ impl Command {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Process {
     pub name: String,
     pub command: Command,
@@ -43,8 +43,20 @@ pub struct Process {
     pub vite: bool,
 }
 
+/// Exclude shell pipelines, compound commands and one-shot queries before
+/// inferring a long-running process from an ordinary frontend script.
+pub(super) fn simple_command(script: &str) -> bool {
+    !script.contains(['&', '|', ';', '<', '>', '`', '$', '\n', '\r'])
+        && !script
+            .split_whitespace()
+            .any(|word| matches!(word, "--version" | "-v" | "--help" | "-h"))
+}
+
 /// Whether `script` starts the development server of Vite.
-fn starts_vite(script: &str) -> bool {
+pub(super) fn starts_vite(script: &str) -> bool {
+    if !simple_command(script) {
+        return false;
+    }
     let mut words = script.split_whitespace();
     match words.next() {
         Some("vite") => !matches!(words.next(), Some("build" | "preview" | "optimize")),
@@ -55,12 +67,12 @@ fn starts_vite(script: &str) -> bool {
 
 /// Whether an argument added at the end of `script` reaches Vite, and names the
 /// only config. A folder given to Vite holds a config of its own.
-fn takes_a_config(script: &str) -> bool {
+pub(super) fn takes_a_config(script: &str) -> bool {
     let mut words = script.split_whitespace().skip(1).peekable();
     words.next_if(|word| matches!(*word, "dev" | "serve"));
     let mut after_flag = false;
     starts_vite(script)
-        && !script.contains(['&', '|', ';', '<', '>', '(', '`', '$', '%', '\n', '#'])
+        && !script.contains(['(', '%', '#'])
         && words.all(|word| {
             let flag = word.starts_with('-');
             let known = flag || after_flag;
@@ -72,26 +84,32 @@ fn takes_a_config(script: &str) -> bool {
         })
 }
 
-#[derive(serde::Deserialize)]
-struct Package {
-    #[serde(default)]
-    scripts: BTreeMap<String, String>,
+pub struct Stack {
+    pub processes: Vec<Process>,
+    pub install: Option<&'static str>,
 }
 
-pub fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<Vec<Process>> {
+fn split(
+    kind: ProjectServer,
+    manifest: &mut serde_json::Value,
+) -> serde_json::Result<Vec<Process>> {
     let fallback = match kind {
         ProjectServer::LaravelRust => Command::CargoRun,
         ProjectServer::LaravelGo => Command::GoRun,
         ProjectServer::Php | ProjectServer::Custom => return Ok(Vec::new()),
     };
-    let Package { mut scripts } = serde_json::from_str(manifest.unwrap_or("{}"))?;
+    let mut scripts: BTreeMap<String, String> = manifest
+        .get_mut("scripts")
+        .map(|scripts| serde_json::from_value(scripts.take()))
+        .transpose()?
+        .unwrap_or_default();
     let vite_script = scripts
         .get("dev")
         .filter(|script| starts_vite(script))
         .cloned();
     scripts.retain(|name, body| name.starts_with("dev:") && !body.trim().is_empty());
     let command = match scripts.remove("dev:server") {
-        Some(_) => Command::Npm("dev:server".into()),
+        Some(_) => Command::Script("npm", "dev:server".into()),
         None => fallback,
     };
     let mut processes = vec![Process {
@@ -103,18 +121,79 @@ pub fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<V
     if let Some(script) = vite_script.filter(|_| !scripts.contains_key("dev:vite")) {
         processes.push(Process {
             name: "dev:vite".into(),
-            command: Command::Npm("dev".into()),
+            command: Command::Script("npm", "dev".into()),
             server: false,
             vite: takes_a_config(&script),
         });
     }
     processes.extend(scripts.into_iter().map(|(name, script)| Process {
-        command: Command::Npm(name.clone()),
+        command: Command::Script("npm", name.clone()),
         vite: name == "dev:vite" && takes_a_config(&script),
         name,
         server: false,
     }));
     Ok(processes)
+}
+
+/// Select the requested tools before deciding whether Node setup is necessary.
+/// A direct Cargo or Go server does not depend on the frontend lockfile.
+pub fn native(
+    root: &Path,
+    kind: ProjectServer,
+    manual: &[(String, String)],
+    target: Option<&str>,
+) -> Result<Stack, String> {
+    use super::development::{Overrides, dependencies_present, manager, text};
+    use crate::domain::services::mode::env_services::{Dialect, lookup};
+
+    let raw = text(&root.join("package.json")).map_err(|_| "Cannot read package.json")?;
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(raw.as_deref().unwrap_or("{}")).map_err(|e| e.to_string())?;
+    if !manifest.is_object() {
+        return Err("Expected a JSON object in package.json".into());
+    }
+    let mut processes = split(kind, &mut manifest).map_err(|e| e.to_string())?;
+    processes.retain(|p| target.is_none_or(|name| name == p.name));
+    if processes.iter().any(|p| p.name == "dev:queue") {
+        let raw =
+            text(&root.join(".env")).map_err(|_| "Cannot check the queue connection in .env")?;
+        let driver = raw
+            .as_deref()
+            .and_then(|env| lookup(env, "QUEUE_CONNECTION", Dialect::Laravel));
+        if matches!(driver.as_deref(), Some("sync" | "discard")) {
+            processes.retain(|p| p.name != "dev:queue");
+        }
+    }
+    let overrides = Overrides::new(manual);
+    processes.retain(|p| match &p.command {
+        Command::Script(_, script) if !p.server => !overrides.script(script, p.name == "dev:vite"),
+        _ => true,
+    });
+    if target.is_some() && processes.is_empty() {
+        return Err("This development process is no longer available".into());
+    }
+    let mut install = None;
+    if processes
+        .iter()
+        .any(|p| matches!(p.command, Command::Script(..)))
+    {
+        let selected = manager(root, &manifest)
+            .map_err(|_| "Check packageManager and lockfiles in this project")?;
+        if !dependencies_present(root, selected) {
+            install = Some(selected);
+        }
+        for process in &mut processes {
+            if let Command::Script(owner, _) = &mut process.command {
+                *owner = selected;
+            }
+        }
+    }
+    Ok(Stack { processes, install })
+}
+
+#[cfg(test)]
+fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<Vec<Process>> {
+    split(kind, &mut serde_json::from_str(manifest.unwrap_or("{}"))?)
 }
 
 #[cfg(test)]
@@ -127,10 +206,10 @@ mod tests {
         let plan = plan(ProjectServer::LaravelGo, Some(manifest)).unwrap();
         assert_eq!(plan.len(), 3);
         assert_eq!(plan[0].name, "dev:server");
-        assert_eq!(plan[0].command, Command::Npm("dev:server".into()));
+        assert_eq!(plan[0].command, Command::Script("npm", "dev:server".into()));
         assert!(plan[0].server);
-        assert_eq!(plan[1].command, Command::Npm("dev:queue".into()));
-        assert_eq!(plan[2].command, Command::Npm("dev:vite".into()));
+        assert_eq!(plan[1].command, Command::Script("npm", "dev:queue".into()));
+        assert_eq!(plan[2].command, Command::Script("npm", "dev:vite".into()));
         assert!(plan[1..].iter().all(|p| !p.server));
     }
 
@@ -179,11 +258,11 @@ mod tests {
         .unwrap();
         assert_eq!(dev.len(), 2);
         assert_eq!(dev[1].name, "dev:vite");
-        assert_eq!(dev[1].command, Command::Npm("dev".into()));
+        assert_eq!(dev[1].command, Command::Script("npm", "dev".into()));
         let manifest = r#"{"scripts":{"dev":"vite","dev:vite":"vite"}}"#;
         let rust = plan(ProjectServer::LaravelRust, Some(manifest)).unwrap();
         assert_eq!(rust[0].command, Command::CargoRun);
-        assert_eq!(rust[1].command, Command::Npm("dev:vite".into()));
+        assert_eq!(rust[1].command, Command::Script("npm", "dev:vite".into()));
         let go = plan(ProjectServer::LaravelGo, None).unwrap();
         assert_eq!(go[0].command, Command::GoRun);
         assert!(plan(ProjectServer::Php, None).unwrap().is_empty());
@@ -213,7 +292,10 @@ mod tests {
         ] {
             assert!(!Command::GoRun.watches(Path::new(file)), "{file}");
         }
-        assert!(!Command::Npm("dev:server".into()).watches(Path::new("src/lib.rs")));
+        assert!(!Command::Script("npm", "dev:server".into()).watches(Path::new("src/lib.rs")));
         assert!(!Command::CargoRun.watches(Path::new("src-other/lib.rs")));
     }
 }
+
+#[cfg(test)]
+mod matrix;

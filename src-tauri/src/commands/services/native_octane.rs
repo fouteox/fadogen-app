@@ -85,7 +85,10 @@ pub(crate) use startup::{
 };
 
 /// The PHP version a native project runs on, its own or the default one.
-async fn project_php_version(state: &AppState, project: &Project) -> ServiceResult<String> {
+pub(crate) async fn project_php_version(
+    state: &AppState,
+    project: &Project,
+) -> ServiceResult<String> {
     resolved_version(&state.db, &project.php_version).await
 }
 

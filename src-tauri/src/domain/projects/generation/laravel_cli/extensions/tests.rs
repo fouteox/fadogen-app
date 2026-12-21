@@ -301,33 +301,61 @@ fn incompatible_cross_product_is_rejected_before_launch() {
 
 #[test]
 fn workers_and_scheduler_follow_the_queue_driver() {
-    for language in [Language::Rust, Language::Go] {
-        for scheduler in [false, true] {
-            for connection in [
-                "sync", "discard", "database", "redis", "cloud", "sqs", "default",
-            ] {
-                let extra = request(
-                    "go",
-                    json!({"queueConnection":connection,"scheduler":scheduler}),
-                )
-                .extensions
-                .unwrap();
-                let package=compiled::scripts(r#"{"scripts":{"dev:queue":"worker","dev:vite":"vp dev","dev:server":"server","build":"original"}}"#,language,&extra).unwrap();
-                let scripts = serde_json::from_str::<Value>(&package).unwrap()["scripts"].clone();
-                let dev = scripts["dev"].as_str().unwrap();
-                let worker = !matches!(connection, "sync" | "discard");
-                assert_eq!(scripts["build"], "original");
-                assert_eq!(scripts["dev:queue"].is_string(), worker);
-                assert_eq!(dev.contains("dev:queue"), worker);
-                assert_eq!(dev.contains("dev:schedule"), scheduler);
-                if scheduler {
-                    let script = scripts["dev:schedule"].as_str().unwrap();
-                    assert!(script.ends_with("schedule:work"));
-                    assert_eq!(script.starts_with("cargo"), language == Language::Rust);
+    use crate::domain::projects::processes::plan;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut cases = 0;
+    for language in ["rust", "go"] {
+        for runtime in ["watch", "direct", "release"] {
+            for scheduler in [false, true] {
+                for connection in [
+                    "sync", "discard", "database", "redis", "cloud", "sqs", "default",
+                ] {
+                    let req = request(
+                        language,
+                        json!({"runtime":runtime,"queueConnection":connection,"scheduler":scheduler}),
+                    );
+                    req.args().unwrap();
+                    let extra = req.extensions.as_ref().unwrap();
+                    let starter = r#"{"scripts":{"dev:queue":"worker","dev:vite":"vp dev","dev:server":"server","build":"original"}}"#;
+                    let package = compiled::scripts(starter, req.language, extra).unwrap();
+                    std::fs::write(root.join("package.json"), &package).unwrap();
+                    let values = extra
+                        .settings(req.language, &ports(), URL)
+                        .into_iter()
+                        .map(|(key, value)| format!("{key}={value}\n"))
+                        .collect::<String>();
+                    std::fs::write(root.join(".env"), values).unwrap();
+                    let stack = plan::native(root, req.server(), &[], None).unwrap();
+                    let scripts =
+                        serde_json::from_str::<Value>(&package).unwrap()["scripts"].clone();
+                    let dev = scripts["dev"].as_str().unwrap();
+                    let worker = !matches!(connection, "sync" | "discard");
+                    assert_eq!(scripts["build"], "original");
+                    for (name, enabled) in [
+                        ("dev:server", true),
+                        ("dev:vite", true),
+                        ("dev:queue", worker),
+                        ("dev:schedule", scheduler),
+                    ] {
+                        assert_eq!(scripts[name].is_string(), enabled);
+                        assert_eq!(dev.contains(name), enabled);
+                        assert_eq!(
+                            stack.processes.iter().filter(|p| p.name == name).count(),
+                            usize::from(enabled)
+                        );
+                    }
+                    if scheduler {
+                        let script = scripts["dev:schedule"].as_str().unwrap();
+                        assert!(script.ends_with("schedule:work"));
+                        assert_eq!(script.starts_with("cargo"), language == "rust");
+                    }
+                    cases += 1;
                 }
             }
         }
     }
+    assert_eq!(cases, 84);
 }
 
 #[test]

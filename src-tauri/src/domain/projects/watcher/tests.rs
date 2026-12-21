@@ -214,6 +214,12 @@ async fn only_the_files_the_app_reads_are_reported(pool: SqlitePool) {
     let path = PathBuf::from(&project.path);
     let _watcher = followed.start();
     followed.quiet().await;
+    // Installing dependencies changes which tools can start. Files within
+    // individual dependencies must not invalidate the project list again.
+    std::fs::create_dir(path.join("node_modules")).unwrap();
+    let installed = followed.next(events::PROJECT_UPDATED, &path).await;
+    assert_eq!(installed.id, project.id);
+    followed.quiet().await;
     write(&path.join("node_modules/pkg/package.json"), "{}");
     write(&path.join("README.md"), "shop");
     assert_eq!(followed.quiet().await, Vec::<String>::new());

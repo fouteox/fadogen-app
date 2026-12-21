@@ -23,8 +23,10 @@ mod database;
 mod dotenv;
 mod shared;
 use connection::{ConnectionUrl, parse_connection_url};
+pub(crate) use dotenv::checked_env;
 pub use dotenv::lookup;
 use dotenv::parse_env;
+pub(crate) use shared::is_loopback_host;
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
 /// picks Redis or Valkey from the installed native flavour.

@@ -81,3 +81,33 @@ test("compiler state comes from the supervisor even after the journal rotates", 
   expect(waiting.output.at(-1)).toBe("ready");
   expect(waiting.problem).toBeUndefined();
 });
+
+test("PHP tools exist before their first launch, without a second HTTP server", () => {
+  const php = projectFixture();
+  const detected = ["dev:vite", "dev:queue", "dev:scheduler"];
+  const started = { name: "dev:vite", status: { state: "running" }, output: ["ready"] } as const;
+  const { rows, server, live } = projectProcesses(
+    php,
+    [{ ...started, output: ["ready"] }],
+    [],
+    detected,
+  );
+  expect(rows.map((p) => p.name)).toEqual(detected);
+  expect(rows[1].status.state).toBe("stopped");
+  expect(rows[0].output).toEqual(["ready"]);
+  expect(server).toBeUndefined();
+  expect(live).toBe(true);
+});
+
+test("a new plan drops obsolete actions but retains any live or paused process", () => {
+  const php = projectFixture();
+  const views: ProcessView[] = [
+    { name: "dev:queue", status: { state: "exited", reason: "offline" }, output: [] },
+    { name: "dev:horizon", status: { state: "stopped" }, output: [] },
+    { name: "dev:vite", status: { state: "paused" }, output: [] },
+    { name: "dev:scheduler", status: { state: "running" }, output: [] },
+  ];
+  const result = projectProcesses(php, views, [], []);
+  expect(result.rows.map((row) => row.name)).toEqual(["dev:vite", "dev:scheduler"]);
+  expect(result.live).toBe(true);
+});

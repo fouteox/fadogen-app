@@ -155,7 +155,7 @@ function ProjectsPage() {
                     data-target="project"
                     to="/projects/$id"
                     params={{ id: project.id }}
-                    className="group grid grid-cols-1 items-center gap-x-3 gap-y-1 rounded-md py-1 hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem]"
+                    className="group grid grid-cols-1 items-center gap-x-3 gap-y-1 rounded-md py-1 hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring @min-[26rem]/projects:grid-cols-2 @min-[38rem]/projects:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_14.25rem]"
                   >
                     <span className="flex min-w-0 items-center gap-3 px-1">
                       <Folder
@@ -188,6 +188,7 @@ function ProjectsPage() {
                   key={project.id}
                   project={project}
                   links={projectLinks(project.id, team?.deploymentSites)}
+                  activeTools={activity.data?.[project.id]?.active}
                   activity={serverActivity(project, activity.data?.[project.id])}
                   activityAvailable={activity.isSuccess}
                 />

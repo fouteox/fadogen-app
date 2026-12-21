@@ -84,7 +84,7 @@ fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
 /// Whether a host names the machine's own loopback, the addresses the host
 /// gateway takes over inside a pod (ADR 0025): a pod's own loopback is the
 /// pod, never the host.
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
     // An IPv6 literal travels bracketed in a URL authority.
     let host = host

@@ -27,9 +27,11 @@ async function mount(
   local: Project,
   setup: (client: ReturnType<typeof testQueryClient>) => void,
   language = "en",
+  activeTools: string[] = [],
 ) {
   const { calls } = mockCommands({
     restartNativeOctaneServer: () => ({ state: "running", port: 17011 }),
+    stopProjectProcesses: () => null,
     startProjectProcesses: () => {
       throw new Error("Missing compiler");
     },
@@ -41,7 +43,12 @@ async function mount(
   await renderWithProviders(
     <RouterContextProvider router={router}>
       <ul>
-        <ProjectRow project={local} links={projectLinks(local.id, [linked])} activityAvailable />
+        <ProjectRow
+          activeTools={activeTools}
+          project={local}
+          links={projectLinks(local.id, [linked])}
+          activityAvailable
+        />
       </ul>
     </RouterContextProvider>,
     { client, language },
@@ -87,7 +94,7 @@ test("a stopped Octane server uses the restart command instead of project proces
   const { calls } = await mount({ ...project, octane: true }, (c) =>
     c.setQueryData(projectKeys.nativeOctane(project.id), stopped),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Start app" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start Octane for app" }));
   await screen.findByRole("button", { name: "Open site app" });
   const running = screen.getByRole("link", { name: "app · Development Running" });
   expect(running.classList.contains("text-success")).toBe(true);
@@ -190,4 +197,41 @@ test("the public sharing label follows the project name and disappears when the 
   expect(within(identity).getByText("ma-boutique.dev.localhost:8080").title).toBe(local.local_url);
   client.setQueryData(tunnelKeys.statuses(), {});
   await waitFor(() => expect(shared.isConnected).toBe(false));
+});
+
+test("PHP-FPM stays available while detected tools can be started independently", async () => {
+  const local = { ...project, development: { tools: ["dev:vite", "dev:queue"], issues: [] } };
+  await mount(local, (c) =>
+    c.setQueryData(phpKeys.versions(), [
+      {
+        version: "8.4",
+        short: "84",
+        is_default: true,
+        is_installed: true,
+        fpm_status: "running",
+        installed_patch: null,
+        latest_patch: null,
+        update_available: false,
+      },
+    ]),
+  );
+  screen.getByRole("button", { name: "Open site app" });
+  fireEvent.click(screen.getByRole("button", { name: "Start processes for app" }));
+  await screen.findByText("Missing compiler");
+  screen.getByRole("link", { name: "app · Development Ready" });
+});
+
+test("an active PHP tool can still be stopped after the project configuration changed", async () => {
+  const local = { ...project, development: { tools: [], issues: ["missingEnv"] } };
+  const { calls } = await mount(local, (c) => c.setQueryData(phpKeys.versions(), []), "en", [
+    "dev:queue",
+  ]);
+  expect(screen.getByText("Development settings to check")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop processes for app" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      command: "stopProjectProcesses",
+      args: { id: local.id, name: null },
+    }),
+  );
 });

@@ -93,7 +93,7 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
   fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
   expect(screen.queryByText("Compiling shop")).toBeNull();
   expect(screen.getByText("Ready for jobs")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Stop Queue worker" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop queue worker" }));
   expect(calls).toEqual([[false, "dev:queue"]]);
   fireEvent.click(screen.getByRole("tab", { name: /Vite/ }));
   expect(screen.getByText("Vite resumes when sharing stops.")).toBeTruthy();

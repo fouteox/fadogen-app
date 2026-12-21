@@ -1032,6 +1032,13 @@ export type DevMode =
  */
 "container";
 
+export type DevelopmentIssue = "invalidPackage" | "invalidComposer" | "missingDependencies" | "missingVendor" | "missingEnv" | "invalidEnv" | "missingKey" | "unsafeEnvironment" | "cachedConfig" | "urlMismatch" | "queueConfig" | "databaseConfig" | "redisConfig" | "reverbConfig" | "missingPcntl" | "ambiguousManager" | "unreadable";
+
+export type DevelopmentPlan = {
+	tools: string[],
+	issues: DevelopmentIssue[],
+};
+
 /**
  *  A DNS-01 token deposited on a server: its provider and the zone its DNS
  *  authority is limited to.
@@ -1951,11 +1958,13 @@ export type ProjectActivity = ProjectActivity_Serialize | ProjectActivity_Deseri
 export type ProjectActivity_Deserialize = {
 	compiled?: Status | null,
 	ports: { [key in number]: Status },
+	active?: string[],
 };
 
 export type ProjectActivity_Serialize = {
 	compiled: Status | null,
 	ports: { [key in number]: Status },
+	active?: string[],
 };
 
 export type ProjectBuild = ProjectBuild_Serialize | ProjectBuild_Deserialize;
@@ -2014,11 +2023,13 @@ export type ProjectListEntry = ProjectListEntry_Serialize | ProjectListEntry_Des
 export type ProjectListEntry_Deserialize = {
 	/**  True only for a watched folder without project files or explicit configuration. */
 	unrecognized?: boolean,
+	development?: DevelopmentPlan | null,
 } & Project_Deserialize;
 
 export type ProjectListEntry_Serialize = {
 	/**  True only for a watched folder without project files or explicit configuration. */
 	unrecognized?: boolean,
+	development?: DevelopmentPlan,
 } & Project_Serialize;
 
 /**  What a project's page reads of its own deposit (ADR 0017). */
