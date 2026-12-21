@@ -223,7 +223,9 @@ async fn reconcile_default_version_projects(state: &AppState) -> Result<()> {
     let mut first_failure: Option<crate::error::AppError> = None;
     let mut any_applied = false;
     for project in projects {
-        if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
+        if !project.runtime.is_php()
+            || project.php_version != crate::domain::projects::model::VERSION_DEFAULT
+        {
             continue;
         }
         match crate::commands::services::mode::switch_project_target(
@@ -832,6 +834,7 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
         // A container project's version names the PHP line of its pod, not
         // a native install: nothing native is missing for it (ADR 0025).
         if project.mode != DevMode::Native
+            || !project.runtime.is_php()
             || project.php_version == VERSION_DEFAULT
             || installed.contains(&project.php_version)
         {

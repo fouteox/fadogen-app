@@ -89,7 +89,11 @@ export function useImagePullProgress(): ImagePullProgress | null {
  */
 export function useProjectContainerState(projectId: string) {
   const queryClient = useQueryClient();
-  const stateQuery = useQuery(modeQueries.projectContainerState(projectId));
+  const stateQuery = useQuery({
+    ...modeQueries.projectContainerState(projectId),
+    refetchInterval: (query) =>
+      query.state.data?.applicationReady != null ? MODE_STATUS_REFETCH_INTERVAL : false,
+  });
   const mutation = useMutation({
     mutationFn: (enabled: boolean) => api.setProjectContainerState(projectId, enabled),
     // Even a failed gesture can have moved state (a deposit that landed

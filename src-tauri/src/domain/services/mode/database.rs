@@ -588,6 +588,7 @@ mod tests {
             slug: "app".into(),
             path: test_tree("/tmp/app"),
             webroot: test_tree("/tmp/app/public"),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
@@ -1118,6 +1119,7 @@ mod image_tests {
         let engine = db.engine;
         let php_config = crate::domain::services::php::model::PhpConfig::default();
         let spec = catalog::ProjectPodSpec {
+            runtime: Default::default(),
             slug: "qualification",
             path: Path::new("/tmp"),
             webroot: Path::new("/tmp/public"),

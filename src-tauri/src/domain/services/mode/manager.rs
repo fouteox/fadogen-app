@@ -718,6 +718,11 @@ pub async fn switch_project(
                 continue;
             }
         }
+        // Resolve once more from the file actually installed. The template
+        // was only a preview for the pull and write probe.
+        if target == ProjectTarget::Container(true) && projects::seed_compiled_env(&pod)? {
+            continue;
+        }
         break (pod, guard);
     };
 
@@ -732,7 +737,9 @@ pub async fn switch_project(
     // project already in that mode, must never overwrite the member's
     // volume with what the native instance holds.
     let entering_container = if target.is_container() && target.is_explicit() {
-        let entering = project_mode(pool, project_id).await? == DevMode::Native;
+        // A compiled project has no native deployment to copy from.
+        let entering =
+            pod.runtime.is_php() && project_mode(pool, project_id).await? == DevMode::Native;
         // A tree the Machine names otherwise holds caches the host side
         // compiled with its own paths, the generation of a birth included:
         // purged before anything moves, a failure being the last refusal
@@ -1007,7 +1014,11 @@ written: {e}",
         }
     } else {
         let service = pod.pod_service();
-        let started = if needing {
+        // Compiled code changes without changing the Unit files. Only an
+        // explicit start asks for a rebuild, never a background reconciliation.
+        let restart =
+            needing || (!pod.runtime.is_php() && target == ProjectTarget::Container(true));
+        let started = if restart {
             units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {
             units::start_services(podman, std::slice::from_ref(&service)).await
@@ -1021,7 +1032,7 @@ written: {e}",
         // that did not land.
         match started {
             Ok(()) => match steps.verify_serving(podman, &pod).await {
-                Err(failure) if !needing => {
+                Err(failure) if !restart => {
                     log::warn!(
                         "[Mode] Pod {} runs without serving ({failure}): restarting it",
                         pod.slug
@@ -6230,6 +6241,76 @@ mod tests {
                 .reference_dir
                 .join("fadogen-copyfail.applied")
                 .exists()
+        );
+    }
+
+    #[sqlx::test]
+    async fn compiled_laravel_rebuilds_on_request_without_php_or_a_native_copy(pool: SqlitePool) {
+        let (dir, unit_paths) = test_unit_paths();
+        let tree = dir.path().join("checkout");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(
+            tree.join("go.mod"),
+            "module app\nrequire go.laravel.com v0.4.0",
+        )
+        .unwrap();
+        std::fs::write(tree.join(".env.example"), "APP_KEY=\n").unwrap();
+        let project =
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .create(
+                    crate::domain::projects::model::CreateProjectRequest {
+                        name: "shop".to_string(),
+                        path: tree.to_string_lossy().into_owned(),
+                        watched_directory_id: None,
+                        mode: DevMode::Native,
+                        container_born_on: false,
+                        octane: false,
+                    },
+                    "https://shop.dev.localhost",
+                    "default",
+                )
+                .await
+                .unwrap();
+        claim_port(&pool, &project.id, 20777).await;
+        let podman = (0..12).fold(ScriptedPodman::new(), |p, _| p.ssh_output(ok_ssh()));
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+        for target in [
+            ProjectTarget::Container(true),
+            ProjectTarget::ContainerRecorded,
+            ProjectTarget::Container(true),
+        ] {
+            switch_project(
+                &ModeHandles {
+                    podman: &podman,
+                    unit_paths: &unit_paths,
+                    pool: &pool,
+                    emitter: &emitter,
+                    mode_switch_lock: &lock,
+                    platform: Platform::MACOS_ARM64,
+                },
+                &project.id,
+                target,
+                &mut steps,
+            )
+            .await
+            .unwrap();
+        }
+        let calls = podman.calls();
+        let restart =
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "fadogen-shop-pod.service"]);
+        assert_eq!(calls.iter().filter(|call| **call == restart).count(), 2);
+        assert!(calls.contains(&PodmanCall::ssh(&[
+            "systemctl",
+            "--user",
+            "start",
+            "fadogen-shop-pod.service"
+        ])));
+        assert!(tree.join(".env").is_file());
+        assert_eq!(
+            project_mode(&pool, &project.id).await.unwrap(),
+            DevMode::Container
         );
     }
 

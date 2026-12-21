@@ -261,9 +261,11 @@ pub(crate) async fn apply_project_octane(
         // The check reads composer.json best effort; unreadable refuses
         // conservatively. Disabling needs no package.
         let project = state.projects.service.get_project(id).await?;
-        if !crate::domain::services::mode::octane::octane_dependency_declared(std::path::Path::new(
-            &project.path,
-        )) {
+        if !project.runtime.is_php()
+            || !crate::domain::services::mode::octane::octane_dependency_declared(
+                std::path::Path::new(&project.path),
+            )
+        {
             return Err(ServiceError::InvalidInput(format!(
                 "project {}: laravel/octane is not in composer.json; install it first \
                  (composer require laravel/octane, then php artisan octane:install)",
@@ -410,7 +412,14 @@ pub(crate) async fn persist_php_version(
     // The project's own mode decides, re-read under the lock: a gesture
     // moving it into the Container mode must not let an unsupported version
     // land unvalidated (review of PR #63).
-    let mode = state.projects.service.get_project(id).await?.mode;
+    let current = state.projects.service.get_project(id).await?;
+    if !current.runtime.is_php() {
+        return Err(crate::domain::services::error::ServiceError::InvalidInput(
+            "Laravel Rust and Go do not use a PHP version".into(),
+        )
+        .into());
+    }
+    let mode = current.mode;
     // A native project runs the version on the host: one removed while its
     // FrankenPHP was installed outside the locks is refused here, before
     // anything is persisted (ADR 0028).

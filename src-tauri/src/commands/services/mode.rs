@@ -175,10 +175,16 @@ pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<ProjectPodState>> {
-    Ok(
+    let mut recorded =
         projects::recorded_pod_state(&state.db, &project_id, &paths::units_reference_dir()?)
-            .await?,
-    )
+            .await?;
+    if let Some(pod) = &mut recorded
+        && pod.switched_on
+    {
+        let project = state.projects.service.get_project(&project_id).await?;
+        pod.application_ready = projects::compiled_server_ready(&state.podman, &project).await?;
+    }
+    Ok(recorded)
 }
 
 /// What a project's return to the Native mode needs on this machine
@@ -864,7 +870,7 @@ pub(crate) async fn reconcile_octane_watcher_at(
         }
     };
     use crate::domain::services::mode::octane::OctaneServer;
-    if !project.octane {
+    if !project.runtime.is_php() || !project.octane {
         watchers.write().await.remove(project_id);
         return Ok(());
     }
@@ -1453,6 +1459,7 @@ mod tests {
             slug: "alpha",
             path: tree,
             webroot: tree,
+            runtime: Default::default(),
             php_version: "8.4",
             php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 20001,

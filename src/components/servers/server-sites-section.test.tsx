@@ -58,6 +58,7 @@ const project: Project = {
   path: "/work/app",
   name: "app",
   local_url: "https://app.dev.localhost",
+  runtime: "php",
   php_version: "default",
   watched_directory_id: null,
   mode: "native",

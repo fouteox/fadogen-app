@@ -13,6 +13,22 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 - Instructions agents et conventions : [AGENTS.md](AGENTS.md)
 - Travail en cours : [GitHub Issues](https://github.com/fouteox/fadogen-app/issues)
 
+## Laravel Rust et Laravel Go avec Podman
+
+Ajoutez le dossier d’une application existante ou placez-le dans un répertoire surveillé. Sur sa fiche, cliquez sur **Démarrer en mode conteneur**. Fadogen télécharge l’image officielle, compile dans le pod et publie le serveur sur l’URL HTTPS locale du projet. Les outils Rust et Go restent dans le conteneur. La détection seule ne lance aucune commande du projet.
+
+| Application                                              | Dépendance directe à la racine   | Commande dans le pod |
+| -------------------------------------------------------- | -------------------------------- | -------------------- |
+| [Laravel Rust](https://github.com/laravel/rust/tree/0.x) | `laravel-rust` dans `Cargo.toml` | `cargo run -- serve` |
+| [Laravel Go](https://github.com/laravel/go/tree/0.x)     | `go.laravel.com` dans `go.mod`   | `go run .`           |
+
+Les commandes et les variables `SERVER_HOST` et `SERVER_PORT` suivent les définitions de Lerd pour [Rust](https://github.com/lerd-env/frameworks/blob/main/frameworks/laravel-rust/0.yaml) et [Go](https://github.com/lerd-env/frameworks/blob/main/frameworks/laravel-go/0.yaml). Fadogen exécute le serveur dans le pod avec Quadlet. Caddy relaie les requêtes vers le port local réservé à ce projet.
+
+- La première compilation peut prendre plusieurs minutes. Consultez le journal du membre Laravel sur la fiche du projet. Après une modification, cliquez sur **Recompiler et redémarrer**. Le pod redémarre avec ses données et son cache de compilation.
+- Au premier démarrage, si `.env` est absent, Fadogen le crée depuis `.env.example` avec une clé d’application et l’URL locale. Il conserve tout fichier `.env` existant. Les squelettes officiels utilisent `DATABASE_URL` et `REDIS_URL` pour PostgreSQL et Redis.
+- Préparez les ressources Vite et les migrations selon les instructions du projet. Fadogen ne lance pas de migration automatiquement. Pour un projet à l’adresse `boutique.dev.localhost`, utilisez `podman exec -it fadogen-boutique-rust cargo run -- migrate` ou `podman exec -it fadogen-boutique-go go run . migrate` selon le langage.
+- Si les deux dépendances figurent à la même racine, ouvrez chaque application dans son propre dossier. Une application Laravel PHP ou Symfony identifiée par Composer garde sa configuration PHP.
+
 ## Logo et icônes
 
 Les ressources ont trois usages distincts :

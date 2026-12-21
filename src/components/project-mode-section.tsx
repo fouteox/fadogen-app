@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
 import { useModeStatus, useProjectMode } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
@@ -65,6 +66,49 @@ export function ProjectModeSection({ project }: { project: Project }) {
       },
     );
   };
+
+  if (project.runtime !== "php") {
+    const ambiguous = project.runtime === "ambiguous";
+    return (
+      <div className="space-y-2">
+        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          {t("Mode")}
+        </h2>
+        {ambiguous ? (
+          <p className="text-sm text-destructive">
+            {t(
+              "Both Laravel Rust and Laravel Go were detected. Open each application in its own directory.",
+            )}
+          </p>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm">
+                {project.runtime === "laravelRust" ? "Laravel Rust" : "Laravel Go"}
+              </span>
+              {project.mode === DEV_MODE.NATIVE ? (
+                <Button
+                  size="sm"
+                  disabled={isBusy || unavailable !== null}
+                  onClick={() => switchTo(DEV_MODE.CONTAINER)}
+                >
+                  {isBusy && <Loader2 className="size-3 animate-spin" />}
+                  {t("Start in Container mode")}
+                </Button>
+              ) : (
+                <span className="text-sm">{t("Container")}</span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t("The first build can take several minutes. Restart the pod to compile changes.")}
+            </p>
+            <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
+            {unavailable && <p className="text-xs text-destructive">{unavailable}</p>}
+          </>
+        )}
+      </div>
+    );
+  }
 
   const handleChange = async (value: string | null) => {
     if (value === null || isBusy || value === project.mode) return;

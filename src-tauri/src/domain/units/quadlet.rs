@@ -270,6 +270,7 @@ impl Quadlet for ContainerUnit {
         if let Some(pod) = &self.pod {
             container.push("Pod", &format!("{pod}.pod"));
         }
+        container.push_opt("WorkingDir", self.working_dir.as_deref());
         container.push_opt("Exec", self.exec.as_deref());
         container.push_opt("User", self.user.map(|user| user.to_string()).as_deref());
         for env in &self.environment {

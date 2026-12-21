@@ -1400,6 +1400,7 @@ mod image_tests {
             slug,
             path: Path::new("/tmp"),
             webroot: Path::new("/tmp/public"),
+            runtime: Default::default(),
             php_version: "8.4",
             php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 18080,

@@ -10,6 +10,7 @@ use super::model::{
     Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
+use crate::domain::projects::ProjectRuntime;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
 use crate::domain::services::php::model::PhpConfig;
 use std::path::Path;
@@ -45,9 +46,24 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
         .map(|(_, tag)| PinnedImage::new(FRANKENPHP_IMAGE_REPOSITORY, *tag))
 }
 
-/// HTTP port FrankenPHP listens on inside the container: the serversideup
-/// image default (`CADDY_HTTP_PORT`), unprivileged.
-pub const FRANKENPHP_HTTP_PORT: u16 = 8080;
+/// Toolchains for the Laravel 0.x skeletons, including linux/arm64.
+/// The same pin drives the pre-pull, write probe and rendered Unit.
+pub fn application_image(runtime: ProjectRuntime, php_version: &str) -> Option<PinnedImage> {
+    match runtime {
+        ProjectRuntime::Php => frankenphp_image(php_version),
+        ProjectRuntime::LaravelRust => {
+            Some(PinnedImage::new("docker.io/library/rust", "1.100.1-trixie"))
+        }
+        ProjectRuntime::LaravelGo => Some(PinnedImage::new(
+            "docker.io/library/golang",
+            "1.27.5-trixie",
+        )),
+        ProjectRuntime::Ambiguous => None,
+    }
+}
+
+/// Shared application port, also the default of the FrankenPHP image.
+pub const APPLICATION_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
 /// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is
@@ -539,6 +555,7 @@ pub struct PodHost {
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
+    pub runtime: ProjectRuntime,
     /// Unique hostname slug of the project, from its local URL. Unit names
     /// derived from it end up on remote shell command lines re-split by
     /// `podman machine ssh`, so it must be lowercase alphanumeric plus
@@ -628,7 +645,8 @@ pub fn project_pod_file_name(slug: &str) -> String {
 /// `.container` extension (`fadogen-<slug>-<role>.container`), in the order
 /// [`project_units`] deposits them, which is the order the project's own
 /// panel reads them in.
-pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache", "typesense", "garage"];
+pub const MEMBER_CONTAINER_ROLES: &[&str] =
+    &["php", "rust", "go", "db", "cache", "typesense", "garage"];
 
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not
@@ -749,7 +767,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     unit.networks = vec![spec.host.network.clone()];
     unit.ports = vec![PublishedPort::loopback_to(
         spec.container_port,
-        FRANKENPHP_HTTP_PORT,
+        APPLICATION_HTTP_PORT,
     )];
     unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
     unit.install = spec.enabled.then_some(InstallTarget::Default);
@@ -823,6 +841,102 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         secret: php_member_trusted_proxies(),
         target: format!("{PHP_MEMBER_TRUSTED_PROXY_DIR}/{PHP_MEMBER_TRUSTED_PROXY}.caddyfile"),
     }];
+    application_environment(spec, &mut unit, &path);
+    // Octane opt-in: Exec= replaces the image's classic-mode CMD with
+    // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
+    // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
+    // a bind mount, the native watcher drives octane:reload instead
+    // (ADR 0018). artisan is addressed absolutely: the image workdir is not
+    // the mounted tree, and the path (spaces possible) is quoted for
+    // systemd's Exec= splitter. Octane serves its own Caddyfile, not the
+    // image's `--caddyfile=/etc/frankenphp/Caddyfile`: that one names the
+    // worker `"{$CADDY_SERVER_ROOT}/frankenphp-worker.php"`, and the quotes
+    // CADDY_SERVER_ROOT carries above split that token for a tree with
+    // spaces, where Octane's own quotes the path it sets itself.
+    if spec.octane {
+        let artisan = super::quadlet::quote_word(&format!("{path}/artisan"));
+        unit.exec = Some(format!(
+            "php {artisan} octane:start --server=frankenphp --host=0.0.0.0 \
+             --port={APPLICATION_HTTP_PORT}"
+        ));
+    }
+    unit.restart = Some(RestartPolicy::Always);
+    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
+    Some(unit)
+}
+
+const BUILD_VOLUME_KEY: &str = "build";
+
+/// The build volume belongs to this project identity, even after slug reuse.
+pub fn project_build_file_name(slug: &str, volume_key: &str) -> String {
+    format!(
+        "{}.volume",
+        member_volume_name(slug, volume_key, BUILD_VOLUME_KEY)
+    )
+}
+
+fn compiled_role(runtime: ProjectRuntime) -> Option<&'static str> {
+    match runtime {
+        ProjectRuntime::LaravelRust => Some("rust"),
+        ProjectRuntime::LaravelGo => Some("go"),
+        _ => None,
+    }
+}
+
+pub fn compiled_container_name(slug: &str, runtime: ProjectRuntime) -> Option<String> {
+    let role = compiled_role(runtime)?;
+    Some(format!("{}-{role}", project_pod_unit_name(slug)))
+}
+
+/// Both toolchains run entirely in the pod. Dependencies and compiler
+/// outputs live on a project-specific Linux volume, away from host builds.
+fn compiled_application(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
+    let role = compiled_role(spec.runtime)?;
+    let (label, command, cache) = match spec.runtime {
+        ProjectRuntime::LaravelRust => (
+            "Laravel Rust",
+            "cargo run -- serve",
+            [
+                EnvVar::new("CARGO_HOME", "/var/cache/fadogen/cargo"),
+                EnvVar::new("CARGO_TARGET_DIR", "/var/cache/fadogen/target"),
+            ],
+        ),
+        ProjectRuntime::LaravelGo => (
+            "Laravel Go",
+            "go run .",
+            [
+                EnvVar::new("GOPATH", "/var/cache/fadogen/go"),
+                EnvVar::new("GOCACHE", "/var/cache/fadogen/build"),
+            ],
+        ),
+        _ => return None,
+    };
+    let image = application_image(spec.runtime, spec.php_version)?;
+    let (volume, mut unit) = stateful_member(
+        spec,
+        role,
+        label,
+        BUILD_VOLUME_KEY,
+        &image,
+        "/var/cache/fadogen",
+    );
+    let path = spec.host.path_naming.name(spec.path).ok()?;
+    unit.user = spec.host.php_user;
+    // A bad checkout must not send the compiler into a restart loop.
+    unit.restart = None;
+    unit.exec = Some(command.into());
+    unit.environment.extend(cache);
+    unit.environment.extend([
+        EnvVar::new("SERVER_HOST", "0.0.0.0"),
+        EnvVar::new("SERVER_PORT", APPLICATION_HTTP_PORT.to_string()),
+        EnvVar::new("APP_URL", format!("https://{}.dev.localhost", spec.slug)),
+    ]);
+    application_environment(spec, &mut unit, &path);
+    unit.working_dir = Some(path);
+    Some((volume, unit))
+}
+
+fn application_environment(spec: &ProjectPodSpec, unit: &mut ContainerUnit, path: &str) {
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
     // where the native binary sees the connection come from the host
@@ -890,8 +1004,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             EnvVar::new("REVERB_SCHEME", &reverb.scheme),
         ]);
     }
-    unit.environment
-        .extend(php_ini_environment(&spec.php_config));
+    if spec.runtime.is_php() {
+        unit.environment
+            .extend(php_ini_environment(&spec.php_config));
+    }
     // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
     // driver), a foreign hostname (db, redis) or a URL carrying its own
     // host, while the stateful members only listen on the pod loopback.
@@ -901,7 +1017,13 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // loopback, socket cleared, URL neutralized (an empty url is falsy for
     // Laravel's ConfigurationUrlParser, so the split keys below apply).
     if let Some(database) = spec.database {
-        let connection = database.engine.connection_name();
+        let connection = match (spec.runtime, database.engine) {
+            (
+                ProjectRuntime::LaravelRust | ProjectRuntime::LaravelGo,
+                DatabaseEngine::PostgreSql,
+            ) => "postgres",
+            _ => database.engine.connection_name(),
+        };
         // The pinned URL is always rebuilt on the derived identity and the
         // pod loopback, residual options (a charset, serverVersion, ...)
         // preserved: Doctrine reads only DATABASE_URL, an empty one would
@@ -921,7 +1043,15 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             // pinned to the same value as DB_URL.
             EnvVar::new("DB_URL", db_url.clone()),
             EnvVar::new("DATABASE_URL", db_url),
-            EnvVar::new("DB_CONNECTION", connection),
+        ]);
+        // Laravel Go reads DATABASE_URL for its default connection.
+        // DB_CONNECTION selects a named entry in Database.Connections,
+        // which the official Go starter leaves empty.
+        if spec.runtime != ProjectRuntime::LaravelGo {
+            unit.environment
+                .push(EnvVar::new("DB_CONNECTION", connection));
+        }
+        unit.environment.extend([
             EnvVar::new("DB_HOST", "127.0.0.1"),
             EnvVar::new("DB_PORT", database.port.to_string()),
             EnvVar::new("DB_DATABASE", &database.database),
@@ -948,30 +1078,9 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             EnvVar::new("REDIS_PASSWORD", &cache.password),
         ]);
     }
-    let mut project = VolumeMount::host_path(&path, &path);
+    let mut project = VolumeMount::host_path(path, path);
     project.relabel = spec.host.project_relabel;
-    unit.volumes = vec![project];
-    // Octane opt-in: Exec= replaces the image's classic-mode CMD with
-    // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
-    // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
-    // a bind mount, the native watcher drives octane:reload instead
-    // (ADR 0018). artisan is addressed absolutely: the image workdir is not
-    // the mounted tree, and the path (spaces possible) is quoted for
-    // systemd's Exec= splitter. Octane serves its own Caddyfile, not the
-    // image's `--caddyfile=/etc/frankenphp/Caddyfile`: that one names the
-    // worker `"{$CADDY_SERVER_ROOT}/frankenphp-worker.php"`, and the quotes
-    // CADDY_SERVER_ROOT carries above split that token for a tree with
-    // spaces, where Octane's own quotes the path it sets itself.
-    if spec.octane {
-        let artisan = super::quadlet::quote_word(&format!("{path}/artisan"));
-        unit.exec = Some(format!(
-            "php {artisan} octane:start --server=frankenphp --host=0.0.0.0 \
-             --port={FRANKENPHP_HTTP_PORT}"
-        ));
-    }
-    unit.restart = Some(RestartPolicy::Always);
-    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
-    Some(unit)
+    unit.volumes.push(project);
 }
 
 /// The `PHP_*` variables of the serversideup image derived from the user's
@@ -1121,6 +1230,7 @@ fn member_volume_keys() -> &'static [String] {
         databases
             .chain(caches)
             .chain(SHARED_MEMBER_VOLUME_KEYS.iter().map(ToString::to_string))
+            .chain([BUILD_VOLUME_KEY.to_string()])
             .collect()
     });
     &KEYS
@@ -1416,8 +1526,8 @@ fn project_members(spec: &ProjectPodSpec) -> Vec<(Vec<VolumeUnit>, ContainerUnit
 }
 
 /// Every member file this project's current spec does NOT emit, among all
-/// the files a past `.env` may have deposited: every member container but
-/// the PHP one, and one volume per known key. The redeposit removes them so a
+/// the files a past runtime or `.env` may have deposited. The redeposit
+/// removes outdated containers and volume definitions so a
 /// service dropped from the `.env` (or moved to another engine) can never
 /// restart with the pod. Dependency order, volumes first: removal stops in
 /// reverse. The named volumes themselves survive in the Machine, only the
@@ -1425,23 +1535,17 @@ fn project_members(spec: &ProjectPodSpec) -> Vec<(Vec<VolumeUnit>, ContainerUnit
 pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     assert_shell_safe_slug(spec.slug);
     assert_shell_safe_volume_key(spec.volume_key);
-    let emitted: Vec<String> = project_members(spec)
-        .into_iter()
-        .flat_map(|(volumes, container)| {
-            volumes
-                .iter()
-                .map(Quadlet::file_name)
-                .chain([container.file_name()])
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let Some(units) = project_units(spec) else {
+        return Vec::new();
+    };
+    let emitted: Vec<String> = units.iter().map(Quadlet::file_name).collect();
 
     let pod_name = project_pod_unit_name(spec.slug);
     let mut candidates: Vec<Unit> = member_volume_keys()
         .iter()
         .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
         .collect();
-    for role in MEMBER_CONTAINER_ROLES.iter().filter(|role| **role != "php") {
+    for role in MEMBER_CONTAINER_ROLES {
         // Removal only reads names; the image is the constructor's toll.
         candidates.push(
             ContainerUnit::new(format!("{pod_name}-{role}"), removal_placeholder_image()).into(),
@@ -1506,10 +1610,15 @@ pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
 /// Every Unit of one project: pod first so its members can reference it,
 /// then each stateful member, its volumes before its container.
 ///
-/// `None` when no FrankenPHP image exists for the project's PHP version; the
-/// stateful members are engine-pinned and can never be missing.
+/// `None` when the application image or mount cannot be resolved.
 pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
-    let mut units = vec![project_pod(spec).into(), project_php(spec)?.into()];
+    let mut units = vec![project_pod(spec).into()];
+    if spec.runtime.is_php() {
+        units.push(project_php(spec)?.into());
+    } else {
+        let (volume, app) = compiled_application(spec)?;
+        units.extend([Unit::from(volume), Unit::from(app)]);
+    }
     for (volumes, container) in project_members(spec) {
         units.extend(volumes.into_iter().map(Unit::from));
         units.push(container.into());
@@ -1637,6 +1746,7 @@ mod tests {
             slug: "myapp",
             path: Path::new("/Users/dev/My Projects/myapp"),
             webroot: Path::new("/Users/dev/My Projects/myapp/public"),
+            runtime: Default::default(),
             php_version: "8.4",
             php_config: PhpConfig::default(),
             container_port: 20001,
@@ -1718,6 +1828,62 @@ mod tests {
             redis_database: None,
             options: Vec::new(),
             prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
+        }
+    }
+
+    #[test]
+    fn laravel_go_uses_the_embedded_connection_instead_of_a_named_postgres_entry() {
+        let database = ProjectDatabase {
+            engine: DatabaseEngine::PostgreSql,
+            image: database_image(DatabaseEngine::PostgreSql, "19").unwrap(),
+            port: 5432,
+            username: "postgres".into(),
+            url_scheme: Some("postgres".into()),
+            ..mariadb()
+        };
+        let spec = ProjectPodSpec {
+            runtime: ProjectRuntime::LaravelGo,
+            database: Some(&database),
+            ..linux_spec()
+        };
+        let (_, app) = compiled_application(&spec).unwrap();
+        let rendered = app.render();
+        assert!(
+            rendered
+                .contains("Environment=DATABASE_URL=postgres://postgres@127.0.0.1:5432/myapp\n")
+        );
+        assert!(!rendered.contains("Environment=DB_CONNECTION="));
+    }
+
+    #[test]
+    fn compiled_laravel_keeps_the_workdir_and_cache_in_the_pod() {
+        for runtime in [ProjectRuntime::LaravelRust, ProjectRuntime::LaravelGo] {
+            let mut spec = spec();
+            spec.runtime = runtime;
+            spec.host.path_naming = PathNaming::WslDrives;
+            spec.path = Path::new(r"D:\My Apps\shop $1 50%");
+            let (volume, app) = compiled_application(&spec).unwrap();
+            assert_eq!(
+                volume.file_name(),
+                "fadogen-myapp-a1b2c3d4-build-data.volume"
+            );
+            assert!(
+                app.render()
+                    .contains("WorkingDir=/mnt/d/My Apps/shop $$1 50%%\n")
+            );
+            assert!(
+                app.render()
+                    .contains("Volume=fadogen-myapp-a1b2c3d4-build-data.volume:/var/cache/fadogen")
+            );
+            assert_eq!(app.volumes[1].target, "/mnt/d/My Apps/shop $1 50%");
+            assert!(app.ports.is_empty());
+            assert!(app.networks.is_empty());
+            assert!(app.secrets.is_empty());
+            assert!(
+                app.environment
+                    .iter()
+                    .any(|env| matches!(env.key.as_str(), "GOCACHE" | "CARGO_TARGET_DIR"))
+            );
         }
     }
 
@@ -2593,6 +2759,9 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
                 "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
                 "fadogen-myapp-a1b2c3d4-garage-data.volume",
+                "fadogen-myapp-a1b2c3d4-build-data.volume",
+                "fadogen-myapp-rust.container",
+                "fadogen-myapp-go.container",
                 "fadogen-myapp-cache.container",
                 "fadogen-myapp-typesense.container",
                 "fadogen-myapp-garage.container",
@@ -2624,6 +2793,9 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
                 "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
                 "fadogen-myapp-a1b2c3d4-garage-data.volume",
+                "fadogen-myapp-a1b2c3d4-build-data.volume",
+                "fadogen-myapp-rust.container",
+                "fadogen-myapp-go.container",
                 "fadogen-myapp-db.container",
                 "fadogen-myapp-cache.container",
                 "fadogen-myapp-typesense.container",

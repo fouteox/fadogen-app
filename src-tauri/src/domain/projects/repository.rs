@@ -1,5 +1,6 @@
 //! Project and WatchedDirectory repository implementations.
 
+use super::ProjectRuntime;
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, DevMode, Project, WatchedDirectory};
@@ -18,6 +19,11 @@ pub struct SqliteProjectRepository {
     pool: SqlitePool,
 }
 
+fn with_runtime(mut project: Project) -> Project {
+    project.runtime = ProjectRuntime::detect(std::path::Path::new(&project.path));
+    project
+}
+
 impl SqliteProjectRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -28,7 +34,7 @@ impl SqliteProjectRepository {
         let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
             .fetch_all(&self.pool)
             .await?;
-        Ok(projects)
+        Ok(projects.into_iter().map(with_runtime).collect())
     }
 
     /// Gets a project by ID.
@@ -38,7 +44,7 @@ impl SqliteProjectRepository {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| ProjectError::NotFound(id.to_string()))?;
-        Ok(project)
+        Ok(with_runtime(project))
     }
 
     /// Gets a project by path.
@@ -47,7 +53,7 @@ impl SqliteProjectRepository {
             .bind(path)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(project)
+        Ok(project.map(with_runtime))
     }
 
     /// Gets projects by watched directory ID.
@@ -58,7 +64,7 @@ impl SqliteProjectRepository {
         .bind(watched_dir_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(projects)
+        Ok(projects.into_iter().map(with_runtime).collect())
     }
 
     /// Checks if a local URL is already used.
@@ -101,6 +107,7 @@ impl SqliteProjectRepository {
         .await?;
 
         Ok(Project {
+            runtime: ProjectRuntime::detect(std::path::Path::new(&request.path)),
             id,
             path: request.path,
             name: request.name,
@@ -191,11 +198,14 @@ impl SqliteProjectRepository {
     /// default PHP version: what makes the default change (or a removal
     /// migrating it) subject to the FrankenPHP image guard (ADR 0025).
     pub async fn has_container_projects_on_default_php(&self) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE mode = 'container' AND php_version = 'default')",
+        let paths: Vec<String> = sqlx::query_scalar(
+            "SELECT path FROM projects WHERE mode = 'container' AND php_version = 'default'",
         )
-        .fetch_one(&self.pool)
-        .await?)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(paths
+            .iter()
+            .any(|path| ProjectRuntime::detect(std::path::Path::new(path)).is_php()))
     }
 
     /// Whether any project runs in Container mode: what decides that the
@@ -243,7 +253,7 @@ impl SqliteProjectRepository {
         .bind(version)
         .fetch_all(&self.pool)
         .await?;
-        Ok(projects)
+        Ok(projects.into_iter().map(with_runtime).collect())
     }
 
     /// Resets the NATIVE projects using a specific PHP version to "default".

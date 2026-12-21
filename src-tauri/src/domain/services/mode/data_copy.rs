@@ -258,6 +258,11 @@ pub async fn copy_into_member(
     unit_paths: &UnitPaths,
     entering: bool,
 ) -> Result<()> {
+    // A previous PHP checkout may have left a pending copy. A compiled
+    // application never adopts a host database or cache on its behalf.
+    if !pod.runtime.is_php() {
+        return Ok(());
+    }
     let installed = datastore_repo::get_all_services(handles.pool)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
@@ -3099,6 +3104,7 @@ mod image_tests {
             slug,
             path: Path::new("/tmp"),
             webroot: Path::new("/tmp/public"),
+            runtime: Default::default(),
             php_version: "8.4",
             php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 18080,

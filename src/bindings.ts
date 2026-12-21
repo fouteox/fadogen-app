@@ -149,6 +149,8 @@ export const commands = {
 	 *  database client, so the page says how to get it back (issue #153).
 	 */
 	carriesSchemaDump: boolean,
+	/**  The compiler can be active for minutes before the server listens. */
+	applicationReady: boolean | null,
 } | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
 	/**
 	 *  Switches one project's pod on or off without leaving the Container mode
@@ -1456,6 +1458,11 @@ export type PortValidation =
  *  or manually added. Each project gets a local URL (e.g., `myapp.dev.localhost`).
  */
 export type Project = {
+	/**
+	 *  Recomputed from the checkout so a branch change or a clone that
+	 *  finished after watcher registration is visible on the next read.
+	 */
+	runtime: ProjectRuntime,
 	/**  Unique identifier. */
 	id: string,
 	/**  Absolute path to the project directory. */
@@ -1567,7 +1574,13 @@ export type ProjectPodState = {
 	 *  database client, so the page says how to get it back (issue #153).
 	 */
 	carriesSchemaDump: boolean,
+	/**  The compiler can be active for minutes before the server listens. */
+	applicationReady: boolean | null,
 };
+
+export type ProjectRuntime = 
+/**  The existing PHP and static site path. */
+"php" | "laravelRust" | "laravelGo" | "ambiguous";
 
 /**  What ties a Unit to the project that deposited it. */
 export type ProjectUnit = {
@@ -2327,7 +2340,7 @@ export type UnitRole =
  *  The pod itself: its service starts and stops the whole project, and
  *  every member below is bound to it.
  */
-"pod" | "php" | "database" | "cache" | 
+"pod" | "php" | "rust" | "go" | "database" | "cache" | 
 /**
  *  Members only where the platform has no native build of the service
  *  for the pod to join on the gateway (ADR 0025).

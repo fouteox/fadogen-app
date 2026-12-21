@@ -411,6 +411,8 @@ pub fn project_caddyfile_content(
     targets: &ProjectProxyTargets,
 ) -> Result<Option<String>> {
     match project.mode {
+        // Never expose a compiled application's source tree as a static site.
+        DevMode::Native if !project.runtime.is_php() => Ok(None),
         // A native Octane project is served by its own FrankenPHP, on the
         // loopback port it keeps for life (ADR 0028), as a pod is.
         DevMode::Native => Ok(Some(match native_octane_port(project) {
@@ -723,6 +725,21 @@ mod tests {
     }
 
     #[test]
+    fn compiled_laravel_only_publishes_the_pod_never_the_checkout() {
+        use crate::domain::projects::ProjectRuntime;
+        let (_ref_dir, targets) = targets_with_state(&[("shop", "p1", true)]);
+        for runtime in [ProjectRuntime::LaravelGo, ProjectRuntime::LaravelRust] {
+            let mut app = project("shop", "/Users/dev/shop", DevMode::Native);
+            app.runtime = runtime;
+            assert!(project_caddyfile_content(&app, &targets).unwrap().is_none());
+            app.mode = DevMode::Container;
+            let file = project_caddyfile_content(&app, &targets).unwrap().unwrap();
+            assert!(file.contains("reverse_proxy 127.0.0.1:20001"));
+            assert!(!file.contains(&app.path));
+        }
+    }
+
+    #[test]
     fn a_native_octane_project_is_proxied_to_its_own_server() {
         // ADR 0028: Octane on, in the Native mode, with the ports of a first
         // native start, the project's own FrankenPHP serves it.
@@ -847,6 +864,7 @@ mod tests {
             php_version: VERSION_DEFAULT.into(),
             watched_directory_id: None,
             mode,
+            runtime: Default::default(),
             mode_notice_acknowledged: false,
             container_born_on: false,
             octane: false,

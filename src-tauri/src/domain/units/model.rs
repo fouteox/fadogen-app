@@ -321,6 +321,8 @@ pub struct ContainerUnit {
     /// Command run in the container, replacing the image CMD (the args after
     /// the entrypoint). `None` keeps the image default.
     pub exec: Option<String>,
+    /// Absolute path inside the container. Absent keeps the image default.
+    pub working_dir: Option<String>,
     /// User the container runs as. `None` keeps the image default.
     pub user: Option<ContainerUser>,
     pub environment: Vec<EnvVar>,
@@ -352,6 +354,7 @@ impl ContainerUnit {
             container_name: None,
             pod: None,
             exec: None,
+            working_dir: None,
             user: None,
             environment: Vec::new(),
             networks: Vec::new(),

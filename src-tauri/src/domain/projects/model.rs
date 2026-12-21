@@ -100,6 +100,10 @@ pub const VERSION_DEFAULT: &str = "default";
 /// or manually added. Each project gets a local URL (e.g., `myapp.dev.localhost`).
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, specta::Type)]
 pub struct Project {
+    /// Recomputed from the checkout so a branch change or a clone that
+    /// finished after watcher registration is visible on the next read.
+    #[sqlx(skip)]
+    pub runtime: super::runtime::ProjectRuntime,
     /// Unique identifier.
     pub id: String,
     /// Absolute path to the project directory.

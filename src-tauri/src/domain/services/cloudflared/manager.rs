@@ -326,8 +326,8 @@ pub async fn stop_all_tunnels_internal(
 /// (ADR 0025). A native project is unaffected by what its neighbours run.
 pub fn require_tunnels_available(project: &Project) -> Result<()> {
     match project.mode {
-        DevMode::Native => Ok(()),
-        DevMode::Container => Err(ServiceError::TunnelUnavailableInContainerMode),
+        DevMode::Native if project.runtime.is_php() => Ok(()),
+        _ => Err(ServiceError::TunnelUnavailableInContainerMode),
     }
 }
 
@@ -511,6 +511,7 @@ mod tests {
             php_version: "default".into(),
             watched_directory_id: None,
             mode,
+            runtime: Default::default(),
             mode_notice_acknowledged: false,
             container_born_on: false,
             octane: false,

@@ -26,6 +26,7 @@ function recordedState(state: Partial<ProjectPodState> = {}): ProjectPodState {
     identity: IDENTITY,
     copyDue: NOTHING_OWED,
     carriesSchemaDump: false,
+    applicationReady: null,
     ...state,
   };
 }
@@ -422,4 +423,24 @@ describe("a project that carries a Laravel schema dump", () => {
 
     await waitFor(() => expect(screen.queryByText(NOTE)).toBeTruthy());
   });
+});
+
+test("a running compiler is distinct from a listening Laravel server", async () => {
+  const { record, commands } = await renderSection({
+    units: [unit("fadogen-app-pod.service", "pod"), unit("fadogen-app-rust.service", "rust")],
+    recorded: recordedState({ applicationReady: false }),
+  });
+  expect(screen.getByText("Laravel Rust")).toBeTruthy();
+  expect(screen.getByText(/Waiting for the application server/)).toBeTruthy();
+  record(recordedState({ applicationReady: true }));
+  await waitFor(() =>
+    expect(Boolean(screen.queryByText("The application server is listening."))).toBe(true),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Rebuild and restart" }));
+  await waitFor(() =>
+    expect(commands).toContainEqual({
+      cmd: "set_project_container_state",
+      args: { projectId: PROJECT_ID, enabled: true },
+    }),
+  );
 });

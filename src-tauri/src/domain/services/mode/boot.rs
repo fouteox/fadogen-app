@@ -130,6 +130,7 @@ mod tests {
             slug: slug.into(),
             path: test_tree(&format!("/tmp/{slug}")),
             webroot: test_tree(&format!("/tmp/{slug}/public")),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),

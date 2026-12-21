@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 use crate::domain::projects::container_port::ensure_container_port;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::repository::SqliteProjectRepository;
-use crate::domain::projects::{DevMode, Project};
+use crate::domain::projects::{DevMode, Project, ProjectRuntime};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceVersion;
@@ -43,6 +43,7 @@ use crate::domain::units::quadlet::{self, Quadlet};
 /// state already resolved into plain data.
 #[derive(Debug)]
 pub struct ProjectPod {
+    pub runtime: ProjectRuntime,
     /// Database id of the project this pod runs: the per-project
     /// reconciliation bookkeeping is keyed by it (review of PR #63).
     pub project_id: String,
@@ -57,7 +58,7 @@ pub struct ProjectPod {
     /// User PHP settings of that version, read from the native php.ini at
     /// resolution time (issue #56); defaults when no php.ini exists.
     pub php_config: PhpConfig,
-    /// FrankenPHP image pinned for that version; its existence was checked
+    /// Application image pinned for this runtime; its existence was checked
     /// during resolution, so the emitter can never come back empty.
     pub image: PinnedImage,
     /// Host loopback port the pod publishes (ADR 0014).
@@ -117,6 +118,7 @@ impl ProjectPod {
             slug: &self.slug,
             path: &self.path,
             webroot: &self.webroot,
+            runtime: self.runtime,
             php_version: &self.php_version,
             php_config: self.php_config,
             container_port: self.container_port,
@@ -137,7 +139,7 @@ impl ProjectPod {
     /// The Units of this project, pod first (see [`catalog::project_units`]).
     pub fn units(&self) -> Vec<Unit> {
         catalog::project_units(&self.spec())
-            .expect("resolution already checked the FrankenPHP image exists")
+            .expect("resolution already checked the application image and mount")
     }
 
     /// The systemd service of this project's pod, the one the switch starts
@@ -406,6 +408,11 @@ pub async fn native_plan_inputs(
         .get_by_id(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    if !project.runtime.is_php() {
+        return Err(ServiceError::InvalidInput(
+            "Laravel Rust and Go require Container mode".into(),
+        ));
+    }
     let slug = slug_from_local_url(&project)?;
     let volume_key = volume_key(project_id).ok_or_else(|| {
         ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
@@ -416,7 +423,7 @@ pub async fn native_plan_inputs(
         copy_due: super::copy_due::of_project(reference_dir, &slug, &volume_key)?,
         volume_key,
         slug: slug.clone(),
-        derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
+        derived: derive_services_from_env(&project)?,
         php_version: project.php_version,
         installed: datastore_repo::get_all_services(pool)
             .await
@@ -543,20 +550,41 @@ async fn resolve_pod(
         native_builds,
     } = identity;
     let (path, webroot) = named_tree(Platform::current(), Path::new(&project.path))?;
-    let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
-    // The user's native PHP settings travel into the container's PHP_*
-    // variables (issue #56). A missing php.ini resolves to the defaults; an
-    // unreadable one refuses the resolution, depositing defaults over the
-    // user's real settings would silently drop them.
-    let php_settings = php_config::parse_php_config_in(php_settings_root, &php_version)?;
-    let Some(image) = catalog::frankenphp_image(&php_version) else {
+    let runtime = project.runtime;
+    if runtime == ProjectRuntime::Ambiguous {
+        return Err(ServiceError::InvalidInput(format!(
+            "project {} declares both Laravel Rust and Laravel Go",
+            project.name
+        )));
+    }
+    let (php_version, php_settings) = if runtime.is_php() {
+        // A checkout can disappear briefly during a branch change. Do not
+        // serve its sources through PHP or remove its compiled app member.
+        if reference_dir
+            .join(catalog::project_build_file_name(&slug, &volume_key))
+            .try_exists()?
+            && !path.join("composer.json").is_file()
+            && !webroot.join("index.php").is_file()
+        {
+            return Err(ServiceError::InvalidInput(format!(
+                "project {} lost its Laravel Rust or Go manifest",
+                project.name
+            )));
+        }
+        let version = resolve_php_version(pool, project, &mut shared.default_php).await?;
+        let settings = php_config::parse_php_config_in(php_settings_root, &version)?;
+        (version, settings)
+    } else {
+        (String::new(), PhpConfig::default())
+    };
+    let Some(image) = catalog::application_image(runtime, &php_version) else {
         return Err(ServiceError::NoFrankenphpImage {
             name: project.name.clone(),
             version: php_version,
         });
     };
     let container_port = ensure_container_port(repo, &project.id).await?;
-    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let derived = derive_services_from_env(project)?;
     // Read before the derivation is taken apart below.
     let (uses_typesense, uses_garage) = (
         derived.shared.uses_fadogen_typesense(),
@@ -649,12 +677,14 @@ async fn resolve_pod(
     });
     refuse_a_member_port_conflict(
         &project.name,
+        runtime,
         database.as_ref(),
         cache.as_ref(),
         typesense_member.as_ref(),
         garage_member.as_ref(),
     )?;
     Ok(ProjectPod {
+        runtime,
         project_id: project.id.clone(),
         replayed_off,
         slug,
@@ -665,10 +695,10 @@ async fn resolve_pod(
         image,
         container_port,
         enabled,
-        octane: project.octane,
+        octane: runtime.is_php() && project.octane,
         volume_key,
         database,
-        schema_connection,
+        schema_connection: schema_connection.filter(|_| runtime.is_php()),
         cache,
         typesense: derived.shared.typesense,
         typesense_member,
@@ -683,15 +713,19 @@ async fn resolve_pod(
 /// would never start and every pass would fail the same way. Most of these
 /// ports come from the `.env`, written for native services that each bind
 /// the host on their own, so any pod can clash: a `DB_PORT=8080` lands on
-/// FrankenPHP's port.
+/// the application port.
 fn refuse_a_member_port_conflict(
     project_name: &str,
+    runtime: ProjectRuntime,
     database: Option<&ProjectDatabase>,
     cache: Option<&ProjectCache>,
     typesense: Option<&ProjectTypesense>,
     garage: Option<&ProjectGarage>,
 ) -> Result<()> {
-    let mut bound: Vec<(&str, u16)> = vec![("PHP", catalog::FRANKENPHP_HTTP_PORT)];
+    let mut bound: Vec<(&str, u16)> = vec![(
+        if runtime.is_php() { "PHP" } else { "Laravel" },
+        catalog::APPLICATION_HTTP_PORT,
+    )];
     bound.extend(database.map(|database| ("database", database.port)));
     bound.extend(cache.map(|cache| ("cache", cache.port)));
     if let Some(typesense) = typesense {
@@ -817,7 +851,7 @@ pub async fn undeposited_shared_use(
     let key = volume_key(project_id).ok_or_else(|| {
         ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
     })?;
-    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let derived = derive_services_from_env(&project)?;
     let (typesense, garage) = (
         derived.shared.uses_fadogen_typesense(),
         derived.shared.uses_fadogen_garage(),
@@ -1157,6 +1191,54 @@ pub fn stale_member_units(pods: &[ProjectPod], reference_dir: &Path) -> Vec<Unit
         .collect()
 }
 
+/// Only a regular template inside the project may seed a new checkout.
+fn compiled_template(root: &Path) -> Result<Option<String>> {
+    let path = root.join(".env.example");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some(std::fs::read_to_string(path)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+        Ok(_) => Err(ServiceError::InvalidInput(
+            ".env.example must be a regular file".into(),
+        )),
+    }
+}
+
+/// Only the explicit first start can seed the environment. Never replace
+/// a developer's file, even one created while images were being pulled.
+pub(super) fn seed_compiled_env(pod: &ProjectPod) -> Result<bool> {
+    use crate::domain::projects::generation::env_editor::set_env_values;
+    use base64::Engine;
+    use std::io::Write;
+    if pod.runtime.is_php() {
+        return Ok(false);
+    }
+    let target = pod.path.join(".env");
+    match target.symlink_metadata() {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let Some(template) = compiled_template(&pod.path)? else {
+        return Ok(false);
+    };
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|e| ServiceError::InitFailed(e.to_string()))?;
+    let key = format!(
+        "base64:{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+    let url = format!("https://{}.dev.localhost", pod.slug);
+    let contents = set_env_values(&template, &[("APP_KEY", &key), ("APP_URL", &url)]);
+    let mut file = tempfile::NamedTempFile::new_in(&pod.path)?;
+    file.write_all(contents.as_bytes())?;
+    match file.persist_noclobber(target) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+        Err(e) => Err(e.error.into()),
+    }
+}
+
 /// Reads the project's dotenv cascade and derives its stateful services
 /// (issue #48). Symfony's `loadEnv` order: `.env`, `.env.local` (skipped
 /// when `APP_ENV` is `test`), `.env.<env>`, `.env.<env>.local`, later files
@@ -1165,7 +1247,9 @@ pub fn stale_member_units(pods: &[ProjectPod], reference_dir: &Path) -> Vec<Unit
 /// project simply has none of the override files. A missing file
 /// contributes nothing; any other read failure surfaces, a silently
 /// dropped member would deposit a pod whose app has no database.
-fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::DerivedServices> {
+fn derive_services_from_env(project: &Project) -> Result<env_services::DerivedServices> {
+    let path = Path::new(&project.path);
+    let name = &project.name;
     let read_optional = |file_name: &str| -> Result<Option<String>> {
         let file = path.join(file_name);
         match std::fs::read_to_string(&file) {
@@ -1178,6 +1262,13 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
         }
     };
     let base = read_optional(".env")?;
+    if !project.runtime.is_php() {
+        let text = match base {
+            Some(text) => text,
+            None => compiled_template(path)?.unwrap_or_default(),
+        };
+        return Ok(env_services::derive_compiled_services(&text));
+    }
     // The cascade is Symfony's loader semantics: Laravel loads .env alone,
     // and an .env.local left by another tool must not override it.
     if !is_symfony_project(path) {
@@ -1328,6 +1419,29 @@ pub async fn recorded_state(
         .map(|recorded| recorded.switched_on))
 }
 
+/// Probe inside the web member. A forwarded port can accept connections
+/// while the compiler is still running. Poll outside the mode lock so that
+/// a cold build never prevents stopping this pod or starting another one.
+pub async fn compiled_server_ready(
+    podman: &impl crate::infra::podman::PodmanPort,
+    project: &Project,
+) -> Result<Option<bool>> {
+    use crate::shared::shell::shell_quote;
+    let slug = slug_from_local_url(project)?;
+    let Some(container) = catalog::compiled_container_name(&slug, project.runtime) else {
+        return Ok(None);
+    };
+    let name = shell_quote(&container);
+    let probe = shell_quote(&format!(
+        ": >/dev/tcp/127.0.0.1/{}",
+        catalog::APPLICATION_HTTP_PORT
+    ));
+    let args = ["bash", "-c", &probe];
+    let check = podman.exec(&name, &args);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3), check).await;
+    Ok(Some(matches!(result, Ok(Ok(output)) if output.success())))
+}
+
 /// What a project's page reads of its own deposit (ADR 0017).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -1347,6 +1461,8 @@ pub struct ProjectPodState {
     /// `migrate`, cannot reload it from the PHP member, which has no
     /// database client, so the page says how to get it back (issue #153).
     pub carries_schema_dump: bool,
+    /// The compiler can be active for minutes before the server listens.
+    pub application_ready: Option<bool>,
 }
 
 /// What a project's page reads of its own deposit: whether its pod is
@@ -1371,7 +1487,11 @@ pub async fn recorded_pod_state(
             project.name, project.id
         ))
     })?;
-    let copy_due = super::copy_due::of_project(reference_dir, &slug, &identity)?;
+    let copy_due = if project.runtime.is_php() {
+        super::copy_due::of_project(reference_dir, &slug, &identity)?
+    } else {
+        Default::default()
+    };
     let Some(switched_on) = desired_state(reference_dir, &slug, &identity)? else {
         return Ok(None);
     };
@@ -1379,7 +1499,8 @@ pub async fn recorded_pod_state(
         switched_on,
         identity,
         copy_due,
-        carries_schema_dump: carries_schema_dump(&project),
+        application_ready: None,
+        carries_schema_dump: project.runtime.is_php() && carries_schema_dump(&project),
     }))
 }
 
@@ -1388,7 +1509,7 @@ pub async fn recorded_pod_state(
 /// `.env` only costs the page its note.
 fn carries_schema_dump(project: &Project) -> bool {
     let path = Path::new(&project.path);
-    match derive_services_from_env(path, &project.name) {
+    match derive_services_from_env(project) {
         Ok(derived) => derived
             .database
             .and_then(|database| database.schema_connection)
@@ -2663,6 +2784,166 @@ mod tests {
             .await
             .expect("create watched directory")
             .id
+    }
+
+    #[tokio::test]
+    async fn compiled_laravel_reuses_the_pod_without_any_php_installation() {
+        use crate::infra::podman::{CommandOutput, fake::ScriptedPodman};
+        let (dir, pool, reference) = setup().await;
+        let repo = SqliteProjectRepository::new(pool.clone());
+        let root = dir.path().join("A project");
+        std::fs::create_dir(&root).unwrap();
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "shop".into(),
+                    path: root.to_string_lossy().into_owned(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: true,
+                    octane: false,
+                },
+                "https://shop.dev.localhost",
+                "8.2",
+            )
+            .await
+            .unwrap();
+        // A watcher can see the directory before the checkout is complete.
+        assert!(project.runtime.is_php());
+        let mut port = None;
+        for (file, text, runtime, role, image, exec) in [
+            (
+                "Cargo.toml",
+                "[dependencies]\nlaravel-rust = { version = '0.4' }",
+                ProjectRuntime::LaravelRust,
+                "rust",
+                "docker.io/library/rust:1.100.1-trixie",
+                "cargo run -- serve",
+            ),
+            (
+                "go.mod",
+                "module app\ngo 1.27\nrequire (\n go.laravel.com v0.4.0\n)",
+                ProjectRuntime::LaravelGo,
+                "go",
+                "docker.io/library/golang:1.27.5-trixie",
+                "go run .",
+            ),
+        ] {
+            let connection = if runtime == ProjectRuntime::LaravelRust {
+                "DB_CONNECTION=postgres\n"
+            } else {
+                ""
+            };
+            std::fs::write(
+                root.join(".env.example"),
+                format!("APP_KEY=\nAPP_URL=http://localhost:8000\n{connection}DATABASE_URL=postgres://postgres@127.0.0.1/laravel\nREDIS_URL=redis://127.0.0.1:6379\n"),
+            ).unwrap();
+            std::fs::write(root.join(file), text).unwrap();
+            let current = repo.get_by_id(&project.id).await.unwrap();
+            assert_eq!(current.runtime, runtime);
+            let mut resolved = resolve_project_pods(&pool, &reference, &php_root(&reference))
+                .await
+                .unwrap();
+            assert!(resolved.refused.is_empty());
+            let pod = resolved.pods.pop().unwrap();
+            assert_eq!(pod.runtime, runtime);
+            assert_eq!(pod.image.reference(), image);
+            assert_eq!(*port.get_or_insert(pod.container_port), pod.container_port);
+            assert!(pod.schema_connection.is_none());
+            assert!(!pod.octane);
+            assert!(
+                native_plan_inputs(&pool, &reference, &project.id)
+                    .await
+                    .is_err()
+            );
+            let units = pod.units();
+            let app = units
+                .iter()
+                .find(|unit| unit.file_name() == format!("fadogen-shop-{role}.container"))
+                .unwrap();
+            let rendered = app.render();
+            assert!(rendered.contains(&format!("Image={image}\n")));
+            assert!(rendered.contains(&format!("Exec={exec}\n")));
+            assert!(rendered.contains("Environment=SERVER_HOST=0.0.0.0\n"));
+            assert!(rendered.contains("Environment=SERVER_PORT=8080\n"));
+            if runtime == ProjectRuntime::LaravelGo {
+                assert!(!rendered.contains("Environment=DB_CONNECTION="));
+            } else {
+                assert!(rendered.contains("Environment=DB_CONNECTION=postgres\n"));
+            }
+            assert!(
+                rendered.contains(
+                    "Environment=DATABASE_URL=postgres://postgres@127.0.0.1:5432/laravel\n"
+                ),
+                "{rendered}"
+            );
+            assert!(rendered.contains("Environment=REDIS_URL=redis://127.0.0.1:6379"));
+            assert!(!rendered.contains("Restart=always"));
+            assert!(rendered.contains("WorkingDir="));
+            assert!(rendered.contains("A project"));
+            assert!(!rendered.contains("PHP_") && !rendered.contains("Secret="));
+            assert!(
+                units
+                    .iter()
+                    .all(|u| !u.file_name().ends_with("-php.container"))
+            );
+            assert!(units[0].render().contains(&format!(
+                "PublishPort=127.0.0.1:{}:8080",
+                pod.container_port
+            )));
+            let stale = catalog::project_stale_member_units(&pod.spec());
+            for unit in &units {
+                assert!(catalog::file_belongs_to_project("shop", &unit.file_name()));
+                assert_eq!(
+                    catalog::project_slug_of_file(&unit.file_name()),
+                    Some("shop")
+                );
+                assert!(!stale.iter().any(|old| old.file_name() == unit.file_name()));
+            }
+            assert!(
+                stale
+                    .iter()
+                    .any(|old| old.file_name() == "fadogen-shop-php.container")
+            );
+            let podman = ScriptedPodman::new()
+                .ssh_output(CommandOutput {
+                    code: Some(1),
+                    ..Default::default()
+                })
+                .ssh_output(CommandOutput {
+                    code: Some(0),
+                    ..Default::default()
+                });
+            assert_eq!(
+                compiled_server_ready(&podman, &current).await.unwrap(),
+                Some(false)
+            );
+            assert_eq!(
+                compiled_server_ready(&podman, &current).await.unwrap(),
+                Some(true)
+            );
+            assert!(!root.join(".env").exists());
+            assert!(seed_compiled_env(&pod).unwrap());
+            let original = std::fs::read_to_string(root.join(".env")).unwrap();
+            assert!(original.contains("APP_KEY=base64:"));
+            assert!(original.contains("APP_URL=https://shop.dev.localhost"));
+            assert!(!seed_compiled_env(&pod).unwrap());
+            assert_eq!(
+                original,
+                std::fs::read_to_string(root.join(".env")).unwrap()
+            );
+            std::fs::remove_file(root.join(".env")).unwrap();
+            std::fs::remove_file(root.join(file)).unwrap();
+            let build_file = catalog::project_build_file_name("shop", &pod.volume_key);
+            assert!(units.iter().any(|u| u.file_name() == build_file));
+            std::fs::write(reference.join(&build_file), "").unwrap();
+            let missing = resolve_project_pods(&pool, &reference, &php_root(&reference))
+                .await
+                .unwrap();
+            assert!(missing.pods.is_empty());
+            assert_eq!(missing.refused.len(), 1);
+            std::fs::remove_file(reference.join(build_file)).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -4812,6 +5093,7 @@ mod tests {
             slug: slug.into(),
             path: test_tree(&format!("/tmp/{slug}")),
             webroot: test_tree(&format!("/tmp/{slug}/public")),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
@@ -5349,6 +5631,7 @@ mod tests {
             slug: "stale1".into(),
             path: test_tree("/tmp/stale1"),
             webroot: test_tree("/tmp/stale1/public"),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),

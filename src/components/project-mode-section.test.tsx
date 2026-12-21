@@ -35,6 +35,7 @@ function project(mode: DevMode): Project {
     path: "/Users/dev/Sites/app",
     name: "app",
     local_url: "https://app.dev.localhost",
+    runtime: "php",
     php_version: "8.4",
     watched_directory_id: null,
     mode,
@@ -126,5 +127,46 @@ describe("what entering the Container mode announces", () => {
     expect(screen.getByText("On the way back")).toBeTruthy();
     const confirm = screen.getByRole("button", { name: "Switch to Container mode" });
     expect(confirm.hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("compiled Laravel projects", () => {
+  test.each(["laravelGo", "laravelRust"] as const)(
+    "starts %s with one click and no PHP plan",
+    async (runtime) => {
+      const calls: string[] = [];
+      const site = { ...project(DEV_MODE.NATIVE), runtime, mode_notice_acknowledged: false };
+      const client = testQueryClient();
+      client.setQueryData(modeKeys.status(), modeStatus([]));
+      client.setQueryData(settingsKeys.all, SETTINGS);
+      mockIPC((cmd) => {
+        calls.push(cmd);
+        return null;
+      });
+      await renderWithProviders(<ProjectModeSection project={site} />, { client });
+      expect(screen.queryByRole("combobox")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Start in Container mode" }));
+      await waitFor(() => expect(calls.filter((cmd) => cmd === "set_project_mode").length).toBe(1));
+      expect(calls).not.toContain("plan_native_switch");
+    },
+  );
+
+  test("explains an unavailable engine and keeps a mixed root stopped", async () => {
+    const client = testQueryClient();
+    const status = modeStatus(null);
+    status.podman.unavailableReason = "podmanNotInstalled";
+    client.setQueryData(modeKeys.status(), status);
+    client.setQueryData(settingsKeys.all, SETTINGS);
+    mockIPC(() => null);
+    const site = project(DEV_MODE.NATIVE);
+    const { rerender } = await renderWithProviders(
+      <ProjectModeSection project={{ ...site, runtime: "laravelGo" }} />,
+      { client },
+    );
+    expect(screen.getByText("Podman is not installed")).toBeTruthy();
+    expect(screen.getByRole("button").hasAttribute("disabled")).toBe(true);
+    rerender(<ProjectModeSection project={{ ...site, runtime: "ambiguous" }} />);
+    expect(screen.getByText(/Both Laravel Rust and Laravel Go/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

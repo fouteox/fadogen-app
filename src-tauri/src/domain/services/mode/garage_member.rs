@@ -235,6 +235,7 @@ mod tests {
             slug: "myapp".into(),
             path: PathBuf::from("/tmp/myapp"),
             webroot: PathBuf::from("/tmp/myapp/public"),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),

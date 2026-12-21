@@ -22,6 +22,7 @@ function project(mode: DevMode, octane: boolean): Project {
     path: "/home/dev/Sites/shop",
     name: "shop",
     local_url: "https://shop.dev.localhost",
+    runtime: "php",
     php_version: "8.5",
     watched_directory_id: null,
     mode,

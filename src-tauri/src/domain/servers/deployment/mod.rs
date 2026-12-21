@@ -116,6 +116,7 @@ impl SiteRequest {
                 container_name: Some(format!("fadogen-{}-{colour}", self.id)),
                 pod: None,
                 exec: None,
+                working_dir: None,
                 user: None,
                 environment: vec![],
                 networks: vec![],

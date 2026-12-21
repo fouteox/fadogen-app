@@ -227,6 +227,7 @@ mod tests {
             slug: "app".into(),
             path: tree.path().to_path_buf(),
             webroot: tree.path().join("public"),
+            runtime: Default::default(),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),

@@ -36,6 +36,7 @@ pub fn index_of(projects: &[Project], platform: Platform) -> Index {
             let root = Path::new(&project.path);
             let php = match project.mode {
                 DevMode::Native => Php::Host,
+                DevMode::Container if !project.runtime.is_php() => Php::Host,
                 DevMode::Container => Php::Pod {
                     engine_root: platform.machine_path(root).ok()?,
                     container: catalog::project_php_container_name(
@@ -100,6 +101,7 @@ mod tests {
             php_version: "8.4".into(),
             watched_directory_id: None,
             mode,
+            runtime: Default::default(),
             mode_notice_acknowledged: false,
             sharing_password: None,
             sharing_password_hash: None,
