@@ -24,12 +24,12 @@ import { StoreInitializer } from "./store-initializer";
 let restorePlatform: () => void;
 beforeEach(() => {
   restorePlatform = mockPlatform("windows");
-  localStorage.removeItem("fadogen-welcome-seen");
+  localStorage.removeItem("fadogen-startup-played");
 });
 
 afterEach(async () => {
   restorePlatform();
-  localStorage.removeItem("fadogen-welcome-seen");
+  localStorage.removeItem("fadogen-startup-played");
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();
@@ -146,7 +146,7 @@ test("a completed profile starts with its saved settings and never replays the e
     expect(sent(backend.calls, "postOnboardingInit")).toHaveLength(0);
     expect(initialize.mock.calls).toEqual([["dark"]]);
     expect(i18n.language).toBe("fr");
-    expect(localStorage.getItem("fadogen-welcome-seen")).toBeNull();
+    expect(localStorage.getItem("fadogen-startup-played")).toBeNull();
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
@@ -155,7 +155,7 @@ test("a completed profile starts with its saved settings and never replays the e
 });
 
 test("finishing onboarding starts the backend services once", async () => {
-  localStorage.setItem("fadogen-welcome-seen", "1");
+  localStorage.setItem("fadogen-startup-played", "1");
   mockWindows("main");
   const previous = i18n.language;
   const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});

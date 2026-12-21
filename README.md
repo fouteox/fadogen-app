@@ -34,6 +34,11 @@ Voir les notes Apple [TN3127 sur l’identité du code](https://developer.apple.
 
 ## Logo et icônes
 
+Au premier lancement, [welcome.svg](src/assets/welcome.svg) s'anime avant les fenêtres de configuration.
+Pour revoir l'animation en développement avec un profil déjà configuré, arrêter le serveur Vite
+puis lancer `VITE_REPLAY_INTRO=1 vp run tauri dev` dans un shell POSIX. Cet aperçu préserve
+l'état de lecture du profil et respecte la préférence système de réduction des animations.
+
 Les ressources ont trois usages distincts :
 
 - [src/assets/logo.svg](src/assets/logo.svg) : logo sans texte sur fond transparent, utilisé pour les icônes Windows/Linux et par le logo animé.

@@ -21,6 +21,9 @@ import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
 
+// Preview the intro locally without resetting an existing profile.
+const previewIntro = import.meta.env.DEV && import.meta.env.VITE_REPLAY_INTRO === "1";
+
 interface StoreInitializerProps {
   children: ReactNode;
 }
@@ -196,8 +199,10 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   // Run the live certificate check in parallel. Keep the assembled logo on
   // screen if the check takes longer than the animation.
-  if (!settings?.onboardingCompleted && (!introDone || (!pkiStatus && !pkiReady))) {
-    return <StartupScreen onFinish={finishIntro} />;
+  const onboarding = !settings?.onboardingCompleted;
+  const waitingForIntro = (onboarding || previewIntro) && !introDone;
+  if (waitingForIntro || (onboarding && !pkiStatus && !pkiReady)) {
+    return <StartupScreen onFinish={finishIntro} preview={previewIntro} />;
   }
 
   // Show PKI setup dialog if needed (blocks until PKI is ready)
