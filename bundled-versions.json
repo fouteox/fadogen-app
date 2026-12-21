@@ -1,6 +1,6 @@
 {
   "caddy": "2.11.9",
-  "cloudflared": "2026.12.0",
+  "cloudflared": "2026.12.2",
   "mailpit": "v1.35.1",
   "php": "8.4"
 }
