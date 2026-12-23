@@ -81,9 +81,8 @@ impl TeamService {
     }
 
     /// The control ops that transform `old` into `new` (keyed by age public key),
-    /// in a deterministic order (removals, then changes/adds by public key). A pure
-    /// id change is a re-pin (`AddMember`, which also carries the role); a role-only
-    /// change is a `ChangeRole`.
+    /// in a deterministic order (removals, then changes/adds by public key). A present
+    /// member's signing identity never changes, so what may differ is their role.
     fn membership_diff(old: &[TeamMember], new: &[TeamMember]) -> Vec<ControlOpKind> {
         use std::collections::BTreeMap;
         let old_by: BTreeMap<&str, &TeamMember> =
@@ -106,13 +105,6 @@ impl TeamService {
                     signing_identity: m.signing_identity.clone(),
                     role: m.role,
                 }),
-                Some(prev) if prev.signing_identity != m.signing_identity => {
-                    ops.push(ControlOpKind::AddMember {
-                        public_key: m.public_key.clone(),
-                        signing_identity: m.signing_identity.clone(),
-                        role: m.role,
-                    });
-                }
                 Some(prev) if prev.role != m.role => ops.push(ControlOpKind::ChangeRole {
                     public_key: m.public_key.clone(),
                     role: m.role,

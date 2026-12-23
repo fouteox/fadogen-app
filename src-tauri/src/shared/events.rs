@@ -65,8 +65,8 @@ pub struct InviteVerificationCode {
 
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct InviteJoinAccepted {
-    pub team_id: String,
+pub struct InviteAbandoned {
+    pub invite_id: String,
 }
 
 #[derive(Clone, Serialize, specta::Type)]

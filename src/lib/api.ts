@@ -296,6 +296,7 @@ export const cancelInvitation = (inviteId: string) =>
   commands.cancelInvitation(inviteId).then(unwrap);
 export const joinTeam = (inviteCode: string, displayName: string) =>
   commands.joinTeam(inviteCode, displayName).then(unwrap);
+export const confirmJoin = (offerId: string) => commands.confirmJoin(offerId).then(unwrap);
 
 // Datastore Services
 export const listDatabases = (checkUpdates: boolean | null = false) =>

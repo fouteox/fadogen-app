@@ -62,9 +62,9 @@ fn auth<'a>(
 // FORK AUTHORITY / ECLIPSE RECOVERY (#4, the C1 regression tests)
 // =========================================================================
 
-/// The full eclipse scenario, materialized once: a v1 team (founder A1, admin A2,
+/// The full eclipse scenario, materialized once: a v1 team (founder A2, admin A1,
 /// a victim), the survivor's legit branch (A2 removes A1 and rotates to K2), and
-/// the removed founder's SAME-GENESIS forged branch (evil rotation + an accomplice
+/// the removed admin's SAME-GENESIS forged branch (evil rotation + an accomplice
 /// admitted as admin), plus an extension of the forged branch (the attacker keeps
 /// signing). All blobs are real and decryptable, the forged ones verify standalone
 /// by construction (§2: a never-informed peer cannot reject them).
@@ -125,28 +125,28 @@ fn eclipse_fixture(victim_role: TeamRole) -> EclipseFixture {
         )
     };
 
-    // v1: A1 founds, adds A2 (admin) + the victim, rotates in K1.
-    let g = add(&a1_id_sk, &a1_pk, &a1_id, TeamRole::Admin, vec![]);
-    let add_a2 = add(
-        &a1_id_sk,
-        &a2_pk,
-        &a2_id,
+    // v1: A2 founds, adds A1 (admin) + the victim, rotates in K1.
+    let g = add(&a2_id_sk, &a2_pk, &a2_id, TeamRole::Admin, vec![]);
+    let add_a1 = add(
+        &a2_id_sk,
+        &a1_pk,
+        &a1_id,
         TeamRole::Admin,
         control::fold::heads(std::slice::from_ref(&g)),
     );
     let add_v = add(
-        &a1_id_sk,
+        &a2_id_sk,
         &victim_pk,
         "id-victim",
         victim_role,
-        control::fold::heads(&[g.clone(), add_a2.clone()]),
+        control::fold::heads(&[g.clone(), add_a1.clone()]),
     );
     let rot1 = rotate(
-        &a1_id_sk,
+        &a2_id_sk,
         &vk1,
-        control::fold::heads(&[g.clone(), add_a2.clone(), add_v.clone()]),
+        control::fold::heads(&[g.clone(), add_a1.clone(), add_v.clone()]),
     );
-    let v1_log = vec![g, add_a2, add_v, rot1];
+    let v1_log = vec![g, add_a1, add_v, rot1];
     let anchor = control::test_support::genesis_hash(&v1_log);
 
     let mut a1_m = member(&a1_pk);
@@ -200,7 +200,7 @@ fn eclipse_fixture(victim_role: TeamRole) -> EclipseFixture {
     let legit_blob =
         envelope::create_team_blob(&members_v2, &legit_snap, &auth(&sk2, &legit_log, 2)).unwrap();
 
-    // Forged branch (same genesis): the removed founder rotates to a key they
+    // Forged branch (same genesis): the removed admin rotates to a key they
     // control and admits an accomplice as admin, both valid in the pre-removal
     // causal context their branch forks from.
     let rot_evil = rotate(&a1_id_sk, &evil_vk, control::fold::heads(&v1_log));

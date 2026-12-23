@@ -17,6 +17,8 @@ pub enum TeamError {
     CannotRemoveSelf(String),
     #[error("Last admin: {0}")]
     LastAdmin(String),
+    #[error("Not senior to admin: {0}")]
+    NotSeniorAdmin(String),
     #[error("No team selected")]
     NoTeamSelected,
     #[error("Invitation error: {0}")]

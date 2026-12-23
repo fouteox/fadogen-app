@@ -72,7 +72,6 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.teamBlobUpdated.listen(invalidate(teamKeys.all, integrationKeys.all, serverKeys.all)),
     );
-    unlisteners.push(events.inviteJoinAccepted.listen(invalidate(teamKeys.all)));
     unlisteners.push(events.teamEvicted.listen(invalidate(teamKeys.all)));
     unlisteners.push(events.personalBlobUpdated.listen(invalidate(teamKeys.all, profileKeys.all)));
 

@@ -262,6 +262,8 @@ pub struct AppState {
     /// free the slot on drop without spawning a task.
     pub provisioning: ProvisioningRuns,
     pub sync: Arc<RwLock<Option<SyncState>>>,
+    /// The team received from an inviter, until the user confirms who sent it.
+    pub(crate) join_offers: crate::domain::teams::invite::JoinOffers,
     pub initial_minimize_pending: AtomicBool,
     /// Arbitrates a project generation against the service changes that
     /// can stop a database under it.
@@ -463,6 +465,7 @@ impl AppState {
             tunnels: Arc::new(RwLock::new(HashMap::new())),
             provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             sync: Arc::new(RwLock::new(None)),
+            join_offers: Default::default(),
             initial_minimize_pending: AtomicBool::new(false),
             generation_gate: GenerationGate::default(),
             mode_switch_lock: Arc::new(tokio::sync::Mutex::new(())),

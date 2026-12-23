@@ -9,7 +9,7 @@
 use crate::shared::constants::events;
 use crate::shared::events::{
     AppFatalError, DataCopyComplete, DataCopyProgress, ImagePullComplete, ImagePullProgress,
-    InviteJoinAccepted, InviteJoinRejected, InviteJoinRequest, InviteVerificationCode,
+    InviteAbandoned, InviteJoinRejected, InviteJoinRequest, InviteVerificationCode,
     MachineStateChanged, MetadataLoaded, PersonalBlobUpdated, ProjectCreated, ProjectDeleted,
     ProjectGenerationLog, ProjectGenerationProgress, ProjectGenerationState, ProjectUpdated,
     ProvisioningLog, ProvisioningProgress, ServiceDownloadProgress, ServiceInstallComplete,
@@ -42,8 +42,8 @@ impl tauri_specta::Event for InviteVerificationCode {
     const NAME: &'static str = events::INVITE_VERIFICATION_CODE;
 }
 
-impl tauri_specta::Event for InviteJoinAccepted {
-    const NAME: &'static str = events::INVITE_JOIN_ACCEPTED;
+impl tauri_specta::Event for InviteAbandoned {
+    const NAME: &'static str = events::INVITE_ABANDONED;
 }
 
 impl tauri_specta::Event for InviteJoinRejected {

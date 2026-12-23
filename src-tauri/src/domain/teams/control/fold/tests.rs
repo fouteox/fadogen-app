@@ -102,6 +102,22 @@ fn remove(author_sk: &ed25519_dalek::SigningKey, parents: Vec<OpHash>, pk: &str)
     )
 }
 
+/// Ends the admin role of `pk`, who stays a member.
+fn demote(author_sk: &ed25519_dalek::SigningKey, parents: Vec<OpHash>, pk: &str) -> ControlOp {
+    ControlOp::signed(
+        ControlOpKind::ChangeRole {
+            public_key: pk.to_string(),
+            role: TeamRole::Member,
+        },
+        parents,
+        author_sk,
+    )
+}
+
+fn is_rejected(resolution: &Resolution, op: &ControlOp, why: RejectReason) -> bool {
+    resolution.rejected.contains(&(op.id(), why))
+}
+
 mod delivery;
 mod membership;
 mod removals;

@@ -16,8 +16,8 @@ fn rotation_changes_the_data_key_and_drops_the_removed_admin() {
     let m_secret = crypto::test_helpers::generate_secret_key();
     let m_pk = crypto::test_helpers::get_public_key(&m_secret);
 
-    // Control-plane identities (A1 founder; A2 authors the removal + rotation).
-    let (a1_id_sk, a1_id_vk) = crypto::signing_keypair_from_seed(&[11u8; 32]);
+    // Control-plane identities (A2 founder, who authors the removal + rotation of A1).
+    let (_, a1_id_vk) = crypto::signing_keypair_from_seed(&[11u8; 32]);
     let a1_id = crypto::verifying_key_to_base64(&a1_id_vk);
     let (a2_id_sk, a2_id_vk) = crypto::signing_keypair_from_seed(&[12u8; 32]);
     let a2_id = crypto::verifying_key_to_base64(&a2_id_vk);
@@ -49,28 +49,28 @@ fn rotation_changes_the_data_key_and_drops_the_removed_admin() {
         )
     };
 
-    // v1 log: A1 founds, adds A2 (admin) + M (member), rotates in K1.
-    let g = add(&a1_id_sk, &a1_pk, &a1_id, TeamRole::Admin, vec![]);
-    let add_a2 = add(
-        &a1_id_sk,
-        &a2_pk,
-        &a2_id,
+    // v1 log: A2 founds, adds A1 (admin) + M (member), rotates in K1.
+    let g = add(&a2_id_sk, &a2_pk, &a2_id, TeamRole::Admin, vec![]);
+    let add_a1 = add(
+        &a2_id_sk,
+        &a1_pk,
+        &a1_id,
         TeamRole::Admin,
         control::fold::heads(std::slice::from_ref(&g)),
     );
     let add_m = add(
-        &a1_id_sk,
+        &a2_id_sk,
         &m_pk,
         "id-m",
         TeamRole::Member,
-        control::fold::heads(&[g.clone(), add_a2.clone()]),
+        control::fold::heads(&[g.clone(), add_a1.clone()]),
     );
     let rot_k1 = rotate(
-        &a1_id_sk,
+        &a2_id_sk,
         &vk1_b64,
-        control::fold::heads(&[g.clone(), add_a2.clone(), add_m.clone()]),
+        control::fold::heads(&[g.clone(), add_a1.clone(), add_m.clone()]),
     );
-    let v1_log = vec![g.clone(), add_a2, add_m, rot_k1];
+    let v1_log = vec![g.clone(), add_a1, add_m, rot_k1];
     let anchor = control::test_support::genesis_hash(&v1_log);
 
     // v1 blob is decryptable by A1 (a recipient + member at v1).

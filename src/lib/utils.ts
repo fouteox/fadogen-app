@@ -412,6 +412,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Cannot remove or demote the last admin: {{detail}}", {
         detail: interp(args.detail),
       });
+    case "notSeniorAdmin":
+      return i18n.t(
+        "{{name}} is an admin you cannot remove or demote: only the founder can, or an admin closer to the founder in the chain of invitations",
+        { name: interp(args.name) },
+      );
     case "noTeamSelected":
       return i18n.t("No team selected");
     case "invitationError":

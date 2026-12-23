@@ -2,7 +2,8 @@ use super::*;
 
 impl TeamService {
     /// Removes a member from a team.
-    /// Only admins can remove members. Cannot remove yourself.
+    /// Only admins can remove members, and only an admin senior to them another admin.
+    /// Cannot remove yourself.
     /// If the removed member was an admin, triggers a signing key rotation.
     /// The removal revokes trust in published site secrets, so it first waits for
     /// this device's publications in flight.
@@ -30,6 +31,7 @@ impl TeamService {
 
         if target_was_admin {
             Self::guard_last_admin(&decrypted.payload.members, public_key)?;
+            self.guard_seniority(&decrypted, target)?;
         }
 
         let mut payload = decrypted.payload.clone();
@@ -48,7 +50,7 @@ impl TeamService {
     }
 
     /// Updates a member's role.
-    /// Only admins can update roles.
+    /// Only admins can update roles, and only an admin senior to them demotes another.
     /// If demoting an admin (Admin → Member), triggers a signing key rotation.
     pub async fn update_member_role(
         &self,
@@ -62,10 +64,10 @@ impl TeamService {
     /// Updates a member's name and role.
     /// Only admins can update members.
     ///
-    /// Mirrors the last-admin and rotation discipline of [`Self::update_member_role`]
-    /// and [`Self::remove_member`]: demoting an admin folds to a `ChangeRole→Member`
-    /// the control plane's last-admin guard rejects, so it is guarded here too, the
-    /// team can never be left admin-less and the control log can never diverge from
+    /// Mirrors the last-admin, seniority and rotation discipline of
+    /// [`Self::update_member_role`] and [`Self::remove_member`]: demoting an admin folds
+    /// to a `ChangeRole→Member` the control plane may reject, so it is guarded here too,
+    /// the team can never be left admin-less and the control log can never diverge from
     /// the payload. A demotion additionally rotates the team signing key, invalidating
     /// the one the demoted admin still holds.
     ///
@@ -103,6 +105,7 @@ impl TeamService {
         let demoting = member.role == TeamRole::Admin && role == TeamRole::Member;
         if demoting {
             Self::guard_last_admin(&decrypted.payload.members, public_key)?;
+            self.guard_seniority(&decrypted, member)?;
         }
         if let Some(name) = name {
             name.clone_into(&mut member.name);
@@ -134,7 +137,12 @@ impl TeamService {
         let (_guard, decrypted) = self.lock_and_load_admin(team_id).await?;
 
         let mut payload = decrypted.payload.clone();
-        if payload.members.iter().any(|m| m.public_key == public_key) {
+        // An identity belongs to one key, which the control plane enforces.
+        if payload
+            .members
+            .iter()
+            .any(|m| m.public_key == public_key || m.signing_identity == signing_identity)
+        {
             return Err(TeamError::MemberAlreadyExists(public_key.to_string()));
         }
 
@@ -157,6 +165,21 @@ impl TeamService {
             )
             .await?;
         Ok((member, blob_update))
+    }
+
+    /// Checks that this device's user may end the role of the admin `target`, which the
+    /// control plane only grants to an admin senior to them, or to themself.
+    fn guard_seniority(
+        &self,
+        decrypted: &envelope::DecryptedTeam,
+        target: &TeamMember,
+    ) -> Result<()> {
+        let me = crypto::verifying_key_to_base64(&self.get_my_signing_keypair()?.verifying_key());
+        let authority = control::fold::resolve(&decrypted.control_log).state;
+        if !authority.may_end_admin_role(&me, &target.public_key) {
+            return Err(TeamError::NotSeniorAdmin(target.name.clone()));
+        }
+        Ok(())
     }
 
     /// Checks that removing/demoting the target admin still leaves at least one admin.

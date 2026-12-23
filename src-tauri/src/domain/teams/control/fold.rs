@@ -6,18 +6,19 @@
 //!
 //! 1. **Causal authorization**, every op is judged against the state folded
 //!    from its OWN ancestry (the causal context its author saw), not a global
-//!    linearization: the author must be an admin there, and removals/demotions must
-//!    not strip the last admin. The genesis (the unique parentless founder self-add
-//!    as admin; smallest id if a forged log carries several) self-authorizes.
-//! 2. **Remove-wins (ADR 0007)**, an op authored by a member whose `RemoveMember` is
-//!    CONCURRENT with it (neither in the other's ancestry) is struck: the removal
-//!    dominates the fork. Striking cascades by re-evaluation (ops by members admitted
-//!    through a struck op lose their authorization). Conflicting sibling removals
-//!    (mutual removal) resolve to the MORE SENIOR author's ([`seniority_ranks`]):
-//!    deterministic, symmetric, and not grindable, every peer picks the same winner.
+//!    linearization: the author must be an admin there, and an admin's role can only be
+//!    ended by a strictly more senior admin ([`ControlState::rank`]) or by themself,
+//!    never the last admin's. The genesis (the unique parentless founder self-add as
+//!    admin; smallest id if a forged log carries several) self-authorizes.
+//! 2. **Remove-wins (ADR 0007)**, an op authored by a member whose revocation (their
+//!    removal, or the end of their admin role) is CONCURRENT with it (neither in the
+//!    other's ancestry) is struck: the revocation dominates the fork. Striking cascades
+//!    by re-evaluation (ops by members admitted through a struck op lose their
+//!    authorization). Revocations settle from the MOST SENIOR author down:
+//!    deterministic, symmetric, and not grindable, every peer resolves the same way.
 //! 3. **Application**, the surviving ops are left-folded in one deterministic
 //!    topological order (parents first, ties by id); a last-admin guard re-checked at
-//!    application time keeps concurrent removals from folding to a zero-admin state.
+//!    application time keeps concurrent revocations from folding to a zero-admin state.
 //!
 //! **Authoritative resolution.** This fold is the SOLE source of team authority,
 //! consumed by `decrypt_team_blob` (data key + roles + membership) and the listener
@@ -35,7 +36,10 @@ mod graph;
 mod removals;
 use authorization::{apply, causal_pass, violates_last_admin};
 pub use graph::{genesis, heads, union};
-use removals::remove_wins_next_strike;
+use removals::{Revocation, remove_wins_next_strike};
+
+/// Seniority rank of the founder, whom no other admin can revoke.
+const FOUNDER_RANK: u64 = 1;
 
 /// A member as resolved by the control plane: only the authority-relevant fields.
 /// The data-plane `name` / `added_at` are descriptive and live in the Loro payload,
@@ -53,6 +57,10 @@ pub struct ResolvedMember {
 pub struct ControlState {
     members: BTreeMap<String, ResolvedMember>,
     data_key: Option<String>,
+    /// Seniority rank of every signing identity ever admitted (see [`Self::rank`]).
+    ranks: BTreeMap<String, u64>,
+    /// Every signing identity each age public key was ever admitted under.
+    identities: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl ControlState {
@@ -92,11 +100,36 @@ impl ControlState {
             .count()
     }
 
-    /// Whether removing/demoting `public_key` would leave the team with no admin.
-    fn would_strip_last_admin(&self, public_key: &str) -> bool {
-        self.member(public_key)
-            .is_some_and(|m| m.role == TeamRole::Admin)
-            && self.admin_count() == 1
+    /// Seniority rank of a signing identity: the founder has rank 1 and a member admitted
+    /// by a rank-`i` admin has rank `i + 1` (Kleppmann's scheme, PaPoC'25). Among several
+    /// admissions the most senior sponsor counts, so that no junior re-add lowers it and
+    /// the order of concurrent ones is irrelevant. An identity never admitted ranks below
+    /// everyone.
+    fn rank(&self, signing_identity: &str) -> u64 {
+        self.ranks
+            .get(signing_identity)
+            .copied()
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Whether `author` may remove or demote the member with this age public key as far
+    /// as seniority goes: an admin's role is only ended by a strictly more senior admin,
+    /// or by themself. Between equals neither revocation could be made final, since the
+    /// revoked admin could always sign a concurrent one from an earlier head.
+    pub fn may_end_admin_role(&self, author: &str, public_key: &str) -> bool {
+        self.member(public_key).is_none_or(|target| {
+            target.role != TeamRole::Admin
+                || target.signing_identity == author
+                || self.rank(author) < self.rank(&target.signing_identity)
+        })
+    }
+
+    /// Whether admitting `signing_identity` under `public_key` would change the identity
+    /// pinned to a member, or give one member's identity to another.
+    fn rebinds(&self, public_key: &str, signing_identity: &str) -> bool {
+        self.members.values().any(|member| {
+            (member.public_key == public_key) != (member.signing_identity == signing_identity)
+        })
     }
 }
 
@@ -108,11 +141,15 @@ pub enum RejectReason {
     /// The author is not an admin in the op's causal context, or the parentless op
     /// is not a valid genesis (founder self-add as admin into an empty state).
     Unauthorized,
+    /// The op would end the admin role of someone its author is not strictly senior to.
+    NotSenior,
+    /// The op would admit a key under an identity that conflicts with a present member's.
+    IdentityConflict,
     /// The op would leave the team with no admin (removal/demotion of the last one).
     LastAdmin,
-    /// Remove-wins (§5.3): the op is authored by a member whose removal is CONCURRENT
-    /// with it (the removal is not in the op's ancestry, nor the op in the removal's),
-    /// so the removal dominates and the op is invalidated.
+    /// Remove-wins (§5.3): the op is authored by a member whose removal or demotion is
+    /// CONCURRENT with it (neither is in the other's ancestry), so the revocation
+    /// dominates and the op is invalidated.
     RemovedAuthor,
 }
 
@@ -134,50 +171,61 @@ pub struct Resolution {
 /// Folds the op-DAG into the resolved team authority. Permutation-invariant: the
 /// result depends only on the SET of ops, not their order in `ops`.
 pub fn resolve(ops: &[ControlOp]) -> Resolution {
-    let mut resolution = Resolution::default();
-
-    // 1. Verify each op's signature + content integrity; index the valid ones by
-    //    content id (deduping identical ids, the fold is idempotent). A
-    //    signature-invalid op never enters the DAG.
+    // Verify each op's signature + content integrity; index the valid ones by content id
+    // (deduping identical ids, the fold is idempotent). A signature-invalid op never
+    // enters the DAG.
     let mut known: BTreeMap<OpHash, &ControlOp> = BTreeMap::new();
+    let mut forged: BTreeSet<OpHash> = BTreeSet::new();
     for op in ops {
         let id = op.id();
         if op.verify() {
             known.insert(id, op);
         } else {
-            resolution.rejected.push((id, RejectReason::BadSignature));
+            forged.insert(id);
         }
     }
 
-    // 2. Order complete histories and retain incomplete ones for later delivery.
-    let (order, pending) = graph::topo_order(&known);
+    // A signature-invalid op shares its id with any valid same-content variant (the id
+    // excludes the signature, op.rs). When a valid variant exists in the DAG its outcome
+    // is authoritative, which keeps `applied` and `rejected` disjoint.
+    let mut resolution = fold_verified(&known);
+    resolution.rejected.extend(
+        forged
+            .into_iter()
+            .filter(|id| !known.contains_key(id))
+            .map(|id| (id, RejectReason::BadSignature)),
+    );
+    resolution.rejected.sort_by_key(|(id, _)| *id);
+    resolution
+}
+
+/// Folds ops whose signatures are verified, indexed by content id.
+fn fold_verified(known: &BTreeMap<OpHash, &ControlOp>) -> Resolution {
+    let mut resolution = Resolution::default();
+
+    // 1. Order complete histories and retain incomplete ones for later delivery.
+    let (order, pending) = graph::topo_order(known);
     resolution.pending = pending;
 
-    // 3. Compute the causal context used for authorization and concurrent removals.
-    let ancestry = graph::ancestry(&order, &known);
+    // 2. Compute the causal context used for authorization and concurrent removals.
+    let ancestry = graph::ancestry(&order, known);
 
-    // 4. Remove-wins settlement (§5.3), ordered by seniority. Re-run the causal
-    //    pass, then settle ONE removal at a time, the most senior valid removal that
-    //    still has un-struck concurrent victims, striking the ops its removed member
-    //    authored concurrently with it. Re-evaluating from scratch cascades the strike
-    //    (an admin admitted by a struck op loses authorization on the next pass).
+    // 3. Remove-wins settlement (§5.3), ordered by seniority. Re-run the causal
+    //    pass, then settle ONE revocation at a time, the most senior valid one that
+    //    still has un-struck concurrent victims, striking the ops its target authored
+    //    concurrently with it. Re-evaluating from scratch cascades the strike (an admin
+    //    admitted by a struck op loses authorization on the next pass).
     //
-    //    A settled removal is EFFECTIVE and IMMUNE: a later (more junior) removal can
-    //    never strike it back. This is what makes the strike set coherent by
-    //    construction, a frustrated cycle of mutual concurrent removals (F removes B,
-    //    B removes X, X removes F) has no consistent Boolean strike fixpoint, and the
-    //    old monotone accumulator resolved it into a self-contradiction (an op marked
-    //    `RemovedAuthor` whose author was in fact present). Seniority breaks the cycle
-    //    deterministically; immunity guarantees a struck op's author really is removed
-    //    in the final state. `settled` grows by one removal per round (bounded by the
-    //    removal count), so this terminates.
+    //    A settled revocation is EFFECTIVE and IMMUNE: a later (more junior) one can
+    //    never strike it back, so a struck op's author really is revoked in the final
+    //    state. Every round strikes at least one more op, so this terminates.
     let mut struck: BTreeSet<OpHash> = BTreeSet::new();
     let mut settled: BTreeSet<OpHash> = BTreeSet::new();
     let pass = loop {
-        let pass = causal_pass(&order, &known, &ancestry, &struck);
-        match remove_wins_next_strike(&order, &known, &ancestry, &pass.valid, &settled) {
-            Some((removal, victims)) => {
-                settled.insert(removal);
+        let pass = causal_pass(&order, known, &ancestry, &struck);
+        match remove_wins_next_strike(&order, known, &ancestry, &pass, &settled) {
+            Some((revocation, victims)) => {
+                settled.insert(revocation);
                 struck.extend(victims);
             }
             None => break pass,
@@ -188,8 +236,8 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         .extend(struck.iter().map(|id| (*id, RejectReason::RemovedAuthor)));
     resolution.rejected.extend(pass.rejected);
 
-    // 5. Left-fold the surviving ops in the deterministic order. Authorization was
-    //    causal (step 4); the only check re-evaluated against the RUNNING merged
+    // 4. Left-fold the surviving ops in the deterministic order. Authorization was
+    //    causal (step 3); the only check re-evaluated against the RUNNING merged
     //    state is the last-admin guard, so ops that were each safe in their own
     //    causal context can never combine into a zero-admin team.
     for id in &order {
@@ -205,17 +253,6 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         resolution.applied.push(*id);
     }
 
-    // A signature-invalid op shares its id with any valid same-content variant (the
-    // id excludes the signature, op.rs), so a tampered duplicate of a valid op would
-    // otherwise leave the same id in BOTH `applied` and `rejected`. When a valid
-    // variant exists in the DAG its outcome is authoritative, drop the bad-signature
-    // copy so the two sets stay disjoint, then collapse identical entries (e.g. two
-    // tampered copies of the same op).
-    resolution
-        .rejected
-        .retain(|(id, reason)| *reason != RejectReason::BadSignature || !known.contains_key(id));
-    resolution.rejected.sort_by_key(|(id, _)| *id);
-    resolution.rejected.dedup();
     resolution
 }
 

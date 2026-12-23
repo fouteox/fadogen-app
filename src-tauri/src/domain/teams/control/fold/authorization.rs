@@ -7,6 +7,8 @@ pub(super) struct CausalPass {
     /// Ops rejected by the §5.2 policy (unauthorized author / last-admin guard),
     /// with the reason.
     pub(super) rejected: Vec<(OpHash, RejectReason)>,
+    /// The valid ops that end a membership or an admin role, in topo order.
+    pub(super) revocations: Vec<Revocation>,
 }
 
 /// Runs the §5.2 causal authorization over every non-struck op, in topo order:
@@ -24,6 +26,7 @@ pub(super) fn causal_pass(
     let mut pass = CausalPass {
         valid: BTreeSet::new(),
         rejected: Vec::new(),
+        revocations: Vec::new(),
     };
     for id in order {
         if struck.contains(id) {
@@ -34,6 +37,7 @@ pub(super) fn causal_pass(
         match authorize(op, &context, genesis) {
             Ok(()) => {
                 pass.valid.insert(*id);
+                pass.revocations.extend(revocation(*id, op, &context));
             }
             Err(reason) => pass.rejected.push((*id, reason)),
         }
@@ -43,7 +47,7 @@ pub(super) fn causal_pass(
 
 /// The state an op is authorized against: the fold of the valid ops in its
 /// ancestry, applied in the global deterministic order restricted to that ancestry.
-pub(super) fn context_state(
+fn context_state(
     order: &[OpHash],
     known: &BTreeMap<OpHash, &ControlOp>,
     valid: &BTreeSet<OpHash>,
@@ -109,31 +113,75 @@ fn authorize(
         return Err(RejectReason::Unauthorized);
     }
 
+    if let ControlOpKind::AddMember {
+        public_key,
+        signing_identity,
+        ..
+    } = &op.kind
+        && context.rebinds(public_key, signing_identity)
+    {
+        return Err(RejectReason::IdentityConflict);
+    }
+
+    if let Some(target) = ended_admin(op, context)
+        && !context.may_end_admin_role(&op.author, &target.public_key)
+    {
+        return Err(RejectReason::NotSenior);
+    }
+
     if violates_last_admin(op, context) {
         return Err(RejectReason::LastAdmin);
     }
     Ok(())
 }
 
-/// Well-formedness: never strip the last admin, whether by removing them, demoting
-/// them with `ChangeRole`, or demoting them via an `AddMember` re-add of their
-/// existing key at a lower role (`apply` overwrites an existing entry). Checked both
-/// in the op's causal context ([`authorize`]) and against the running state at
-/// application time (concurrent removals must not combine into zero admins).
-pub(super) fn violates_last_admin(op: &ControlOp, state: &ControlState) -> bool {
-    match &op.kind {
-        ControlOpKind::RemoveMember { public_key }
-        | ControlOpKind::ChangeRole {
-            public_key,
-            role: TeamRole::Member,
-        }
-        | ControlOpKind::AddMember {
-            public_key,
-            role: TeamRole::Member,
-            ..
-        } => state.would_strip_last_admin(public_key),
-        _ => false,
+/// The admin of `state` whose role `op` ends, whether by removing them, demoting them
+/// with `ChangeRole`, or demoting them via an `AddMember` re-add of their existing key
+/// at a lower role ([`apply`] overwrites an existing entry).
+fn ended_admin<'a>(op: &ControlOp, state: &'a ControlState) -> Option<&'a ResolvedMember> {
+    let (ControlOpKind::RemoveMember { public_key }
+    | ControlOpKind::ChangeRole {
+        public_key,
+        role: TeamRole::Member,
     }
+    | ControlOpKind::AddMember {
+        public_key,
+        role: TeamRole::Member,
+        ..
+    }) = &op.kind
+    else {
+        return None;
+    };
+    state
+        .member(public_key)
+        .filter(|member| member.role == TeamRole::Admin)
+}
+
+/// Well-formedness: never strip the last admin. Checked both in the op's causal context
+/// ([`authorize`]) and against the running state at application time (concurrent
+/// revocations must not combine into zero admins).
+pub(super) fn violates_last_admin(op: &ControlOp, state: &ControlState) -> bool {
+    ended_admin(op, state).is_some() && state.admin_count() == 1
+}
+
+/// The revocation an authorized op carries: the removal of a member, or the end of an
+/// admin's role. It targets every identity the member's key was admitted under, so that
+/// none of them can still author ops concurrently with it.
+fn revocation(id: OpHash, op: &ControlOp, context: &ControlState) -> Option<Revocation> {
+    let target = match &op.kind {
+        ControlOpKind::RemoveMember { public_key } => context.member(public_key),
+        _ => ended_admin(op, context),
+    }?;
+    Some(Revocation {
+        id,
+        author: op.author.clone(),
+        author_rank: context.rank(&op.author),
+        revoked: context
+            .identities
+            .get(&target.public_key)
+            .cloned()
+            .unwrap_or_default(),
+    })
 }
 
 /// Applies an authorized op to the resolved state.
@@ -144,6 +192,23 @@ pub(super) fn apply(op: &ControlOp, state: &mut ControlState) {
             signing_identity,
             role,
         } => {
+            // The author of a valid non-genesis op is an admin of its causal context, so
+            // their own admission comes earlier in the order and has a rank.
+            let rank = if op.parents.is_empty() {
+                FOUNDER_RANK
+            } else {
+                state.rank(&op.author).saturating_add(1)
+            };
+            state
+                .ranks
+                .entry(signing_identity.clone())
+                .and_modify(|known| *known = rank.min(*known))
+                .or_insert(rank);
+            state
+                .identities
+                .entry(public_key.clone())
+                .or_default()
+                .insert(signing_identity.clone());
             state.members.insert(
                 public_key.clone(),
                 ResolvedMember {
