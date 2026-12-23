@@ -16,6 +16,7 @@ async fn the_copy_announces_each_phase_it_runs() {
     };
 
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(0, ""));
     let (emitter, events) = recording_emitter();
@@ -43,6 +44,7 @@ async fn the_copy_announces_each_phase_it_runs() {
     );
 
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(21, ""))
         .ssh_output(output(0, ""));
@@ -67,11 +69,17 @@ fn one_gesture_closes_a_project_once_whatever_its_members_did() {
     // the project's data crossed. A member that failed is what
     // surfaces, even beside one that landed.
     for (outcomes, announced, fails) in [
-        (vec![Ok(())], Some("copied"), false),
+        (vec![Ok(Crossing::Landed)], Some("copied"), false),
         (vec![], Some("skipped"), false),
+        (vec![Ok(Crossing::NothingToCopy)], Some("skipped"), false),
+        (
+            vec![Ok(Crossing::NothingToCopy), Ok(Crossing::Landed)],
+            Some("copied"),
+            false,
+        ),
         (
             vec![
-                Ok(()),
+                Ok(Crossing::Landed),
                 Err(ServiceError::DataCopyFailed {
                     name: "app".into(),
                     detail: "the data could not be copied".into(),

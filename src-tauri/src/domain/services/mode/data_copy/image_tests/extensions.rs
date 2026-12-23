@@ -49,8 +49,33 @@ async fn a_postgresql_source_is_probed_for_superuser_extensions(major: &str) {
         .await
         .unwrap_or_else(|e| panic!("{major}: the member's identity: {e}"));
 
-    // The target already holds data of its own, which a refusal keeps:
-    // the reconciliation created its database, the native side gets one.
+    // The reconciliation created the member's database, and the native
+    // instance holds none yet: there is nothing to copy (issue #761).
+    let member = DatabaseMember {
+        slug: &slug,
+        volume_key: "test",
+        engine,
+        major,
+        port,
+        database,
+        administrator_password: &administrator_password,
+    };
+    let backups = dir.path().join("data-backups");
+    let into_container = DataCopy {
+        direction: CopyDirection::ToContainer,
+        member,
+        gateway: &bench.native,
+        backup_dir: &backups,
+        member_start_timeout: MEMBER_START_TIMEOUT,
+        project_id: "test",
+    };
+    let crossing = copy_database(&bench, &into_container, &silent_emitter())
+        .await
+        .unwrap_or_else(|e| panic!("{major}: an absent database is no failure: {e}"));
+    assert_eq!(crossing, Crossing::NothingToCopy, "{major}");
+
+    // The target already holds data of its own, which a refusal keeps, and
+    // the native side gets a database.
     let created = native_admin
         .run(None, &format!("CREATE DATABASE \"{database}\";"))
         .await;
@@ -71,25 +96,6 @@ async fn a_postgresql_source_is_probed_for_superuser_extensions(major: &str) {
         assert!(filled.success(), "{major}: {}", filled.stderr);
     }
     let kept = member_admin.fingerprint(database, "kept").await;
-
-    let member = DatabaseMember {
-        slug: &slug,
-        volume_key: "test",
-        engine,
-        major,
-        port,
-        database,
-        administrator_password: &administrator_password,
-    };
-    let backups = dir.path().join("data-backups");
-    let into_container = DataCopy {
-        direction: CopyDirection::ToContainer,
-        member,
-        gateway: &bench.native,
-        backup_dir: &backups,
-        member_start_timeout: MEMBER_START_TIMEOUT,
-        project_id: "test",
-    };
 
     // A fresh database carries `plpgsql` alone, which no superuser has
     // to create, and the preamble's command tags stay off the output.
