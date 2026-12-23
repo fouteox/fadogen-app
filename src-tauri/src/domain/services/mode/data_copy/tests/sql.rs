@@ -8,15 +8,9 @@ async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
     // natively they belong to that login itself. The dump carries no
     // owner, and each side's load names its own.
     let dir = tempfile::tempdir().unwrap();
-    for (direction, owner, restorer) in [
-        (
-            CopyDirection::ToContainer,
-            "_fadogen_owner",
-            "_fadogen_owner",
-        ),
-        // The native backup is the last copy of what the target held: it
-        // goes back in under the superuser, which is refused nothing.
-        (CopyDirection::ToNative, "app", "root"),
+    for (direction, owner) in [
+        (CopyDirection::ToContainer, "_fadogen_owner"),
+        (CopyDirection::ToNative, "app"),
     ] {
         let copy = DataCopy {
             direction,
@@ -41,7 +35,7 @@ async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
                 .all(|call| call.contains("--no-owner --no-privileges")),
             "{direction:?} reads no owner it could not restore: {dumps:?}"
         );
-        for (phase, owner) in [(Phase::Load, owner), (Phase::Restore, restorer)] {
+        for phase in [Phase::Load, Phase::Restore] {
             let handed = handed_to_the_target(&copy, phase).await;
             assert!(
                 handed.contains("DROP DATABASE IF EXISTS %I WITH (FORCE)"),

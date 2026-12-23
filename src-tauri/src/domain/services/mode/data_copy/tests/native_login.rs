@@ -130,3 +130,41 @@ async fn a_role_holding_a_blank_reaches_the_server_whole() {
         "{loads:?}"
     );
 }
+
+#[tokio::test]
+async fn a_backup_the_login_cannot_load_goes_back_in_under_the_superuser() {
+    // The backup is the last copy of what the native instance held. The
+    // login takes it back when it can, so a failed return never costs the
+    // project its access, and the superuser takes what the login is refused.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = back_to_native(dir.path(), postgres_member());
+    let restore = engine_script(&copy, Phase::Restore, Some(EMPTY_BACKUP)).unwrap();
+    let restore = String::from_utf8(restore.render()).unwrap();
+    for (refusal, expected) in [
+        ("", vec!["role=app"]),
+        (
+            "case $PGOPTIONS in *role=app) exit 3 ;; esac",
+            vec!["role=app", "role=root"],
+        ),
+    ] {
+        let clients = FakeClients::new();
+        let log = dir.path().join(format!("roles-{}", expected.len()));
+        clients.replace(
+            "psql",
+            &format!(
+                "case $PGOPTIONS in *role=*) echo \"${{PGOPTIONS#-c }}\" >> \"{}\" ;; esac\ncat \
+                 >/dev/null\n{refusal}\nexit 0",
+                log.display()
+            ),
+        );
+        let output = clients.run(&restore).await;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}

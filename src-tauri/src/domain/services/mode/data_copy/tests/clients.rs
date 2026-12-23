@@ -2,7 +2,7 @@ use super::*;
 
 /// An empty gzip stream, base64-encoded: the smallest thing a restore
 /// can be handed that its own pipe reads to the end.
-const EMPTY_BACKUP: &str = "H4sIAAAAAAAAAwMAAAAAAAAAAAA=";
+pub(super) const EMPTY_BACKUP: &str = "H4sIAAAAAAAAAwMAAAAAAAAAAAA=";
 
 /// The clients of both engines, as fakes on a PATH of their own: each
 /// writes the line it was called with to `calls`, the variables a
@@ -44,6 +44,15 @@ impl FakeClients {
             crate::shared::test_exec::write_executable(&bin.join(program), &record, 0o755);
         }
         Self { dir }
+    }
+
+    /// Has `program` run `body` in place of what it does by default.
+    pub(super) fn replace(&self, program: &str, body: &str) {
+        crate::shared::test_exec::write_executable(
+            &self.dir.path().join("bin").join(program),
+            &format!("#!/bin/sh\n{body}\n"),
+            0o755,
+        );
     }
 
     /// Runs `script`, as rendered, by a real shell from the fakes' own

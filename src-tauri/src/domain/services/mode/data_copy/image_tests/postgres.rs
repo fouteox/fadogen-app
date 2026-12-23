@@ -229,4 +229,34 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
     )
     .await;
     assert_eq!(again.stdout.trim(), "t\n3", "{}", again.stderr);
+
+    // A return that fails, here on an extension only a superuser creates,
+    // puts back what the native instance held, and the login still owns it.
+    assert!(
+        member_admin
+            .run(Some(database), "CREATE EXTENSION pg_stat_statements;")
+            .await
+            .success()
+    );
+    assert!(
+        copy_database(
+            &bench,
+            &DataCopy {
+                direction: CopyDirection::ToNative,
+                ..into_container
+            },
+            &silent_emitter(),
+        )
+        .await
+        .is_err(),
+        "the login cannot create that extension"
+    );
+    let restored = as_login(
+        &bench.native,
+        &db,
+        &db.password,
+        "ALTER TABLE durable DROP COLUMN note;\nSELECT count(*) FROM durable;",
+    )
+    .await;
+    assert_eq!(restored.stdout.trim(), "3", "{}", restored.stderr);
 }

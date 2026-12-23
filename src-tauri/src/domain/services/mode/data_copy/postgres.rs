@@ -61,14 +61,13 @@ source_dump() { source_side env PGDATABASE=\"$DB_DATABASE\" pg_dump --no-passwor
 /// that login itself, the superuser or not (issue #762). Neither side knows
 /// the other's roles, which is why the dump carries no owner at all.
 ///
-/// Natively the backup goes back in under the superuser, whichever login the
-/// project names: it is the last copy of what the target held, and the
-/// superuser is refused nothing it may carry.
+/// The backup phase only creates a database that is missing, before that
+/// login is known to the instance, so it hands it to the superuser.
 fn postgres_owner<'a>(copy: &DataCopy<'a>, phase: Phase) -> &'a str {
     match (copy.direction, phase) {
         (CopyDirection::ToContainer, _) => database::POSTGRES_OWNER,
-        (CopyDirection::ToNative, Phase::Load) => copy.member.username,
-        (CopyDirection::ToNative, Phase::Backup | Phase::Restore) => NATIVE_ADMINISTRATOR,
+        (CopyDirection::ToNative, Phase::Load | Phase::Restore) => copy.member.username,
+        (CopyDirection::ToNative, Phase::Backup) => NATIVE_ADMINISTRATOR,
     }
 }
 
@@ -176,14 +175,30 @@ pub(super) fn postgres_script(
                 .line(LOAD_FROM_SOURCE);
         }
         // A plain dump names no database of its own, so the target is built
-        // again before the backup goes back in.
+        // again before the backup goes back in. It is the last copy of what
+        // the target held: what the project's own login cannot load, an
+        // extension only a superuser creates or a login the instance does
+        // not know, goes back in under the native superuser.
         Phase::Restore => {
             script.var("EMPTY_SQL", postgres_empty(database, owner))?;
             backup_variable(&mut script, backup)?;
             script
                 .line("wait_for target_ready")
-                .line("printf '%s' \"$EMPTY_SQL\" | target_admin")
-                .line(RESTORE_BACKUP);
+                .line("restore() {\n  printf '%s' \"$EMPTY_SQL\" | target_admin || return 1")
+                .line(RESTORE_BACKUP)
+                .line("}");
+            if copy.direction == CopyDirection::ToNative && owner != NATIVE_ADMINISTRATOR {
+                script
+                    .var(
+                        "ADMIN_EMPTY_SQL",
+                        postgres_empty(database, NATIVE_ADMINISTRATOR),
+                    )?
+                    .line(
+                        "restore || { EMPTY_SQL=$ADMIN_EMPTY_SQL; TARGET_ROLE=$NATIVE_ADMIN; restore; }",
+                    );
+            } else {
+                script.line("restore");
+            }
         }
     }
     Ok(script)
