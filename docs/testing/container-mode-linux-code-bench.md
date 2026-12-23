@@ -61,6 +61,24 @@ one. Octane on again, then an entry into the Container mode, must leave the
 ports closed while the pod runs, and the way back must stop the pod and start
 the native server again.
 
+Two projects are the official Laravel starters for Go and Rust, each cloned at
+a pinned commit by `scripts/testing/linux-code-bench/compiled-tree.sh`, on
+PostgreSQL 18 and Redis 8. `benchgo` is a bare clone with no `.env`, which the
+first start writes. `benchrust` carries the `DATABASE_URL` its creation writes
+and a native row for the entry to copy. `compiled.sh` enters each into the
+Container mode and waits for the readiness the project page polls. It then
+runs the migrations in the pod and fails unless the home page answers 200 and
+the framework's own clients write and read a row and a Redis list. An edit
+must show only after an explicit start compiles it, and the row written in the
+pod must be in the native database after the return. On the hosted runners the
+first build took 46 to 77 seconds for Go and 103 to 165 seconds for Rust, and the build
+after an edit one to four seconds.
+
+The bench creates the native database of `benchgo` before the entry: the copy
+refuses a native instance that runs without the database the `.env` names. The
+starter's `.env` also logs in as `postgres`, a role the native instances do not
+have, and the bench prints that login without judging it.
+
 ## Ouverture du portail par #193
 
 Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.
