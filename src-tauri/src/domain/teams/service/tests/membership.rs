@@ -148,3 +148,90 @@ async fn role_only_demotion_preserves_the_name_and_rotates_the_data_key() {
     assert_eq!(saved.role, TeamRole::Member);
     pool.close().await;
 }
+
+/// Between two admins the founder invited, neither removes nor demotes the other, and a
+/// refused change leaves the team as it was. The founder decides.
+#[tokio::test]
+async fn only_a_senior_admin_removes_or_demotes_an_admin() {
+    let (_dir, pool, team, founder) = team_on_disk().await;
+    let founder = TeamService::with_key(pool.clone(), founder);
+    let secret = crypto::test_helpers::generate_secret_key();
+    founder
+        .add_member(
+            &team,
+            &derive_public_key(&secret).unwrap(),
+            &signing_identity_of(&secret),
+            "Equal",
+            TeamRole::Admin,
+        )
+        .await
+        .unwrap();
+    let equal = TeamService::with_key(pool.clone(), secret);
+    let target = add_test_member(&founder, &team, TeamRole::Admin).await;
+    let junior = add_test_member(&equal, &team, TeamRole::Admin).await;
+    let before = founder.get_team_payload(&team).await.unwrap().version;
+
+    let is_refused = |error: Option<TeamError>| matches!(error, Some(TeamError::NotSeniorAdmin(name)) if name == "Member");
+    assert!(is_refused(equal.remove_member(&team, &target).await.err()));
+    let demoted = equal.update_member_role(&team, &target, TeamRole::Member);
+    assert!(is_refused(demoted.await.err()));
+    let after = founder.get_team_payload(&team).await.unwrap().version;
+    assert_eq!(after, before);
+
+    // An admin they invited themself is theirs to remove, and a renaming ends no role.
+    equal.remove_member(&team, &junior).await.unwrap();
+    equal
+        .update_member(&team, &target, "Renamed", TeamRole::Admin)
+        .await
+        .unwrap();
+    founder.remove_member(&team, &target).await.unwrap();
+    let members = founder
+        .get_team_payload(&team)
+        .await
+        .unwrap()
+        .payload
+        .members;
+    assert!(members.iter().all(|m| m.public_key != target));
+    pool.close().await;
+}
+
+/// An identity belongs to one key: the control plane would refuse the second admission.
+#[tokio::test]
+async fn a_second_key_cannot_be_admitted_under_a_members_identity() {
+    let (_dir, pool, team, secret) = team_on_disk().await;
+    let service = TeamService::with_key(pool.clone(), secret.clone());
+    let other = derive_public_key(&crypto::test_helpers::generate_secret_key()).unwrap();
+    let refused = service
+        .add_member(
+            &team,
+            &other,
+            &signing_identity_of(&secret),
+            "Twin",
+            TeamRole::Member,
+        )
+        .await;
+    assert!(matches!(refused, Err(TeamError::MemberAlreadyExists(_))));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_joined_team_is_pinned_to_the_genesis_it_was_received_with() {
+    let (_dir, pool, team, secret) = team_on_disk().await;
+    let service = TeamService::with_key(pool.clone(), secret);
+    let sent = service.repo.get_by_id(&team).await.unwrap();
+    let blob = sent.encrypted_blob.unwrap();
+
+    let version = service.save_joined_team("joined", &blob).await.unwrap();
+    let saved = service.repo.get_by_id("joined").await.unwrap();
+    assert_eq!(saved.trusted_genesis_hash, sent.trusted_genesis_hash);
+    assert_eq!(
+        service.get_team_payload("joined").await.unwrap().version,
+        version
+    );
+
+    // A team addressed to someone else is not saved.
+    let stranger = TeamService::with_key(pool.clone(), crypto::test_helpers::generate_secret_key());
+    assert!(stranger.save_joined_team("other", &blob).await.is_err());
+    assert!(!service.repo.exists("other").await.unwrap());
+    pool.close().await;
+}

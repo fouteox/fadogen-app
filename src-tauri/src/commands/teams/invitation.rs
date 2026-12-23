@@ -1,15 +1,12 @@
 //! Tauri commands for team invitation ceremony.
 
-use std::time::Instant;
-
-use super::{maybe_broadcast, service_with_key, sync_not_active_error};
+use super::{maybe_broadcast, service_and_key, service_with_key, sync_not_active_error};
 use crate::AppState;
 use crate::domain::identity;
 use crate::domain::teams::crypto;
-use crate::domain::teams::envelope;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::invite::{
-    self, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
+    self, INVITE_TIMEOUT_SECS, JoinIdentity, JoinOffer, JoinResponse,
 };
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::domain::teams::service::TeamService;
@@ -58,17 +55,7 @@ pub async fn create_invitation(
 
     let code = invite::generate_invite_code(&endpoint_id, &invite_id_bytes);
 
-    pending.write().await.insert(
-        invite_id_hex.clone(),
-        PendingInvitation {
-            team_id,
-            join_request: None,
-            response_sender: None,
-            joiner_endpoint_id: None,
-            created_at: Instant::now(),
-            expected_sas: None,
-        },
-    );
+    pending.open(&invite_id_hex, team_id);
 
     Ok(CreatedInvitation {
         code,
@@ -78,7 +65,7 @@ pub async fn create_invitation(
 }
 
 /// Confirms an invitation after verifying the 6-digit SAS (admin side).
-/// On code mismatch, the invitation stays in the HashMap so the admin can retry.
+/// On code mismatch, the invitation stays pending so the admin can retry.
 #[tauri::command]
 pub async fn confirm_invitation(
     invite_id: String,
@@ -94,41 +81,7 @@ pub async fn confirm_invitation(
         let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
         sync.pending_invitations().clone()
     };
-
-    // Phase 1: validate without removing. The expected SAS was computed by the
-    // invite handler from THIS connection's QUIC channel binding, so comparing
-    // against it (not a recomputation) ties the human-verified code to the
-    // authenticated channel, a man-in-the-middle's channel yields a different SAS.
-    {
-        let map = pending.read().await;
-        let invitation = map
-            .get(&invite_id)
-            .ok_or_else(|| TeamError::Invitation("Unknown invitation".into()))?;
-
-        let expected_code = invitation
-            .expected_sas
-            .as_deref()
-            .ok_or_else(|| TeamError::Invitation("No join request received yet".into()))?;
-
-        if !crypto::constant_time_eq(&code, expected_code) {
-            return Err(TeamError::Invitation("Verification code mismatch".into()).into());
-        }
-    }
-
-    // Phase 2: code correct → remove and process
-    let invitation = pending
-        .write()
-        .await
-        .remove(&invite_id)
-        .ok_or_else(|| TeamError::Invitation("Invitation disappeared".into()))?;
-
-    let join_request = invitation
-        .join_request
-        .ok_or_else(|| TeamError::Invitation("No join request received yet".into()))?;
-
-    let response_sender = invitation
-        .response_sender
-        .ok_or_else(|| TeamError::Invitation("No response channel available".into()))?;
+    let invitation = pending.confirm(&invite_id, &code)?;
 
     let service = service_with_key(&state)?;
     let decrypted = service.get_team_payload(&invitation.team_id).await?;
@@ -137,9 +90,9 @@ pub async fn confirm_invitation(
     let (member, (blob_content, version)) = service
         .add_member(
             &invitation.team_id,
-            &join_request.age_public_key,
-            &join_request.signing_identity,
-            &join_request.display_name,
+            &invitation.identity.age_public_key,
+            &invitation.identity.signing_identity,
+            &invitation.identity.display_name,
             TeamRole::Member,
         )
         .await?;
@@ -152,17 +105,18 @@ pub async fn confirm_invitation(
     )
     .await;
 
-    let _ = response_sender.send(JoinResponse::Accepted {
+    let _ = invitation.response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
         blob: blob_content,
         topic_id,
     });
 
-    if let Some(ref node_id) = invitation.joiner_endpoint_id {
-        let peer_repo = PeerRepository::new(state.db.clone());
-        if let Err(e) = peer_repo.upsert_peer(&invitation.team_id, node_id).await {
-            log::warn!("[Invite] Failed to save joiner peer: {}", e);
-        }
+    let peer_repo = PeerRepository::new(state.db.clone());
+    if let Err(e) = peer_repo
+        .upsert_peer(&invitation.team_id, &invitation.endpoint_id)
+        .await
+    {
+        log::warn!("[Invite] Failed to save joiner peer: {}", e);
     }
 
     broadcast?;
@@ -175,33 +129,19 @@ pub async fn cancel_invitation(invite_id: String, state: State<'_, AppState>) ->
     let sync_guard = state.sync.read().await;
     let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
 
-    if let Some(invitation) = sync.pending_invitations().write().await.remove(&invite_id)
-        && let Some(sender) = invitation.response_sender
-    {
-        let _ = sender.send(JoinResponse::Rejected {
-            reason: "Invitation cancelled by admin".into(),
-        });
-    }
-
+    sync.pending_invitations().cancel(&invite_id);
     Ok(())
 }
 
-/// Result type for the join_team command, returned to frontend.
-#[derive(Serialize, Clone, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct JoinTeamResult {
-    pub verification_code: String,
-}
-
-/// Joins a team using a compact invitation code (invitee side).
-/// This command is long-running: it connects to the admin, sends a join request,
-/// then waits for the admin's decision.
+/// Asks to join a team using a compact invitation code (invitee side), and returns the id
+/// of the team received, which [`confirm_join`] joins.
+/// This command is long-running: it connects to the admin, then waits for their decision.
 #[tauri::command]
 pub async fn join_team(
     invite_code: String,
     display_name: String,
     state: State<'_, AppState>,
-) -> Result<JoinTeamResult> {
+) -> Result<String> {
     let code_data = invite::parse_invite_code(&invite_code)?;
 
     let endpoint = {
@@ -211,94 +151,39 @@ pub async fn join_team(
     };
 
     let secret_key = identity::service::require_private_key()?;
-    let public_key = identity::service::derive_public_key(&secret_key)?;
-
-    // Control-plane signing identity, pinned by the admin for this member (the public
-    // half of the same keypair the control plane signs ops with).
-    let signing_identity = crypto::verifying_key_to_base64(
-        &TeamService::signing_keypair_from_secret(&secret_key)?.verifying_key(),
-    );
-
-    let invite_id_hex = hex::encode(code_data.invite_id);
-
-    let request = JoinRequest {
-        age_public_key: public_key,
-        signing_identity,
-        invite_id: invite_id_hex,
+    let identity = JoinIdentity {
+        age_public_key: identity::service::derive_public_key(&secret_key)?,
+        // Control-plane signing identity, pinned by the admin for this member (the public
+        // half of the same keypair the control plane signs ops with).
+        signing_identity: crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&secret_key)?.verifying_key(),
+        ),
         display_name,
     };
 
-    // The iroh QUIC connect/stream/framing ceremony lives in the domain; the command
-    // supplies the request and surfaces the channel-bound SAS (via the callback) the
-    // instant both peers can compute it, then reuses it for the result.
     let emitter = &state.emitter;
-    let (response, verification_code) =
-        invite::request_join(&endpoint, code_data.node_id, &request, |sas| {
-            emitter.emit_serialized(
-                events::INVITE_VERIFICATION_CODE,
-                &typed_events::InviteVerificationCode {
-                    code: sas.to_string(),
-                    timeout_secs: INVITE_TIMEOUT_SECS,
-                },
-            );
-        })
-        .await?;
-
-    let admin_node_id_str = code_data.node_id.to_string();
+    let response = invite::request_join(&endpoint, &code_data, &identity, |sas, timeout_secs| {
+        emitter.emit_serialized(
+            events::INVITE_VERIFICATION_CODE,
+            &typed_events::InviteVerificationCode {
+                code: sas.to_string(),
+                timeout_secs,
+            },
+        );
+    })
+    .await?;
 
     match response {
         JoinResponse::Accepted {
             team_id,
             blob,
             topic_id,
-        } => {
-            let service = TeamService::new(state.db.clone());
-
-            // First-contact TOFU: the blob arrived over the SAS-authenticated QUIC
-            // channel, so derive its genesis op hash and pin it as the control-plane
-            // anchor ([`peek_genesis`]), then FULLY verify the blob against that anchor
-            // (mandatory, a blob we cannot authenticate must not be joined). Its version
-            // seeds the sync tracker.
-            let genesis_hash = envelope::peek_genesis(&blob, &secret_key)?;
-            let blob_version =
-                envelope::decrypt_team_blob(&blob, &secret_key, &genesis_hash)?.version;
-
-            service
-                .save_joined_team(&team_id, &blob, &genesis_hash)
-                .await?;
-
-            let peer_repo = PeerRepository::new(state.db.clone());
-            if let Err(e) = peer_repo.upsert_peer(&team_id, &admin_node_id_str).await {
-                log::warn!("[Invite] Failed to save admin peer: {}", e);
-            }
-
-            if !topic_id.is_empty() {
-                let sync_guard = state.sync.read().await;
-                if let Some(sync) = sync_guard.as_ref()
-                    && let Err(e) = sync
-                        .on_team_joined(
-                            emitter,
-                            &state.db,
-                            &team_id,
-                            &topic_id,
-                            blob_version,
-                            &secret_key,
-                        )
-                        .await
-                {
-                    log::warn!("[Invite] Failed to sync joined team {}: {}", team_id, e);
-                }
-            }
-
-            emitter.emit_serialized(
-                events::INVITE_JOIN_ACCEPTED,
-                &typed_events::InviteJoinAccepted {
-                    team_id: team_id.clone(),
-                },
-            );
-
-            Ok(JoinTeamResult { verification_code })
-        }
+        } => Ok(state.join_offers.hold(JoinOffer {
+            team_id,
+            blob,
+            topic_id,
+            admin_endpoint_id: code_data.node_id.to_string(),
+        })),
         JoinResponse::Rejected { reason } => {
             emitter.emit_serialized(
                 events::INVITE_JOIN_REJECTED,
@@ -310,4 +195,42 @@ pub async fn join_team(
             Err(TeamError::Invitation(format!("Invitation rejected: {}", reason)).into())
         }
     }
+}
+
+/// Joins the team [`join_team`] received, once the user confirms that the admin who
+/// invited them accepted their code. Returns the id of the team.
+#[tauri::command]
+pub async fn confirm_join(offer_id: String, state: State<'_, AppState>) -> Result<String> {
+    let offer = state
+        .join_offers
+        .take(&offer_id)
+        .ok_or_else(|| TeamError::Invitation("Unknown invitation".into()))?;
+    let team_id = offer.team_id;
+    let (service, secret_key) = service_and_key(&state)?;
+    let blob_version = service.save_joined_team(&team_id, &offer.blob).await?;
+
+    let peer_repo = PeerRepository::new(state.db.clone());
+    if let Err(e) = peer_repo
+        .upsert_peer(&team_id, &offer.admin_endpoint_id)
+        .await
+    {
+        log::warn!("[Invite] Failed to save admin peer: {}", e);
+    }
+
+    if !offer.topic_id.is_empty()
+        && let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync
+            .on_team_joined(
+                &state.emitter,
+                &state.db,
+                &team_id,
+                &offer.topic_id,
+                blob_version,
+                &secret_key,
+            )
+            .await
+    {
+        log::warn!("[Invite] Failed to sync joined team {}: {}", team_id, e);
+    }
+    Ok(team_id)
 }

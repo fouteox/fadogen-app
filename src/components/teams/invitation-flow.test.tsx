@@ -6,7 +6,6 @@ import {
   mockCommands,
   type CreatedInvitation,
   type InviteJoinRequest,
-  type JoinTeamResult,
   type AppError,
 } from "@/bindings";
 import { mockPlugins } from "@/test/plugins";
@@ -67,6 +66,27 @@ test("expired invitations cannot be copied and can be replaced without closing t
   expect(closed).toEqual([false]);
 });
 
+test("an invitation whose device left is over, before or after its request", async () => {
+  for (const requested of [false, true]) {
+    mockCommands({ createInvitation: () => invitation });
+    await admin();
+    await screen.findByRole("textbox", { name: "Invitation code" });
+    if (requested) {
+      await act(async () => events.inviteJoinRequestReceived.emit(request));
+      await screen.findByText(/Camille wants/);
+    }
+    await act(async () => events.inviteAbandoned.emit({ inviteId: "another" }));
+    expect(screen.queryByRole("alert") === null).toBe(true);
+    await act(async () => events.inviteAbandoned.emit({ inviteId: "demo" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The device that used this invitation left. Please generate a new one.",
+    );
+    expect(screen.queryByRole("button", { name: "Verify" }) === null).toBe(true);
+    expect(button("Generate invitation code").hasAttribute("disabled")).toBe(false);
+    cleanup();
+  }
+});
+
 test("a matching request switches to verification and acceptance closes without cancellation", async () => {
   const { calls } = mockCommands({
     createInvitation: () => invitation,
@@ -90,15 +110,18 @@ test("a matching request switches to verification and acceptance closes without 
     { command: "confirmInvitation", args: { inviteId: "demo", code: "123456" } },
   ];
   await waitFor(() => expect(calls).toEqual(accepted));
-  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  const close = await screen.findByRole("button", { name: "Close" });
+  expect(screen.getByRole("status").textContent).toContain("Tell them you accepted their code");
+  fireEvent.click(close);
   expect(closed).toEqual([false]);
   expect(calls).toEqual(accepted);
 });
 
-async function joiner() {
-  const pending = Promise.withResolvers<JoinTeamResult>();
+async function joiner(confirmJoin: () => string = () => "studio") {
+  const pending = Promise.withResolvers<string>();
   const { calls } = mockCommands({
     joinTeam: () => pending.promise,
+    confirmJoin,
     selectTeam: () => null,
   });
   const client = testQueryClient();
@@ -127,17 +150,45 @@ async function joiner() {
   return { calls, closed, pending };
 }
 
-test("selecting a joined team waits until the successful result is dismissed", async () => {
+test("a received team is joined once the admin is said to have accepted the code", async () => {
   const { calls, closed, pending } = await joiner();
-  await act(async () => {
-    await events.inviteJoinAccepted.emit({ teamId: "studio" });
-    pending.resolve({ verificationCode: "123456" });
-  });
+  await act(async () => pending.resolve("offer"));
+  // The code stays in sight, and nothing is joined yet.
+  const accepted = await screen.findByRole("button", { name: "The admin accepted my code" });
+  expect(screen.getByText("123456").textContent).toBe("123456");
   expect(calls.length).toBe(1);
+
+  fireEvent.click(accepted);
   fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-  await waitFor(() => expect(calls[1]).toEqual({ command: "selectTeam", args: { id: "studio" } }));
+  await waitFor(() =>
+    expect(calls.slice(1)).toEqual([
+      { command: "confirmJoin", args: { offerId: "offer" } },
+      { command: "selectTeam", args: { id: "studio" } },
+    ]),
+  );
   expect(closed).toEqual([false]);
 });
+
+test("a received team the admin knows nothing about is never joined", async () => {
+  const { calls, closed, pending } = await joiner();
+  await act(async () => pending.resolve("offer"));
+  await screen.findByRole("button", { name: "The admin accepted my code" });
+  fireEvent.click(button("Cancel"));
+  expect(closed).toEqual([false]);
+  expect(calls.length).toBe(1);
+});
+
+test("a team that cannot be joined returns to the invitation with the reason", async () => {
+  const { pending } = await joiner(() => {
+    throw new Error("Unreadable team");
+  });
+  mockPlugins({ "plugin:log|log": () => {} });
+  await act(async () => pending.resolve("offer"));
+  fireEvent.click(await screen.findByRole("button", { name: "The admin accepted my code" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Unreadable team");
+  expect(button("Join").hasAttribute("disabled")).toBe(false);
+});
+
 test("a refusal keeps the reason and the editable invitation", async () => {
   const { pending } = await joiner();
   mockPlugins({ "plugin:log|log": () => {} });

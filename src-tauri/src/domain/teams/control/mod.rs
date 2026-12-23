@@ -21,7 +21,7 @@
 //! (`KeyChainEntry`/`verify_key_chain`/`trusted_verifying_key` removed). The fold
 //! authorizes each op in its CAUSAL context and resolves conflicting concurrent
 //! branches with REMOVE-WINS (a removed member's concurrent ops are invalidated, with
-//! cascade; mutual removals resolve by author seniority); the listener derives
+//! cascade; an admin is only revoked by one strictly senior); the listener derives
 //! eviction, the merge signing key, and the fork-authority gate
 //! (`listener::fork_authority`) from it, an eclipsed peer re-converges onto the
 //! survivor's branch on reconnect, so a capture is transient (§7, C1).

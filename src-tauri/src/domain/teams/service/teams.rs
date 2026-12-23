@@ -235,21 +235,21 @@ impl TeamService {
         }
     }
 
-    /// Saves a team received via an invitation (invitee side). `genesis_hash` pins the
-    /// control-plane TOFU anchor (the founder's genesis op, derived by the caller from
-    /// the authenticated invite blob via [`envelope::peek_genesis`]); it is the sole,
-    /// mandatory anchor, without it the team could not be authenticated.
-    pub async fn save_joined_team(
-        &self,
-        team_id: &str,
-        blob: &str,
-        genesis_hash: &str,
-    ) -> Result<()> {
+    /// Saves a team received via an invitation (invitee side), once its user has confirmed
+    /// that it comes from the admin who invited them, and returns its version. That
+    /// confirmation is what the trust on first use rests on: the hash of the blob's
+    /// genesis op ([`envelope::peek_genesis`]) is pinned as the control-plane anchor, and
+    /// the blob is then fully verified against it.
+    pub async fn save_joined_team(&self, team_id: &str, blob: &str) -> Result<u64> {
+        let secret_key = self.require_key()?;
+        let genesis_hash = envelope::peek_genesis(blob, &secret_key)?;
+        let version = envelope::decrypt_team_blob(blob, &secret_key, &genesis_hash)?.version;
         let now = crate::infra::now_rfc3339();
         self.repo
-            .create_with_id(team_id, &now, &now, Some(blob), Some(genesis_hash))
+            .create_with_id(team_id, &now, &now, Some(blob), Some(&genesis_hash))
             .await?;
-        self.repo.select_if_none(team_id).await
+        self.repo.select_if_none(team_id).await?;
+        Ok(version)
     }
 
     fn build_team(&self, row: crate::domain::teams::model::TeamRow) -> Result<Team> {

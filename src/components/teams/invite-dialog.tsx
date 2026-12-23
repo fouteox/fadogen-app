@@ -48,6 +48,9 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   const { hasCopied, copy, reset } = useCopyToClipboard();
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
+  // The device that used the invitation left: it serves no other.
+  const [isAbandoned, setIsAbandoned] = useState(false);
+  const isOver = isExpired || isAbandoned;
 
   const generateMutation = useCreateInvitation();
   const verifyMutation = useConfirmInvitation();
@@ -60,6 +63,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
     setInviteCode("");
     setInviteId(null);
     setDeadline(null);
+    setIsAbandoned(false);
     setError(null);
     setJoinerName("");
     setCode("");
@@ -68,28 +72,36 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   });
 
   useEffect(() => {
-    if (!open || !inviteId || step !== "generate" || isExpired) return;
+    if (!open || !inviteId || isExpired) return;
 
     let cancelled = false;
-    let unlisten: UnlistenFn | undefined;
-    events.inviteJoinRequestReceived
-      .listen((event) => {
-        if (!cancelled && event.payload.inviteId === inviteId) {
-          setJoinerName(event.payload.displayName);
-          setStep("verify");
-          setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
-        }
-      })
-      .then((fn) => {
+    const unlisteners: UnlistenFn[] = [];
+    const register = (promise: Promise<UnlistenFn>) => {
+      promise.then((fn) => {
         if (cancelled) fn();
-        else unlisten = fn;
+        else unlisteners.push(fn);
       });
+    };
+
+    register(
+      events.inviteJoinRequestReceived.listen((event) => {
+        if (cancelled || event.payload.inviteId !== inviteId) return;
+        setJoinerName(event.payload.displayName);
+        setStep("verify");
+        setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
+      }),
+    );
+    register(
+      events.inviteAbandoned.listen((event) => {
+        if (!cancelled && event.payload.inviteId === inviteId) setIsAbandoned(true);
+      }),
+    );
 
     return () => {
       cancelled = true;
-      unlisten?.();
+      for (const fn of unlisteners) fn();
     };
-  }, [open, inviteId, step, isExpired]);
+  }, [open, inviteId, isExpired]);
 
   function stepDescription(): string {
     switch (step) {
@@ -126,6 +138,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
     setCode("");
     setJoinerName("");
     setDeadline(null);
+    setIsAbandoned(false);
     setStep("generate");
     setError(null);
     generateMutation.mutate(teamId, {
@@ -144,7 +157,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
 
   const handleVerify = (codeValue?: string) => {
     const finalCode = codeValue ?? code;
-    if (isLoading || isExpired || !inviteId || finalCode.length !== 6) return;
+    if (isLoading || isOver || !inviteId || finalCode.length !== 6) return;
     setError(null);
     verifyMutation.mutate(
       { inviteId, code: finalCode },
@@ -191,7 +204,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
             </Button>
           )}
 
-          {step === "generate" && inviteCode && !isExpired && (
+          {step === "generate" && inviteCode && !isOver && (
             <>
               <div className="flex gap-2">
                 <Input
@@ -218,7 +231,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
             </>
           )}
 
-          {step === "verify" && !isExpired && (
+          {step === "verify" && !isOver && (
             <>
               <div className="flex flex-col items-center gap-2">
                 <Label htmlFor="invite-code" id="invite-code-label">
@@ -248,10 +261,12 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
             </>
           )}
 
-          {(step === "generate" || step === "verify") && isExpired && (
+          {(step === "generate" || step === "verify") && isOver && (
             <>
               <p role="alert" className="text-sm text-destructive">
-                {t("Invitation expired. Please generate a new one.")}
+                {isAbandoned
+                  ? t("The device that used this invitation left. Please generate a new one.")
+                  : t("Invitation expired. Please generate a new one.")}
               </p>
               <Button disabled={isLoading} onClick={handleGenerate}>
                 {t("Generate invitation code")}
@@ -261,7 +276,10 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
 
           {step === "result" && (
             <p role="status" className="text-sm text-muted-foreground">
-              {t("{{name}} has been added as a member.", { name: joinerName })}
+              {t(
+                "{{name}} has been added as a member. Tell them you accepted their code: they need it to finish joining.",
+                { name: joinerName },
+              )}
             </p>
           )}
 
@@ -276,7 +294,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
               <Button variant="outline" onClick={handleClose} disabled={isLoading}>
                 {t("Cancel")}
               </Button>
-              {step === "verify" && !isExpired && (
+              {step === "verify" && !isOver && (
                 <Button onClick={() => handleVerify()} disabled={isLoading || code.length !== 6}>
                   {isLoading ? (
                     <>

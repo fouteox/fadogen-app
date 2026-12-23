@@ -34,7 +34,7 @@ fn fork_authority_classifies_the_control_plane_fork() {
 /// THE #4 (eclipse / anti-rollback) regression test, C1, reframed from the
 /// retired standalone-decrypt `eclipse_4` test (§2: a never-informed peer CANNOT
 /// reject the forged branch; what must hold is RECOVERY). A victim eclipsed onto
-/// the removed founder's forged branch, upon receiving the survivor's branch,
+/// the removed admin's forged branch, upon receiving the survivor's branch,
 /// re-converges onto it: remove-wins invalidates the attacker's post-removal ops,
 /// the re-injected admin and his accomplice disappear, the data key is the
 /// survivor's, and once recovered, no replay or extension of the forged branch
@@ -98,7 +98,7 @@ fn eclipse_recovery_reconverges_onto_the_survivors_branch() {
 /// An eclipsed ADMIN recovers through the signed merge: [`build_merged_blob`]
 /// unions the two logs, signs with the surviving branch's key, and, because the
 /// data-plane member list drives the age RECIPIENTS, must align that list with
-/// the folded authority: the removed founder and his forged accomplice are
+/// the folded authority: the removed admin and his forged accomplice are
 /// excluded from the merged blob and can no longer decrypt it.
 #[test]
 fn recovering_admin_merge_excludes_the_forged_members() {

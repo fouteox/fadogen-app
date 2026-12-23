@@ -273,6 +273,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::teams::confirm_invitation,
             crate::commands::teams::cancel_invitation,
             crate::commands::teams::join_team,
+            crate::commands::teams::confirm_join,
             crate::commands::teams::get_sync_node_id,
             crate::commands::teams::get_team_sync_status,
         ])
@@ -284,7 +285,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::TeamEvicted,
             ev::InviteJoinRequest,
             ev::InviteVerificationCode,
-            ev::InviteJoinAccepted,
+            ev::InviteAbandoned,
             ev::InviteJoinRejected,
             ev::TunnelStateChanged,
             ev::ProjectCreated,

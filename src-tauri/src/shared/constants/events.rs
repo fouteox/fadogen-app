@@ -35,8 +35,8 @@ pub const TEAM_PEER_DISCONNECTED: &str = "team:peer-disconnected";
 
 pub const INVITE_JOIN_REQUEST: &str = "invite:join-request-received";
 pub const INVITE_VERIFICATION_CODE: &str = "invite:verification-code";
-pub const INVITE_JOIN_ACCEPTED: &str = "invite:join-accepted";
 pub const INVITE_JOIN_REJECTED: &str = "invite:join-rejected";
+pub const INVITE_ABANDONED: &str = "invite:abandoned";
 
 pub const TEAM_EVICTED: &str = "team:evicted";
 pub const PERSONAL_BLOB_UPDATED: &str = "personal:blob-updated";

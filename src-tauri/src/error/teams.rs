@@ -40,6 +40,11 @@ impl ErrorInfo for TeamError {
                 "Cannot remove or demote the last admin: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::NotSeniorAdmin(name) => (
+                "notSeniorAdmin",
+                "{{name}} is an admin you cannot remove or demote: only the founder can, or an admin closer to the founder in the chain of invitations",
+                ErrorArgs::Name { name: name.clone() },
+            ),
             Self::NoTeamSelected => ("noTeamSelected", "No team selected", ErrorArgs::None {}),
             Self::Invitation(d) => (
                 "invitationError",

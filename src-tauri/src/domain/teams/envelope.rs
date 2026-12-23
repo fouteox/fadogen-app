@@ -290,11 +290,11 @@ pub fn decrypt_team_blob(
     })
 }
 
-/// First-contact bootstrap of the genesis anchor: opens the (channel-authenticated)
+/// First-contact bootstrap of the genesis anchor: opens the received
 /// blob and returns the hash of its genesis op, to be pinned as `trusted_genesis`.
 ///
-/// Used only where trust comes from the transport, not a prior pin, the invitee
-/// reading an invite blob over the SAS-verified QUIC channel. Unlike
+/// Used only where trust comes from outside, not a prior pin, the invitee whose user
+/// heard from the admin that their code was accepted. Unlike
 /// [`decrypt_team_blob`] it does NOT verify the payload signature; the caller pins the
 /// returned hash and then calls `decrypt_team_blob` with it for the full verification.
 /// (Backup import does not use this, it trusts the `trusted_genesis_hash` already

@@ -19,10 +19,10 @@ import { FormError } from "@/components/ui/form-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getErrorMessage } from "@/lib/utils";
-import { useSelectTeam, useJoinTeam, useRefreshTeams } from "@/hooks/queries/use-teams";
+import { useSelectTeam, useJoinTeam, useConfirmJoin } from "@/hooks/queries/use-teams";
 import { useSettings } from "@/hooks/queries/use-settings";
 
-type Step = "input" | "connecting" | "code" | "result";
+type Step = "input" | "connecting" | "code" | "confirm" | "result";
 
 interface JoinTeamDialogProps {
   open: boolean;
@@ -36,6 +36,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const [inviteCode, setInviteCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [offerId, setOfferId] = useState<string | null>(null);
   const [joinedTeamId, setJoinedTeamId] = useState<string | null>(null);
   // The admin rejecting the join emits `inviteJoinRejected` and also rejects the
   // long-running mutation. The event carries the actual reason, so it is the
@@ -44,9 +45,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
   const { data: settings } = useSettings();
   const userName = settings?.userName;
-  const refreshTeams = useRefreshTeams();
   const selectTeam = useSelectTeam();
   const joinTeamMutation = useJoinTeam();
+  const confirmJoinMutation = useConfirmJoin();
 
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
@@ -57,9 +58,11 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     setVerificationCode("");
     setDeadline(null);
     setError(null);
+    setOfferId(null);
     setJoinedTeamId(null);
     rejectedRef.current = false;
     joinTeamMutation.reset();
+    confirmJoinMutation.reset();
   });
 
   useEffect(() => {
@@ -84,14 +87,6 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     );
 
     register(
-      events.inviteJoinAccepted.listen((event) => {
-        setJoinedTeamId(event.payload.teamId);
-        setStep("result");
-        void refreshTeams();
-      }),
-    );
-
-    register(
       events.inviteJoinRejected.listen((event) => {
         rejectedRef.current = true;
         setError(event.payload.reason);
@@ -103,7 +98,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
       cancelled = true;
       for (const fn of unlisteners) fn();
     };
-  }, [open, refreshTeams]);
+  }, [open]);
 
   function stepDescription(): string {
     switch (step) {
@@ -113,6 +108,10 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
         return t("Connecting to the team admin...");
       case "code":
         return t("Tell the admin this code so they can verify your identity.");
+      case "confirm":
+        return t(
+          "Join only once the admin tells you, in person or on a call, that their app accepted this code. If they received nothing, cancel: this answer comes from someone else.",
+        );
       case "result":
         return t("You have successfully joined the team!");
     }
@@ -126,10 +125,14 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     rejectedRef.current = false;
     setStep("connecting");
 
-    // This is a long-running command. Events will update the UI.
+    // This is a long-running command, during which events update the UI.
     joinTeamMutation.mutate(
       { inviteCode: trimmed, userName },
       {
+        onSuccess: (offer) => {
+          setOfferId(offer);
+          setStep("confirm");
+        },
         onError: (err) => {
           void logError(`Failed to join team: ${err}`);
           // A rejection event already surfaced the authoritative reason; don't
@@ -142,10 +145,27 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     );
   };
 
+  const handleConfirm = () => {
+    if (!offerId) return;
+    setError(null);
+    confirmJoinMutation.mutate(offerId, {
+      onSuccess: (teamId) => {
+        setJoinedTeamId(teamId);
+        setStep("result");
+      },
+      onError: (err) => {
+        void logError(`Failed to join team: ${err}`);
+        setError(getErrorMessage(err, t("Failed to join team")));
+        setStep("input");
+      },
+    });
+  };
+
   const isLoading = joinTeamMutation.isPending;
+  const isConfirming = confirmJoinMutation.isPending;
 
   const handleClose = () => {
-    if (isLoading && step === "connecting") return;
+    if ((isLoading && step === "connecting") || isConfirming) return;
     if (joinedTeamId) {
       selectTeam.mutate(joinedTeamId);
     }
@@ -186,15 +206,17 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
             </>
           )}
 
-          {step === "code" && !isExpired && (
+          {((step === "code" && !isExpired) || step === "confirm") && (
             <div className="flex flex-col items-center gap-3 py-4">
               <p className="text-sm text-muted-foreground">{t("Your verification code")}</p>
               <p className="text-4xl font-mono tracking-[0.5em] font-bold">{verificationCode}</p>
-              <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
-                <Spinner />
-                {t("Waiting for admin confirmation...")}
-                <span className="ml-auto font-mono tabular-nums">{formatted}</span>
-              </div>
+              {step === "code" && (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
+                  <Spinner />
+                  {t("Waiting for admin confirmation...")}
+                  <span className="ml-auto font-mono tabular-nums">{formatted}</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -222,13 +244,19 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
               <Button
                 variant="outline"
                 onClick={handleClose}
-                disabled={isLoading && step !== "code"}
+                disabled={(isLoading && step !== "code") || isConfirming}
               >
                 {t("Cancel")}
               </Button>
               {step === "input" && (
                 <Button onClick={handleJoin} disabled={!inviteCode.trim() || !userName}>
                   {t("Join")}
+                </Button>
+              )}
+              {step === "confirm" && (
+                <Button onClick={handleConfirm} disabled={isConfirming}>
+                  {isConfirming && <Spinner className="mr-2" />}
+                  {t("The admin accepted my code")}
                 </Button>
               )}
             </>

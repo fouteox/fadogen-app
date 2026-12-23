@@ -524,17 +524,22 @@ export const commands = {
 	createInvitation: (teamId: string, options?: InvokeOptions) => typedError<CreatedInvitation, AppError>(__TAURI_INVOKE("create_invitation", { teamId }, options)),
 	/**
 	 * Confirms an invitation after verifying the 6-digit SAS (admin side).
-	 * On code mismatch, the invitation stays in the HashMap so the admin can retry.
+	 * On code mismatch, the invitation stays pending so the admin can retry.
 	 */
 	confirmInvitation: (inviteId: string, code: string, options?: InvokeOptions) => typedError<TeamMember_Serialize, AppError>(__TAURI_INVOKE("confirm_invitation", { inviteId, code }, options)),
 	/** Cancels a pending invitation (admin side). */
 	cancelInvitation: (inviteId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("cancel_invitation", { inviteId }, options)),
 	/**
-	 * Joins a team using a compact invitation code (invitee side).
-	 * This command is long-running: it connects to the admin, sends a join request,
-	 * then waits for the admin's decision.
+	 * Asks to join a team using a compact invitation code (invitee side), and returns the id
+	 * of the team received, which [`confirm_join`] joins.
+	 * This command is long-running: it connects to the admin, then waits for their decision.
 	 */
-	joinTeam: (inviteCode: string, displayName: string, options?: InvokeOptions) => typedError<JoinTeamResult, AppError>(__TAURI_INVOKE("join_team", { inviteCode, displayName }, options)),
+	joinTeam: (inviteCode: string, displayName: string, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("join_team", { inviteCode, displayName }, options)),
+	/**
+	 * Joins the team [`join_team`] received, once the user confirms that the admin who
+	 * invited them accepted their code. Returns the id of the team.
+	 */
+	confirmJoin: (offerId: string, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("confirm_join", { offerId }, options)),
 	/** Returns the local iroh EndpointId, or None if sync is not running. */
 	getSyncNodeId: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("get_sync_node_id", undefined, options)),
 	/** Returns whether the team is subscribed to gossip. */
@@ -544,7 +549,7 @@ export const commands = {
 /** Events */
 export const events = {
 	appFatalError: makeEvent<AppFatalError, AppFatalError>("app:fatal-error"),
-	inviteJoinAccepted: makeEvent<InviteJoinAccepted, InviteJoinAccepted>("invite:join-accepted"),
+	inviteAbandoned: makeEvent<InviteAbandoned, InviteAbandoned>("invite:abandoned"),
 	inviteJoinRejected: makeEvent<InviteJoinRejected, InviteJoinRejected>("invite:join-rejected"),
 	inviteJoinRequestReceived: makeEvent<InviteJoinRequest, InviteJoinRequest>("invite:join-request-received"),
 	inviteVerificationCode: makeEvent<InviteVerificationCode, InviteVerificationCode>("invite:verification-code"),
@@ -1323,8 +1328,8 @@ export type Integration_Serialize = {
 	rotation: RotationStatus | null,
 };
 
-export type InviteJoinAccepted = {
-	teamId: string,
+export type InviteAbandoned = {
+	inviteId: string,
 };
 
 export type InviteJoinRejected = {
@@ -1341,11 +1346,6 @@ export type InviteJoinRequest = {
 export type InviteVerificationCode = {
 	code: string,
 	timeoutSecs: number,
-};
-
-/**  Result type for the join_team command, returned to frontend. */
-export type JoinTeamResult = {
-	verificationCode: string,
 };
 
 export type JsPackageManager = "npm" | "pnpm" | "yarn" | "bun";
@@ -4071,7 +4071,8 @@ export type MockCommandHandlers = {
     createInvitation: (args: { teamId: string }) => CreatedInvitation | Promise<CreatedInvitation>,
     confirmInvitation: (args: { inviteId: string; code: string }) => TeamMember_Serialize | Promise<TeamMember_Serialize>,
     cancelInvitation: (args: { inviteId: string }) => null | Promise<null>,
-    joinTeam: (args: { inviteCode: string; displayName: string }) => JoinTeamResult | Promise<JoinTeamResult>,
+    joinTeam: (args: { inviteCode: string; displayName: string }) => string | Promise<string>,
+    confirmJoin: (args: { offerId: string }) => string | Promise<string>,
     getSyncNodeId: () => string | null | Promise<string | null>,
     getTeamSyncStatus: () => boolean | Promise<boolean>,
 };
@@ -4372,6 +4373,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "confirm_invitation": calls.push({ command: "confirmInvitation", args }); return mockCommandHandler(mockHandlers.confirmInvitation, "confirm_invitation", args);
             case "cancel_invitation": calls.push({ command: "cancelInvitation", args }); return mockCommandHandler(mockHandlers.cancelInvitation, "cancel_invitation", args);
             case "join_team": calls.push({ command: "joinTeam", args }); return mockCommandHandler(mockHandlers.joinTeam, "join_team", args);
+            case "confirm_join": calls.push({ command: "confirmJoin", args }); return mockCommandHandler(mockHandlers.confirmJoin, "confirm_join", args);
             case "get_sync_node_id": calls.push({ command: "getSyncNodeId", args }); return mockCommandHandler(mockHandlers.getSyncNodeId, "get_sync_node_id", args);
             case "get_team_sync_status": calls.push({ command: "getTeamSyncStatus", args }); return mockCommandHandler(mockHandlers.getTeamSyncStatus, "get_team_sync_status", args);
             default:

@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createTeam as apiCreateTeam,
@@ -10,6 +9,7 @@ import {
   createInvitation as apiCreateInvitation,
   confirmInvitation as apiConfirmInvitation,
   joinTeam as apiJoinTeam,
+  confirmJoin as apiConfirmJoin,
   acknowledgeCredentialRotation as apiAcknowledgeCredentialRotation,
 } from "@/lib/api";
 import { teamQueries } from "@/lib/queries/teams";
@@ -161,21 +161,19 @@ export function useConfirmInvitation() {
 }
 
 export function useJoinTeam() {
-  const queryClient = useQueryClient();
-
   return useMutation({
     mutationFn: ({ inviteCode, userName }: { inviteCode: string; userName: string }) =>
       apiJoinTeam(inviteCode, userName),
+  });
+}
+
+export function useConfirmJoin() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (offerId: string) => apiConfirmJoin(offerId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: teamKeys.all });
     },
   });
-}
-
-export function useRefreshTeams() {
-  const queryClient = useQueryClient();
-  return useCallback(
-    () => queryClient.invalidateQueries({ queryKey: teamKeys.all }),
-    [queryClient],
-  );
 }
