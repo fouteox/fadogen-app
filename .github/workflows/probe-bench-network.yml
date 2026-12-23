@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,3 +45,11 @@ jobs:
           SH
           sg incus-admin -c 'incus file push /tmp/guest.sh probe/root/guest.sh'
           echo '@@ guest'; sg incus-admin -c 'incus exec probe -- sh /root/guest.sh'
+      - name: Debug
+        if: always()
+        run: |
+          ps axww | grep [d]nsmasq; sudo cat /var/lib/incus/networks/incusbr0/dnsmasq.raw; echo; sudo ss -ulnp | grep dnsmasq || true
+          gw=$(ip -4 -o addr show incusbr0 | awk '{print $4}' | cut -d/ -f1)
+          up=$(awk '$1=="nameserver"{print $2}' /run/systemd/resolve/resolv.conf | head -1)
+          command -v dig; echo "via bridge"; dig +time=3 +tries=1 @$gw api.github.com || true; echo "direct"; dig +time=3 +tries=1 @$up api.github.com || true
+          sudo dmesg | grep -i apparmor | tail -20; sudo journalctl --no-pager -t dnsmasq -u incus | tail -20; sudo cat /var/log/incus/*dnsmasq* | tail -20 || true
