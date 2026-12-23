@@ -102,7 +102,9 @@ qu'à une autorité Fadogen. Sous macOS, aucun runner ne peut répondre : le dro
 domaine User revient au propriétaire de la session, dont le mot de passe n'est ni publié ni
 réinitialisable. Le build `webdriver` y laisse donc cette confiance à un vrai utilisateur, et la
 suite vérifie que l'app rapporte l'autorité comme encore à installer : la confiance macOS n'a
-aucune preuve de bout en bout.
+aucune preuve de bout en bout. Sous Linux, le build `webdriver` n'ouvre le Proxy local que sur
+`127.0.0.1` : certains runners tiennent déjà `127.0.0.2:443` pour le proxy de GitHub, que la suite
+laisse en place.
 
 ## Fichiers générés
 

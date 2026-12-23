@@ -183,6 +183,23 @@ fn global_block(content: &str) -> &str {
         .unwrap_or_else(|| panic!("no global block: {content}"))
 }
 
+/// The end-to-end build narrows the listener on Linux; the shipped one must
+/// keep Caddy's own, which a pod joins through the host gateway.
+#[test]
+#[cfg(not(feature = "webdriver"))]
+fn the_shipped_proxy_listens_on_every_address() {
+    let content = build_main_caddyfile_content(
+        CERT,
+        KEY,
+        &SERVER,
+        &native_targets(),
+        &mailpit_block(),
+        ADMIN_SOCKET,
+    );
+
+    assert!(!content.contains("default_bind"), "{content}");
+}
+
 #[test]
 fn the_admin_api_listens_on_the_private_socket_only() {
     // A pod reaches a TCP port of the host through its gateway, and a

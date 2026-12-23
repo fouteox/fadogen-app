@@ -51,6 +51,18 @@ pub fn shared_service_host(subdomain: &str) -> String {
 /// it: a visitor would look for the site on their own machine.
 const LOCALHOST_ALTERNATIVE: &str = r#"header Alt-Svc `h3="localhost:443"; ma=2592000; persist=1`"#;
 
+/// Where the Proxy local listens: every address, Caddy's own default.
+#[cfg(not(all(feature = "webdriver", target_os = "linux")))]
+const LISTENER: &str = "";
+
+/// Some hosted Linux runners hold `127.0.0.2:443` for a proxy of their own,
+/// which refuses port 443 on every address to anyone else. The end-to-end
+/// suite joins the Proxy local on `127.0.0.1`, so its build listens there
+/// alone and leaves the runner's proxy in place. A shipped build never carries
+/// the feature, `src-tauri/src/app/mod.rs` refusing it out of debug.
+#[cfg(all(feature = "webdriver", target_os = "linux"))]
+const LISTENER: &str = "\n    default_bind 127.0.0.1";
+
 /// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
 fn generate_reverse_proxy_block(comment: &str, subdomain: &str, port: u16) -> String {
     let host = shared_service_host(subdomain);
@@ -199,7 +211,7 @@ pub(super) fn build_main_caddyfile_content(
 
 {{
     admin `unix/{admin_socket}|0600`
-    skip_install_trust
+    skip_install_trust{LISTENER}
     pki {{
         ca local {{
             name "{ca_name}"
