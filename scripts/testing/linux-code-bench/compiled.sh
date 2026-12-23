@@ -6,7 +6,8 @@
 # the starter, without a .env, which the first start writes. Each is compiled
 # in its pod, migrated there, read and written through its own framework,
 # edited, compiled again by an explicit start, and returned to native with
-# what it wrote.
+# what it wrote. A failure is recorded for the driver, and the script ends
+# without one, so the other starter still has its turn.
 set -u
 language=$1; name=$2
 export BENCH_NAME=$name
@@ -20,7 +21,7 @@ rows_sql='CREATE TABLE bench_rows (id bigserial PRIMARY KEY, label text NOT NULL
 
 say "tree $tree"
 bash ~/compiled-tree.sh "$language" "$name" >/tmp/compiled-tree.log 2>&1 \
-  || { tail -n 30 /tmp/compiled-tree.log; bench_failed "the $language starter of $name"; exit 1; }
+  || { tail -n 30 /tmp/compiled-tree.log; bench_failed "the $language starter of $name"; exit 0; }
 if [ "$language" = rust ]; then
   user=root; database=$name; expected='["native-1","pod"]'
   sed -e "s|^APP_KEY=.*|APP_KEY=base64:$(head -c 32 /dev/urandom | base64)|" \
@@ -30,6 +31,8 @@ if [ "$language" = rust ]; then
   native_psql -U root -d "$name" -c "$rows_sql" -c "INSERT INTO bench_rows (label) VALUES ('native-1')"
 else
   user=postgres; database=laravel; expected='["pod"]'
+  # The copy of the entry refuses a native instance that lacks the database.
+  native_psql -U root -d postgres -c "CREATE DATABASE $database"
 fi
 
 # enter: the explicit start of the project page, then the readiness it polls.
@@ -41,8 +44,8 @@ enter() {
   fi
   echo "ENTER FAILED for $name"
   systemctl --user --no-pager status "$member.service" | head -n 12
-  journalctl --user --no-pager -o cat -u "$member.service" | tail -n 40
-  exit 1
+  journalctl --user --no-pager -o cat -u "$member.service" | grep . | tail -n 40
+  exit 0
 }
 get() { curl -s -m 10 "http://127.0.0.1:$port$1"; }
 status() { curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"; }
