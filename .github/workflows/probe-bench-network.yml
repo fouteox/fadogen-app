@@ -1,0 +1,33 @@
+# Temporary probe, removed before review.
+name: Probe bench network
+on:
+  push:
+    branches: [claude/issue-765]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Host before
+        run: |
+          cat /etc/hosts; cat /etc/resolv.conf; resolvectl status || true
+          getent ahosts api.github.com; getent ahosts github.com; getent ahosts codeload.github.com
+          sudo iptables-save | head -80; sudo nft list ruleset | head -200
+      - run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
+      - name: Guest
+        run: |
+          ps ax | grep dnsmasq
+          sg incus-admin -c 'incus launch images:debian/13/cloud probe'
+          sleep 15
+          sg incus-admin -c 'incus exec probe -- sh -c "cat /etc/resolv.conf; for h in api.github.com github.com codeload.github.com repo.packagist.org; do echo == $h; getent ahosts $h; done; apt-get -qq update; apt-get -qq install -y curl >/dev/null; for h in api.github.com github.com codeload.github.com repo.packagist.org; do echo == $h; curl -sv -o /dev/null -m 15 https://$h/ 2>&1 | grep -iE \"trying|connect|resolved|HTTP/\" | head -8; done"'
+          echo '== host curl'; curl -sv -o /dev/null -m 15 https://api.github.com/ 2>&1 | grep -iE "trying|connect|resolved|HTTP/" | head
+          sudo nft list ruleset | head -300
