@@ -27,8 +27,8 @@ printf '%s\n' "$FADOGEN_SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
 proxy=()
 if [[ "$FADOGEN_TUNNEL" == true ]]; then
   curl -fsSL --retry 3 -o "$ssh_dir/cloudflared" \
-    https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64
-  printf '%s  %s\n' 55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef "$ssh_dir/cloudflared" | sha256sum --check --quiet
+    https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+  printf '%s  %s\n' 758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 "$ssh_dir/cloudflared" | sha256sum --check --quiet
   chmod 700 "$ssh_dir/cloudflared"
   proxy=(-o "ProxyCommand=$ssh_dir/cloudflared access ssh --hostname %h")
 fi
