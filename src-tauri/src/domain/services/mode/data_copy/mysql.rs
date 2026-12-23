@@ -83,6 +83,50 @@ pub(super) fn mysql_database_probe(copy: &DataCopy<'_>) -> Result<Script> {
     Ok(script)
 }
 
+/// The login the project's `.env` names, given its database on the native
+/// instance.
+///
+/// It is created under both spellings of the loopback, the address the member
+/// knows it by, which is what the definer of a view or a trigger carries, and
+/// the name a client over the socket arrives as. A login that is there under
+/// any host keeps its password and its hosts, a new account on a closer host
+/// would shadow it, and only receives the grant on this database.
+///
+/// What depends on the instance is prepared from a string, the only form of
+/// a condition a client can hand a server outside a stored program. The
+/// database name in a grant is a pattern, so the wildcards it carries are
+/// escaped: the instance holds the databases of every other project.
+fn mysql_login(copy: &DataCopy<'_>) -> String {
+    let user = database::literal(copy.member.username);
+    let password = database::literal(copy.member.password);
+    let create = format!(
+        "CREATE USER {user}@'127.0.0.1' IDENTIFIED BY {password}, {user}@'localhost' IDENTIFIED \
+         BY {password}"
+    );
+    let pattern = copy
+        .member
+        .database
+        .replace('\\', "\\\\")
+        .replace('_', "\\_")
+        .replace('%', "\\%");
+    let grant = format!(
+        "GRANT ALL PRIVILEGES ON {}.* TO ",
+        mysql_identifier(&pattern)
+    );
+    format!(
+        "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES', SESSION group_concat_max_len = 65535;\n\
+         SELECT IF(COUNT(*) = 0, {create}, 'DO 0') INTO @fadogen_login FROM mysql.user WHERE \
+         user = {user} AND host <> '';\n\
+         PREPARE fadogen_login FROM @fadogen_login;\nEXECUTE fadogen_login;\n\
+         SELECT CONCAT({grant}, GROUP_CONCAT({account}, '@''', REPLACE(host, '''', ''''''), \
+         '''')) INTO @fadogen_grant FROM mysql.user WHERE user = {user} AND host <> '';\n\
+         PREPARE fadogen_grant FROM @fadogen_grant;\nEXECUTE fadogen_grant;\n",
+        create = database::literal(&create),
+        grant = database::literal(&grant),
+        account = database::literal(&user),
+    )
+}
+
 /// One phase of the mysql family. Every SQL payload is a variable, handed
 /// whole to the client by `printf`: the database name comes from the
 /// project's `.env`, which the developer does not always write themselves,
@@ -118,7 +162,15 @@ pub(super) fn mysql_script(
             )?;
             script
                 .line("wait_for target_ready")
-                .line("wait_for source_ready")
+                .line("wait_for source_ready");
+            if copy.direction == CopyDirection::ToNative
+                && copy.member.username != NATIVE_ADMINISTRATOR
+            {
+                script
+                    .var("LOGIN_SQL", mysql_login(copy))?
+                    .line("printf '%s' \"$LOGIN_SQL\" | target_side \"$MYSQL\" --binary-mode");
+            }
+            script
                 .line("printf '%s' \"$EMPTY_SQL\" | target_load")
                 .line(LOAD_FROM_SOURCE);
         }

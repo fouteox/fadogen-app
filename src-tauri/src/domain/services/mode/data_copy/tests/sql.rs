@@ -5,12 +5,12 @@ async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
     // The two sides share no role: in the pod the objects belong to the
     // role every application login starts its sessions as, so the
     // project's own login can migrate what the copy brought in;
-    // natively they belong to the superuser the `.env` names. The dump
-    // carries no owner, and each side's load names its own.
+    // natively they belong to that login itself. The dump carries no
+    // owner, and each side's load names its own.
     let dir = tempfile::tempdir().unwrap();
     for (direction, owner) in [
         (CopyDirection::ToContainer, "_fadogen_owner"),
-        (CopyDirection::ToNative, "root"),
+        (CopyDirection::ToNative, "app"),
     ] {
         let copy = DataCopy {
             direction,

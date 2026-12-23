@@ -26,6 +26,8 @@ fn the_return_copy_reads_the_state_the_plan_has_just_settled() {
     assert_eq!(copy.member.port, 3307);
     assert_eq!(copy.member.major, "11");
     assert_eq!(copy.member.database, "app");
+    assert_eq!(copy.member.username, "app");
+    assert_eq!(copy.member.password, "secret");
     assert_eq!(copy.member.administrator_password, bootstrapped);
 }
 

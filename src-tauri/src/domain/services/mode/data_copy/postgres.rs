@@ -32,14 +32,15 @@ native_ready() { pg_isready -q -d postgres -h \"$GATEWAY\" -p \"$DB_PORT\"; }";
 /// database its own session is connected to.
 ///
 /// `target_load` reloads the target, in the project's own database and
-/// under the role that side gives its objects to, `TARGET_OWNER`.
+/// under the role that side gives its objects to, `TARGET_ROLE`.
 /// `ON_ERROR_STOP` is to psql what the receipt file is to the pipe: without
 /// it a dump that breaks loads halfway and psql still exits zero. The load
 /// is one transaction, so a target it cannot fill stays empty rather than
 /// half full. The session role costs the member's load its superuser: a
 /// dump creating an extension only a superuser can create,
 /// `pg_stat_statements` and the rest of contrib's untrusted ones, would fail
-/// here where the way back loads as a superuser and passes (#169). The probe
+/// here where the way back to a project that names the native superuser
+/// passes (#169). The probe
 /// the copy runs first names those and refuses the copy before the target is
 /// touched (issue #309). An extension the pinned image does not ship at all,
 /// PostGIS for one, is a different refusal, and no role would lift it
@@ -50,31 +51,46 @@ native_ready() { pg_isready -q -d postgres -h \"$GATEWAY\" -p \"$DB_PORT\"; }";
 /// and the grants are left out because the two sides share no role, and
 /// the load hands every object it creates to the target's own role instead.
 const POSTGRES_CLIENTS: &str = "target_admin() { target_side env PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -d postgres; }
-target_load() { target_side env PGOPTIONS=\"-c role=$TARGET_OWNER\" PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction; }
+target_load() { target_side env PGOPTIONS=\"-c role=$TARGET_ROLE\" PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction; }
 target_dump() { target_side env PGDATABASE=\"$DB_DATABASE\" pg_dump --no-password --no-owner --no-privileges; }
 source_dump() { source_side env PGDATABASE=\"$DB_DATABASE\" pg_dump --no-password --no-owner --no-privileges; }";
 
-/// The role the copy leaves the objects it loads to on one side. In the pod
-/// that is the role every application login starts its sessions as, so the
-/// project's own login can migrate what the copy brought in; natively it is
-/// the superuser, which is also the login a project's `.env` names there.
-/// Neither side knows the other's roles, which is why the dump carries no
-/// owner at all.
-fn postgres_owner(copy: &DataCopy<'_>, side: Side) -> &'static str {
-    if side.is_the_member(copy.direction) {
-        database::POSTGRES_OWNER
-    } else {
-        NATIVE_ADMINISTRATOR
+/// The role one phase leaves the objects of the target to. In the pod that
+/// is the role every application login starts its sessions as, so the
+/// project's own login can migrate what the copy brought in. Natively it is
+/// that login itself, the superuser or not (issue #762). Neither side knows
+/// the other's roles, which is why the dump carries no owner at all.
+///
+/// The backup phase only creates a database that is missing, before that
+/// login is known to the instance, so it hands it to the superuser.
+fn postgres_owner<'a>(copy: &DataCopy<'a>, phase: Phase) -> &'a str {
+    match (copy.direction, phase) {
+        (CopyDirection::ToContainer, _) => database::POSTGRES_OWNER,
+        (CopyDirection::ToNative, Phase::Load | Phase::Restore) => copy.member.username,
+        (CopyDirection::ToNative, Phase::Backup) => NATIVE_ADMINISTRATOR,
     }
 }
 
+/// A role as `PGOPTIONS` carries it: the server splits that variable on
+/// blanks and reads a backslash as an escape.
+fn postgres_option(role: &str) -> String {
+    role.chars()
+        .flat_map(|c| {
+            (c == '\\' || c.is_ascii_whitespace())
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
 /// The variables and functions every PostgreSQL script of a copy starts
-/// with.
-fn postgres_frame(copy: &DataCopy<'_>) -> Result<Script> {
+/// with. `owner` is the role the target is loaded under.
+fn postgres_frame(copy: &DataCopy<'_>, owner: &str) -> Result<Script> {
     let mut script = copy_variables(copy)?;
     script
         .var("PG_ADMIN", database::POSTGRES_ADMIN)?
-        .var("TARGET_OWNER", postgres_owner(copy, Side::Target))?
+        .var("TARGET_ROLE", postgres_option(owner))?
         .line("set -eu")
         .line(WAIT_FOR)
         .line(POSTGRES_SIDES)
@@ -116,14 +132,25 @@ fn postgres_ensure(database: &str, owner: &str) -> String {
     )
 }
 
+/// The login the project names, created on the native instance when it has
+/// none by that name. It takes no password: the instance trusts its loopback,
+/// and one that is already there is left as it is.
+fn postgres_login(username: &str) -> String {
+    format!(
+        "{POSTGRES_SQL_PREAMBLE}SELECT format('CREATE ROLE %I LOGIN', {name}) WHERE NOT EXISTS \
+         (SELECT FROM pg_roles WHERE rolname = {name})\\gexec\n",
+        name = database::literal(username)
+    )
+}
+
 pub(super) fn postgres_script(
     copy: &DataCopy<'_>,
     phase: Phase,
     backup: Option<&str>,
 ) -> Result<Script> {
     let database = copy.member.database;
-    let owner = postgres_owner(copy, Side::Target);
-    let mut script = postgres_frame(copy)?;
+    let owner = postgres_owner(copy, phase);
+    let mut script = postgres_frame(copy, owner)?;
     match phase {
         Phase::Backup => {
             script.var("ENSURE_SQL", postgres_ensure(database, owner))?;
@@ -137,19 +164,41 @@ pub(super) fn postgres_script(
             script.var("EMPTY_SQL", postgres_empty(database, owner))?;
             script
                 .line("wait_for target_ready")
-                .line("wait_for source_ready")
+                .line("wait_for source_ready");
+            if copy.direction == CopyDirection::ToNative {
+                script
+                    .var("LOGIN_SQL", postgres_login(owner))?
+                    .line("printf '%s' \"$LOGIN_SQL\" | target_admin");
+            }
+            script
                 .line("printf '%s' \"$EMPTY_SQL\" | target_admin")
                 .line(LOAD_FROM_SOURCE);
         }
         // A plain dump names no database of its own, so the target is built
-        // again before the backup goes back in.
+        // again before the backup goes back in. It is the last copy of what
+        // the target held: what the project's own login cannot load, an
+        // extension only a superuser creates or a login the instance does
+        // not know, goes back in under the native superuser.
         Phase::Restore => {
             script.var("EMPTY_SQL", postgres_empty(database, owner))?;
             backup_variable(&mut script, backup)?;
             script
                 .line("wait_for target_ready")
-                .line("printf '%s' \"$EMPTY_SQL\" | target_admin")
-                .line(RESTORE_BACKUP);
+                .line("restore() {\n  printf '%s' \"$EMPTY_SQL\" | target_admin || return 1")
+                .line(RESTORE_BACKUP)
+                .line("}");
+            if copy.direction == CopyDirection::ToNative && owner != NATIVE_ADMINISTRATOR {
+                script
+                    .var(
+                        "ADMIN_EMPTY_SQL",
+                        postgres_empty(database, NATIVE_ADMINISTRATOR),
+                    )?
+                    .line(
+                        "restore || { EMPTY_SQL=$ADMIN_EMPTY_SQL; TARGET_ROLE=$NATIVE_ADMIN; restore; }",
+                    );
+            } else {
+                script.line("restore");
+            }
         }
     }
     Ok(script)
@@ -179,7 +228,7 @@ const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT CASE WHEN v.name IS NOT NULL
 /// extensions live; `-q` keeps the preamble's command tags off standard
 /// output, `-At` leaves one bare name per line.
 pub(super) fn postgres_extensions_probe(copy: &DataCopy<'_>) -> Result<Script> {
-    let mut script = postgres_frame(copy)?;
+    let mut script = postgres_frame(copy, database::POSTGRES_OWNER)?;
     script
         .var(
             "EXTENSIONS_SQL",
