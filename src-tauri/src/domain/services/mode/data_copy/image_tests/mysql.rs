@@ -193,12 +193,15 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
 
     // A login that is already there, under whichever host, keeps its hosts
     // and its password, and still gets the database.
+    let its_own = fresh_password();
     assert!(
         native_admin
             .run(
                 None,
-                "DROP USER 'app'@'127.0.0.1', 'app'@'localhost'; CREATE USER 'app'@'%' \
-                     IDENTIFIED BY 'its own';",
+                &format!(
+                    "DROP USER 'app'@'127.0.0.1', 'app'@'localhost'; CREATE USER 'app'@'%' \
+                         IDENTIFIED BY '{its_own}';"
+                ),
             )
             .await
             .success()
@@ -213,7 +216,7 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
     )
     .await
     .expect("the data crosses back to an existing login");
-    let again = as_login(&bench.native, &db, "its own", count).await;
+    let again = as_login(&bench.native, &db, &its_own, count).await;
     assert!(again.success(), "the existing login: {}", again.stderr);
     assert_eq!(again.stdout.trim(), "3");
     assert_eq!(

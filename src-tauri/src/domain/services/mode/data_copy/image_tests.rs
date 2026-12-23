@@ -155,6 +155,11 @@ fn start_bench(slug: &str, suffix: &str) -> CopyBench {
     )
 }
 
+/// A password no other run shares.
+fn fresh_password() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// The project's database as the catalog renders it for a member, and
 /// as the project's `.env` names it.
 fn bench_database(
@@ -170,7 +175,7 @@ fn bench_database(
         port,
         database: "app".into(),
         username: "app".into(),
-        password: "secret".into(),
+        password: fresh_password(),
         options: vec![],
         url_scheme: None,
     }
