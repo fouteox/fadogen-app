@@ -10,6 +10,7 @@ async fn a_copy_into_the_container_waits_for_a_member_still_activating() {
     let podman = ScriptedPodman::new()
         .ssh_output(output(3, "activating\n"))
         .ssh_output(output(0, "active\n"))
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(0, ""));
 
@@ -18,14 +19,14 @@ async fn a_copy_into_the_container_waits_for_a_member_still_activating() {
         .expect("the copy waits, then passes");
 
     let calls = podman.calls();
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 5);
     for read in &calls[..2] {
         assert_eq!(
             read,
             &PodmanCall::ssh(&["systemctl", "--user", "is-active", "fadogen-app-db.service"])
         );
     }
-    assert!(script(&calls[2]).contains("mariadb-dump"));
+    assert!(script(&calls[3]).contains("mariadb-dump"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -86,6 +87,7 @@ async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_da
     // replaced still lives on the source side.
     let dir = tempfile::tempdir().unwrap();
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(0, ""));
 
@@ -104,8 +106,9 @@ async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_da
     .await
     .expect("the copy succeeds");
 
-    // The read of the member comes first, the phases follow it.
-    let calls = &podman.calls()[1..];
+    // The read of the member and the probe of the source come first,
+    // the phases follow them.
+    let calls = &podman.calls()[2..];
     assert_eq!(calls.len(), 2);
     // The backup reads the target, the member, over its own socket,
     // the only way its root account is reachable.

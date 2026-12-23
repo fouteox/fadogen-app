@@ -35,6 +35,7 @@ async fn the_gesture_after_an_entry_that_failed_before_any_backup_copies(pool: S
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "owed", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the member is saved
         .ssh_output(ok_ssh()); // the native data is loaded into it
     gesture(
@@ -48,13 +49,51 @@ async fn the_gesture_after_an_entry_that_failed_before_any_backup_copies(pool: S
     .expect("the second gesture succeeds");
 
     let scripts = scripts_run_in(&podman, "'fadogen-owed-db'");
-    assert_eq!(scripts.len(), 3, "identity, save, load: {scripts:?}");
-    assert!(scripts[1].contains("mariadb-dump"));
-    assert!(scripts[2].contains("DROP DATABASE IF EXISTS `owed`"));
+    assert_eq!(scripts.len(), 4, "identity, probe, save, load: {scripts:?}");
+    assert!(scripts[2].contains("mariadb-dump"));
+    assert!(scripts[3].contains("DROP DATABASE IF EXISTS `owed`"));
     assert_eq!(
         copy_due_of(&unit_paths, "owed", &project.id),
         copy_due::CopyDue::default(),
         "the landed copy consumed the token"
+    );
+}
+
+#[sqlx::test]
+async fn an_entry_whose_native_instance_lacks_the_database_owes_nothing(pool: SqlitePool) {
+    // A project cloned on a machine where another one installed the engine:
+    // the instance on its port never held its database. The project enters
+    // its pod, and no later gesture has a copy to replay (issue #761).
+    let (_unit_dir, unit_paths) = test_unit_paths();
+    let project = project_with_a_native_postgresql(&pool, "cloned", "17", 5432).await;
+    claim_port(&pool, &project.id, 20777).await;
+    let podman = entry_up_to_the_restart()
+        .ssh_output(active()) // is-active for the identity reconciliation
+        .ssh_output(ok_ssh()) // the identity SQL
+        .ssh_output(volumes_created(&project.id, "cloned", &["postgresql17"])) // the volume the copy will land in is witnessed
+        .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(crate::infra::podman::CommandOutput {
+            code: Some(crate::domain::services::mode::data_copy::SOURCE_ABSENT),
+            stdout: String::new(),
+            stderr: String::new(),
+        }); // the native instance does not hold the database
+
+    gesture(
+        &podman,
+        &pool,
+        &unit_paths,
+        &project.id,
+        ProjectTarget::Container(true),
+    )
+    .await
+    .expect("the project enters its pod");
+
+    let scripts = scripts_run_in(&podman, "'fadogen-cloned-db'");
+    assert_eq!(scripts.len(), 2, "identity, probe: {scripts:?}");
+    assert_eq!(
+        copy_due_of(&unit_paths, "cloned", &project.id),
+        copy_due::CopyDue::default(),
+        "nothing is owed to the member"
     );
 }
 
@@ -205,6 +244,7 @@ async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_curre
         .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(member_is("activating"))
         .ssh_output(active()) // the member settled
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the member is saved
         .ssh_output(ok_ssh()); // the native data is loaded into it
     gesture(
@@ -218,7 +258,11 @@ async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_curre
     .expect("the copy waits, then passes");
 
     let scripts = scripts_run_in(&second, "'fadogen-replayed-db'");
-    assert_eq!(scripts.len(), 2, "save, load, no identity SQL: {scripts:?}");
+    assert_eq!(
+        scripts.len(),
+        3,
+        "probe, save, load, no identity SQL: {scripts:?}"
+    );
     assert_eq!(
         copy_due_of(&unit_paths, "replayed", &project.id),
         copy_due::CopyDue::default()

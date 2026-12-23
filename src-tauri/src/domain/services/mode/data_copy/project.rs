@@ -9,8 +9,9 @@ use super::*;
 /// members have been writing to. A copy is due when the gesture enters,
 /// when the member's copy-due token stands, or when its backup does. A
 /// project with nothing that can cross, no member, cache keys with no
-/// prefix of their own, or no native instance of a member's own engine and
-/// major on the shared port, switches without a copy, and says so.
+/// prefix of their own, no native instance of a member's own engine and
+/// major on the shared port, or one that does not hold the project's
+/// database, switches without a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
@@ -189,9 +190,10 @@ pub(super) struct ProjectCopy {
 }
 
 impl ProjectCopy {
-    pub(super) fn record(&mut self, outcome: Result<()>) {
+    pub(super) fn record(&mut self, outcome: Result<Crossing>) {
         match outcome {
-            Ok(()) => self.copied = true,
+            Ok(Crossing::Landed) => self.copied = true,
+            Ok(Crossing::NothingToCopy) => {}
             // The first failure is the one that surfaces, exactly as the
             // gesture around it keeps its own: a member that could not
             // cross does not stop the other from trying.

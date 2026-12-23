@@ -48,6 +48,7 @@ async fn a_copy_owed_to_a_cache_member_waits_for_it_when_the_receipt_is_current(
             &["mariadb12", "redis8"],
         )) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the database member
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the database member is saved
         .ssh_output(ok_ssh()) // the native database is loaded into it
         .ssh_output(member_is("failed")); // the cache member did not start
@@ -130,6 +131,7 @@ async fn the_copies_of_a_windows_host_reach_the_native_side_on_the_gateway_addre
             &["mariadb12", "redis8"],
         )) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the database member
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the database member is saved
         .ssh_output(ok_ssh()) // the native database is loaded into it
         .ssh_output(active()) // the copy reads the cache member

@@ -27,6 +27,8 @@ fn member() -> DatabaseMember<'static> {
         major: "11",
         port: 3306,
         database: "app",
+        username: "app",
+        password: "secret",
         administrator_password: "admin-secret",
     }
 }
@@ -163,11 +165,13 @@ fn recording_emitter() -> (EventEmitter, RecordedEvents) {
     (emitter, events)
 }
 
+mod absent_source;
 mod clients;
 use clients::*;
 mod extensions;
 mod member_start;
 mod mysql;
+mod native_login;
 mod progress;
 mod recovery;
 mod return_copy;

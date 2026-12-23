@@ -45,7 +45,7 @@ mod postgres;
 mod project;
 
 pub(super) use execution::run_member_copy;
-use mysql::mysql_script;
+use mysql::{mysql_database_probe, mysql_script};
 use postgres::{postgres_extensions_probe, postgres_script, superuser_extensions};
 pub use project::{copy_back_to_native, copy_into_member};
 #[cfg(test)]
@@ -55,6 +55,8 @@ use {execution::decode_base64, postgres::POSTGRES_SQL_PREAMBLE, project::Project
 /// is initialized with a passwordless superuser, which is what a project's
 /// `.env` is given at creation
 /// ([`ServiceType::default_credentials`](crate::domain::services::datastore::model::ServiceType::default_credentials)).
+/// A project written elsewhere may name another login, which the way back
+/// gives access to the database it reloads.
 const NATIVE_ADMINISTRATOR: &str = "root";
 
 /// Which way a project's data travels at its switch.
@@ -94,6 +96,11 @@ pub struct DatabaseMember<'a> {
     pub major: &'a str,
     pub port: u16,
     pub database: &'a str,
+    /// The login the project's `.env` connects as, on both sides. The
+    /// identity reconciliation gives the member its own; the way back gives
+    /// it access to the native instance (issue #762).
+    pub username: &'a str,
+    pub password: &'a str,
     /// The volume-scoped administrator the image bootstrapped, the only
     /// account that reaches the member's data whatever the project's `.env`
     /// says.
@@ -138,6 +145,8 @@ impl<'a> DataCopy<'a> {
             major: catalog::image_major(&database.image.tag),
             port: database.port,
             database: &database.database,
+            username: &database.username,
+            password: &database.password,
             administrator_password: &database.administrator_password,
         };
         native_instance(
@@ -171,6 +180,8 @@ pub struct NativeReturnCopy {
     major: String,
     port: u16,
     database: String,
+    username: String,
+    password: String,
     administrator_password: String,
     project_id: String,
 }
@@ -228,6 +239,8 @@ impl NativeReturnCopy {
             major,
             port: derived.port,
             database: derived.database.clone(),
+            username: derived.username.clone(),
+            password: derived.password.clone(),
             project_id: inputs.project_id.clone(),
         }))
     }
@@ -243,6 +256,8 @@ impl NativeReturnCopy {
                 major: &self.major,
                 port: self.port,
                 database: &self.database,
+                username: &self.username,
+                password: &self.password,
                 administrator_password: &self.administrator_password,
             },
             gateway: self.gateway,
@@ -339,12 +354,22 @@ impl DataCopy<'_> {
     }
 }
 
+/// What one member's copy did once nothing refused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// The target holds what the source held.
+    Landed,
+    /// The source answers and does not hold the project's database: the
+    /// target keeps what it has, and nothing is owed to it.
+    NothingToCopy,
+}
+
 /// Copies one project's database across its switch.
 pub async fn copy_database(
     podman: &impl PodmanPort,
     copy: &DataCopy<'_>,
     emitter: &EventEmitter,
-) -> Result<()> {
+) -> Result<Crossing> {
     run_member_copy(
         podman,
         &copy.member_copy(),
@@ -356,22 +381,45 @@ pub async fn copy_database(
 }
 
 /// The read a database copy runs before its target is touched. Only the way
-/// into the pod has one, and only for PostgreSQL: the way back loads as the
-/// native superuser, and the mysql family loads as `root` over the member's
-/// own socket, so neither is refused an extension.
+/// into the pod has one: the member it reads on the way back always holds
+/// the project's database, and the native superuser that loads there is
+/// refused nothing.
+///
+/// The native instance is shared, so it may answer without holding the
+/// database of a project that never ran on it, which leaves nothing to copy
+/// (issue #761). PostgreSQL is also asked for the extensions its load would
+/// be refused; the mysql family loads as `root` over the member's own
+/// socket.
 fn preflight(copy: &DataCopy<'_>) -> Result<Option<Preflight>> {
-    if copy.direction != CopyDirection::ToContainer
-        || copy.member.engine != DatabaseEngine::PostgreSql
-    {
+    if copy.direction != CopyDirection::ToContainer {
         return Ok(None);
     }
-    Ok(Some(Preflight {
-        script: postgres_extensions_probe(copy)?,
-        unread: "the extensions of the native database could not be read, the target was left \
-                 untouched",
-        verdict: refuse_superuser_extensions,
+    Ok(Some(match copy.member.engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => Preflight {
+            script: mysql_database_probe(copy)?,
+            unread: "the native instance could not be read, the target was left untouched",
+            verdict: |_, _| Ok(()),
+        },
+        DatabaseEngine::PostgreSql => Preflight {
+            script: postgres_extensions_probe(copy)?,
+            unread: "the extensions of the native database could not be read, the target was \
+                     left untouched",
+            verdict: refuse_superuser_extensions,
+        },
     }))
 }
+
+/// What a preflight exits with when the source answers and does not hold the
+/// project's database: a code no database client and no other line of these
+/// scripts exits with.
+pub(super) const SOURCE_ABSENT: i32 = 40;
+
+/// Ends a preflight on [`SOURCE_ABSENT`] when the project's database is not
+/// on the source. `source_holds`, which each engine defines, prints a line
+/// when it is, and one that fails ends the script on its own code, never
+/// read as an absence.
+const SOURCE_PRESENCE: &str = "held=$(source_holds)
+[ -n \"$held\" ] || exit 40";
 
 /// Refuses a copy whose source carries an extension the load could not
 /// create, naming each one when every name can be shown.

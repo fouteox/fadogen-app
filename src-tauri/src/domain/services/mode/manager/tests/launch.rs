@@ -50,6 +50,7 @@ async fn the_launch_replays_the_copy_a_running_pod_is_still_owed(pool: SqlitePoo
         .ssh_output(volumes_created(&project.id, "relaunched", &["mariadb12"])) // the witnessed volume is the same
         .ssh_output(volumes_created(&project.id, "relaunched", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the member is saved
         .ssh_output(ok_ssh()); // the native data is loaded into it
     let (emitter, events) = recording_emitter();
@@ -70,7 +71,11 @@ async fn the_launch_replays_the_copy_a_running_pod_is_still_owed(pool: SqlitePoo
     assert!(served, "the pod was found serving");
 
     let scripts = scripts_run_in(&launch, "'fadogen-relaunched-db'");
-    assert_eq!(scripts.len(), 3, "readiness, save, load: {scripts:?}");
+    assert_eq!(
+        scripts.len(),
+        4,
+        "readiness, probe, save, load: {scripts:?}"
+    );
     assert_eq!(
         copy_due_of(&unit_paths, "relaunched", &project.id),
         copy_due::CopyDue::default()
