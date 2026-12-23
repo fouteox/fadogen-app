@@ -55,7 +55,7 @@ pub(crate) async fn reconcile_octane_watcher_at(
         }
     };
     use crate::domain::services::mode::octane::OctaneServer;
-    if !project.octane {
+    if project.server.is_compiled() || !project.octane {
         watchers.write().await.remove(project_id);
         return Ok(());
     }

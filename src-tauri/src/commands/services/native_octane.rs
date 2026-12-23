@@ -25,7 +25,7 @@ const CADDYFILE: &str = "Caddyfile";
 /// Whether a project runs a native Octane server: Octane on, in the Native
 /// mode.
 pub(crate) fn wants_native_octane(project: &Project) -> bool {
-    project.mode == DevMode::Native && project.octane
+    project.mode == DevMode::Native && !project.server.is_compiled() && project.octane
 }
 
 /// The pair of loopback ports a project's native server was given, once

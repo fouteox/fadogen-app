@@ -113,10 +113,7 @@ impl SqliteProjectRepository {
         local_url: &str,
         php_version: &str,
     ) -> Result<Project> {
-        let server = match request.mode {
-            DevMode::Native => detect(request.path.as_ref()).await?,
-            DevMode::Container => ProjectServer::Php,
-        };
+        let server = detect(request.path.as_ref()).await?;
         self.create_with_server(request, local_url, php_version, server)
             .await
     }
@@ -246,7 +243,7 @@ impl SqliteProjectRepository {
     /// migrating it) subject to the FrankenPHP image guard (ADR 0025).
     pub async fn has_container_projects_on_default_php(&self) -> Result<bool> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE mode = 'container' AND php_version = 'default')",
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE mode = 'container' AND php_version = 'default' AND server IN ('php', 'custom'))",
         )
         .fetch_one(&self.pool)
         .await?)

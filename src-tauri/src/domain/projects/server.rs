@@ -22,6 +22,12 @@ pub enum ProjectServer {
     Custom,
 }
 
+impl ProjectServer {
+    pub fn is_compiled(self) -> bool {
+        matches!(self, Self::LaravelRust | Self::LaravelGo)
+    }
+}
+
 pub async fn detect(root: &Path) -> io::Result<ProjectServer> {
     for entry in ["artisan", "public/index.php"] {
         if regular_file(&root.join(entry)).await? {

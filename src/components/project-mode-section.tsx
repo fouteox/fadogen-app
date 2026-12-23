@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
 import { useModeStatus, useProjectMode } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
@@ -134,9 +135,13 @@ export function ProjectModeSection({ project }: { project: Project }) {
                 ? t("Served from this project's pod")
                 : project.manual_port !== null
                   ? t("Project domain")
-                  : project.octane
-                    ? t("Laravel Octane")
-                    : t("Served from the PHP-FPM of its version")}
+                  : project.server === "laravel-go"
+                    ? "Laravel Go"
+                    : project.server === "laravel-rust"
+                      ? "Laravel Rust"
+                      : project.octane
+                        ? t("Laravel Octane")
+                        : t("Served from the PHP-FPM of its version")}
             </p>
             {project.mode === DEV_MODE.CONTAINER && (
               <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
@@ -144,24 +149,36 @@ export function ProjectModeSection({ project }: { project: Project }) {
           </div>
           <div className="flex items-center gap-1">
             {isBusy && <Loader2 className="size-3 animate-spin" />}
-            <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
-              <SelectTrigger
-                aria-label={t("Local mode")}
+            {project.mode === DEV_MODE.NATIVE &&
+            (project.server === "laravel-go" || project.server === "laravel-rust") ? (
+              <Button
+                variant="outline"
                 size="sm"
-                className="w-32"
-                disabled={isBusy}
+                disabled={isBusy || unavailable !== null}
+                onClick={() => void handleChange(DEV_MODE.CONTAINER)}
               >
-                <SelectValue>
-                  {project.mode === DEV_MODE.NATIVE ? t("Native") : t("Container")}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
-                <SelectItem value={DEV_MODE.CONTAINER} disabled={unavailable !== null}>
-                  {t("Container")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
+                {t("Run in container")}
+              </Button>
+            ) : (
+              <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
+                <SelectTrigger
+                  aria-label={t("Local mode")}
+                  size="sm"
+                  className="w-32"
+                  disabled={isBusy}
+                >
+                  <SelectValue>
+                    {project.mode === DEV_MODE.NATIVE ? t("Native") : t("Container")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
+                  <SelectItem value={DEV_MODE.CONTAINER} disabled={unavailable !== null}>
+                    {t("Container")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
         </div>
         {copyPhase !== undefined && (

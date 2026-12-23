@@ -18,6 +18,7 @@ fn pod(engine: DatabaseEngine) -> ProjectPod {
             &test_tree("/tmp/app/public"),
         )
         .unwrap(),
+        server: crate::domain::projects::server::ProjectServer::Php,
         php_config: PhpConfig::default(),
         image: catalog::frankenphp_image("8.4").unwrap(),
         container_port: 18080,

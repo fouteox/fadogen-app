@@ -186,8 +186,9 @@ pub struct ProjectPodSpec<'a> {
     /// Paths as resolved for the container engine, including WSL drive translation.
     pub path: &'a str,
     pub webroot: &'a str,
+    pub server: crate::domain::projects::server::ProjectServer,
     /// The image selected when resolving the project.
-    pub php_image: PinnedImage,
+    pub application_image: PinnedImage,
     /// User PHP settings of that version, read from the native php.ini
     /// (issue #56): the container derives its `PHP_*` variables from them,
     /// so a memory_limit raised in native mode survives the switch.

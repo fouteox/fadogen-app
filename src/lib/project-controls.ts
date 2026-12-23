@@ -1,7 +1,7 @@
 import type { NativeOctaneState } from "@/bindings";
 import type { PhpVersion, Project, UnitStatus } from "@/types";
 import { phpRowState, podRowState, type ProjectLinks } from "./project-list";
-import { projectUnitPanel, unitTone, memberTone } from "./units";
+import { isApplicationUnit, projectUnitPanel, unitTone, memberTone } from "./units";
 import { isServedByPhp } from "./project-server";
 import { canStartProcess, serverIndicator, type projectProcesses } from "./project-workspace";
 
@@ -62,7 +62,12 @@ export function nativeControls({
   } as const;
 }
 
-export function podJournal(observed: UnitStatus[] | null, identity?: string, selected?: string) {
+export function podJournal(
+  observed: UnitStatus[] | null,
+  identity?: string,
+  selected?: string,
+  applicationReady?: boolean | null,
+) {
   const { pod, members } = projectUnitPanel(observed, identity ?? null, null);
   const units = (pod ? [{ unit: pod, role: "pod" as const }, ...members] : members).map(
     ({ unit, role }) => {
@@ -75,10 +80,8 @@ export function podJournal(observed: UnitStatus[] | null, identity?: string, sel
     },
   );
   const active =
-    units.find((item) => item.name === selected) ??
-    units.find((item) => item.role === "php") ??
-    units[0];
-  return { units, active, state: podRowState(observed, identity) };
+    units.find((item) => item.name === selected) ?? units.find(isApplicationUnit) ?? units[0];
+  return { units, active, state: podRowState(observed, identity, applicationReady) };
 }
 
 export function projectIndicator(state: ProjectLinks["state"]) {

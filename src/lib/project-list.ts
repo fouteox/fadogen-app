@@ -8,7 +8,7 @@ import type {
 } from "@/bindings";
 import type { DeploymentSite, PhpVersion, Project, ProjectActivity, UnitStatus } from "@/types";
 import { projectSites } from "@/lib/deployment-sites";
-import { projectUnitPanel, unitTone } from "@/lib/units";
+import { isApplicationUnit, projectUnitPanel, unitTone } from "@/lib/units";
 
 // Keep the choice on the list's history entry so Back can restore a revealed folder.
 export function projectListSearch(search: Record<string, unknown>): { folders?: boolean } {
@@ -79,18 +79,23 @@ export function phpRowState(project: Project, versions?: PhpVersion[]): RowState
   return php.fpm_status === "running" ? "served" : "stopped";
 }
 
-export function podRowState(units: UnitStatus[] | null, identity?: string): RowState {
+export function podRowState(
+  units: UnitStatus[] | null,
+  identity?: string,
+  applicationReady?: boolean | null,
+): RowState {
   const { pod, members } = projectUnitPanel(units, identity ?? null, null);
   if (!pod) return "unknown";
   if (!pod.active) return unitTone(pod) === "failed" ? "failed" : "stopped";
-  const php = members.find((member) => member.role === "php");
-  if (!php) return "unknown";
-  return php.unit.active ? "running" : "failed";
+  const app = members.find(isApplicationUnit);
+  if (!app) return "unknown";
+  if (!app.unit.active) return "failed";
+  return applicationReady === false ? "starting" : "running";
 }
 
 // Only the process behind this project's local domain can make its Open action available.
 export function serverActivity(project: Project, activity?: ProjectActivity): Status | undefined {
-  if (isServedByPhp(project)) return undefined;
+  if (project.mode === "container" || isServedByPhp(project)) return undefined;
   // Match native_upstream, including Go or Rust projects with a manual override.
   return project.manual_port !== null
     ? activity?.ports[project.manual_port]

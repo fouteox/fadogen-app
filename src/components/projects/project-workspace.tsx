@@ -206,7 +206,12 @@ function ContainerWorkspace(props: WorkspaceProps) {
   const [offsets] = useState(() => new Map<string, number>());
   const [showDetails, setDetails] = useState(false);
   const recorded = stateQuery.data;
-  const { units, active, state } = podJournal(status?.units ?? null, recorded?.identity, selected);
+  const { units, active, state } = podJournal(
+    status?.units ?? null,
+    recorded?.identity,
+    selected,
+    recorded?.applicationReady,
+  );
   const panes = units.map((item) => ({ ...item, label: unitRoleLabel(t, item.role) }));
   const owed = membersOwedTheirData(project.mode, recorded?.copyDue ?? null);
   const controls = (

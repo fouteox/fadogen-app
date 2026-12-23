@@ -127,6 +127,8 @@ pub enum UnitRole {
     /// every member below is bound to it.
     Pod,
     Php,
+    Rust,
+    Go,
     Database,
     Cache,
     /// Members only where the platform has no native build of the service
@@ -144,6 +146,8 @@ impl UnitRole {
     pub fn of_member_segment(segment: &str) -> Option<Self> {
         match segment {
             "php" => Some(Self::Php),
+            "rust" => Some(Self::Rust),
+            "go" => Some(Self::Go),
             "db" => Some(Self::Database),
             "cache" => Some(Self::Cache),
             "typesense" => Some(Self::Typesense),

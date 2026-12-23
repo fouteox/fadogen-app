@@ -91,7 +91,7 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
             />
           </div>
         </div>
-        {/* The members the pod's service drives: PHP, and the database and
+        {/* The members the pod's service drives: the app, and the database and
             cache the project's `.env` asked for (ADR 0013). */}
         {members.map(({ unit, role }) => (
           <div key={unit.name} className="flex items-center justify-between py-2.5">
@@ -107,6 +107,25 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
             />
           </div>
         ))}
+        {recorded?.applicationReady != null && switchedOn && (
+          <div className="flex items-center justify-between gap-3 py-3.5">
+            <p role="status" className="text-xs text-muted-foreground">
+              {recorded.applicationReady
+                ? t("The application server is listening.")
+                : t(
+                    "Waiting for the application server. Check the build logs if it does not start.",
+                  )}
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={mutation.isPending || stateQuery.isError}
+              onClick={() => handleSwitch(true)}
+            >
+              {t("Rebuild and restart")}
+            </Button>
+          </div>
+        )}
         {owed.length > 0 && (
           <div className="flex items-center justify-between gap-3 py-2.5">
             <p className="text-xs text-destructive">

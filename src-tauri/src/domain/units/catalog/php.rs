@@ -1,5 +1,5 @@
 use super::{
-    ContainerUnit, EnvVar, FRANKENPHP_HTTP_PORT, GARAGE_MEMBER_S3_PORT, POD_LOOPBACK,
+    APPLICATION_HTTP_PORT, ContainerUnit, EnvVar, GARAGE_MEMBER_S3_PORT, POD_LOOPBACK,
     PROJECT_START_TIMEOUT_SECONDS, PhpConfig, PodmanSecret, ProjectPodSpec, RestartPolicy,
     SecretMount, SharedEndpoint, VolumeMount, assert_shell_safe_slug, project_php_container_name,
     project_pod_unit_name, rebuild_connection_url,
@@ -61,7 +61,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
     assert_shell_safe_slug(spec.slug);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = project_php_container_name(spec.slug);
-    let mut unit = ContainerUnit::new(&name, spec.php_image.clone());
+    let mut unit = ContainerUnit::new(&name, spec.application_image.clone());
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
@@ -100,6 +100,60 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
         secret: php_member_trusted_proxies(),
         target: format!("{PHP_MEMBER_TRUSTED_PROXY_DIR}/{PHP_MEMBER_TRUSTED_PROXY}.caddyfile"),
     }];
+    application_environment(spec, &mut unit, path);
+    // Octane opt-in: Exec= replaces the image's classic-mode CMD with
+    // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
+    // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
+    // a bind mount, the native watcher drives octane:reload instead
+    // (ADR 0018). artisan is addressed absolutely: the image workdir is not
+    // the mounted tree, and the path (spaces possible) is quoted for
+    // systemd's Exec= splitter. Octane serves its own Caddyfile, not the
+    // image's `--caddyfile=/etc/frankenphp/Caddyfile`: that one names the
+    // worker `"{$CADDY_SERVER_ROOT}/frankenphp-worker.php"`, and the quotes
+    // CADDY_SERVER_ROOT carries above split that token for a tree with
+    // spaces, where Octane's own quotes the path it sets itself.
+    if spec.octane {
+        let artisan = super::super::quadlet::quote_word(&format!("{path}/artisan"));
+        unit.exec = Some(format!(
+            "php {artisan} octane:start --server=frankenphp --host=0.0.0.0 \
+             --port={APPLICATION_HTTP_PORT}"
+        ));
+    }
+    unit.restart = Some(RestartPolicy::Always);
+    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
+    unit
+}
+
+/// The `PHP_*` variables of the serversideup image derived from the user's
+/// native PHP settings (issue #56), so both modes run the same limits. Every
+/// name below is documented in the image's environment variable
+/// specification; a native setting without a documented variable is never
+/// invented. The image's own defaults (`PHP_DISPLAY_ERRORS=Off`,
+/// `PHP_MEMORY_LIMIT=256M`, ...) are production-oriented and would turn a
+/// dev exception into a blank page after the switch.
+///
+/// Mirrors the native php.ini the settings write (`php::config`): errors on
+/// screen with `E_ALL`, the image documents a numeric level, and `E_ALL` is
+/// 32767 on every PHP line the catalog pins, and `post_max_size` synced to
+/// `upload_max_filesize` like the native writer. All values are rendered
+/// from integers, so none can carry the `%` systemd specifiers escape.
+pub(super) fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
+    vec![
+        EnvVar::new("PHP_DISPLAY_ERRORS", "On"),
+        EnvVar::new("PHP_ERROR_REPORTING", "32767"),
+        EnvVar::new(
+            "PHP_UPLOAD_MAX_FILE_SIZE",
+            format!("{}M", config.upload_max_filesize),
+        ),
+        EnvVar::new(
+            "PHP_POST_MAX_SIZE",
+            format!("{}M", config.upload_max_filesize),
+        ),
+        EnvVar::new("PHP_MEMORY_LIMIT", format!("{}M", config.memory_limit)),
+    ]
+}
+
+pub(super) fn application_environment(spec: &ProjectPodSpec, unit: &mut ContainerUnit, path: &str) {
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
     // where the native binary sees the connection come from the host
@@ -167,8 +221,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
             EnvVar::new("REVERB_SCHEME", &reverb.scheme),
         ]);
     }
-    unit.environment
-        .extend(php_ini_environment(&spec.php_config));
+    if !spec.server.is_compiled() {
+        unit.environment
+            .extend(php_ini_environment(&spec.php_config));
+    }
     // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
     // driver), a foreign hostname (db, redis) or a URL carrying its own
     // host, while the stateful members only listen on the pod loopback.
@@ -178,7 +234,12 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
     // loopback, socket cleared, URL neutralized (an empty url is falsy for
     // Laravel's ConfigurationUrlParser, so the split keys below apply).
     if let Some(database) = spec.database {
-        let connection = database.engine.connection_name();
+        let connection =
+            if spec.server.is_compiled() && database.engine == super::DatabaseEngine::PostgreSql {
+                "postgres"
+            } else {
+                database.engine.connection_name()
+            };
         // The pinned URL is always rebuilt on the derived identity and the
         // pod loopback, residual options (a charset, serverVersion, ...)
         // preserved: Doctrine reads only DATABASE_URL, an empty one would
@@ -198,7 +259,13 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
             // pinned to the same value as DB_URL.
             EnvVar::new("DB_URL", db_url.clone()),
             EnvVar::new("DATABASE_URL", db_url),
-            EnvVar::new("DB_CONNECTION", connection),
+        ]);
+        // Laravel Go uses DATABASE_URL and treats DB_CONNECTION as a named connection.
+        if spec.server != crate::domain::projects::server::ProjectServer::LaravelGo {
+            unit.environment
+                .push(EnvVar::new("DB_CONNECTION", connection));
+        }
+        unit.environment.extend([
             EnvVar::new("DB_HOST", "127.0.0.1"),
             EnvVar::new("DB_PORT", database.port.to_string()),
             EnvVar::new("DB_DATABASE", &database.database),
@@ -227,55 +294,5 @@ pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
     }
     let mut project = VolumeMount::host_path(path, path);
     project.relabel = spec.host.project_relabel;
-    unit.volumes = vec![project];
-    // Octane opt-in: Exec= replaces the image's classic-mode CMD with
-    // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
-    // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
-    // a bind mount, the native watcher drives octane:reload instead
-    // (ADR 0018). artisan is addressed absolutely: the image workdir is not
-    // the mounted tree, and the path (spaces possible) is quoted for
-    // systemd's Exec= splitter. Octane serves its own Caddyfile, not the
-    // image's `--caddyfile=/etc/frankenphp/Caddyfile`: that one names the
-    // worker `"{$CADDY_SERVER_ROOT}/frankenphp-worker.php"`, and the quotes
-    // CADDY_SERVER_ROOT carries above split that token for a tree with
-    // spaces, where Octane's own quotes the path it sets itself.
-    if spec.octane {
-        let artisan = super::super::quadlet::quote_word(&format!("{path}/artisan"));
-        unit.exec = Some(format!(
-            "php {artisan} octane:start --server=frankenphp --host=0.0.0.0 \
-             --port={FRANKENPHP_HTTP_PORT}"
-        ));
-    }
-    unit.restart = Some(RestartPolicy::Always);
-    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
-    unit
-}
-
-/// The `PHP_*` variables of the serversideup image derived from the user's
-/// native PHP settings (issue #56), so both modes run the same limits. Every
-/// name below is documented in the image's environment variable
-/// specification; a native setting without a documented variable is never
-/// invented. The image's own defaults (`PHP_DISPLAY_ERRORS=Off`,
-/// `PHP_MEMORY_LIMIT=256M`, ...) are production-oriented and would turn a
-/// dev exception into a blank page after the switch.
-///
-/// Mirrors the native php.ini the settings write (`php::config`): errors on
-/// screen with `E_ALL`, the image documents a numeric level, and `E_ALL` is
-/// 32767 on every PHP line the catalog pins, and `post_max_size` synced to
-/// `upload_max_filesize` like the native writer. All values are rendered
-/// from integers, so none can carry the `%` systemd specifiers escape.
-pub(super) fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
-    vec![
-        EnvVar::new("PHP_DISPLAY_ERRORS", "On"),
-        EnvVar::new("PHP_ERROR_REPORTING", "32767"),
-        EnvVar::new(
-            "PHP_UPLOAD_MAX_FILE_SIZE",
-            format!("{}M", config.upload_max_filesize),
-        ),
-        EnvVar::new(
-            "PHP_POST_MAX_SIZE",
-            format!("{}M", config.upload_max_filesize),
-        ),
-        EnvVar::new("PHP_MEMORY_LIMIT", format!("{}M", config.memory_limit)),
-    ]
+    unit.volumes.push(project);
 }

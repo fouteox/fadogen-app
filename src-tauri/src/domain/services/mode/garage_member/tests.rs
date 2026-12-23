@@ -23,6 +23,7 @@ fn pod(garage: Option<ProjectGarage>) -> ProjectPod {
             std::path::Path::new("/tmp/myapp/public"),
         )
         .unwrap(),
+        server: crate::domain::projects::server::ProjectServer::Php,
         php_config: PhpConfig::default(),
         image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
         container_port: 20001,

@@ -1,9 +1,10 @@
 //! The Units Fadogen delivers: the static catalog (the `fadogen` network) and
-//! the dynamic per-project catalog (one pod, its FrankenPHP container, and
+//! the dynamic per-project catalog (one pod, its application container, and
 //! the stateful members, database and cache, with their named volumes).
 //!
 //! Definitions only; depositing and starting them is the orchestration's job.
 
+mod compiled;
 mod connection;
 mod images;
 mod members;
@@ -12,6 +13,7 @@ mod php;
 mod spec;
 mod volumes;
 
+pub use compiled::*;
 pub(crate) use connection::*;
 pub use images::*;
 pub use members::*;
@@ -73,7 +75,7 @@ const PROJECT_START_TIMEOUT_SECONDS: u32 = 90;
 ///
 /// Network-facing directives live here, never on the members: the pod takes
 /// the network its host gives it and publishes the project's allocated port
-/// to FrankenPHP's HTTP port on the host loopback (ADR 0014). A switched-on
+/// to the application's HTTP port on the host loopback (ADR 0014). A switched-on
 /// project gets an `[Install]` section so systemd brings the pod back at
 /// Machine boot; a switched-off one gets none, the section's presence in the
 /// deposited file is the desired state, `systemctl --user enable` being
@@ -88,7 +90,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     unit.networks = vec![spec.host.network.clone()];
     unit.ports = vec![PublishedPort::loopback_to(
         spec.container_port,
-        FRANKENPHP_HTTP_PORT,
+        APPLICATION_HTTP_PORT,
     )];
     unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
     unit.install = spec.enabled.then_some(InstallTarget::Default);
@@ -100,8 +102,8 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 }
 
 /// Every member file this project's current spec does NOT emit, among all
-/// the files a past `.env` may have deposited: every member container but
-/// the PHP one, and one volume per known key. The redeposit removes them so a
+/// the files a past server or `.env` may have deposited. The redeposit
+/// removes unused containers and volume units so a
 /// service dropped from the `.env` (or moved to another engine) can never
 /// restart with the pod. Dependency order, volumes first: removal stops in
 /// reverse. The named volumes themselves survive in the Machine, only the
@@ -109,23 +111,14 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     assert_shell_safe_slug(spec.slug);
     assert_shell_safe_volume_key(spec.volume_key);
-    let emitted: Vec<String> = project_members(spec)
-        .into_iter()
-        .flat_map(|(volumes, container)| {
-            volumes
-                .iter()
-                .map(Quadlet::file_name)
-                .chain([container.file_name()])
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let emitted: Vec<String> = project_units(spec).iter().map(Quadlet::file_name).collect();
 
     let pod_name = project_pod_unit_name(spec.slug);
     let mut candidates: Vec<Unit> = member_volume_keys()
         .iter()
         .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
         .collect();
-    for role in MEMBER_CONTAINER_ROLES.iter().filter(|role| **role != "php") {
+    for role in MEMBER_CONTAINER_ROLES {
         // Removal only reads names; the image is the constructor's toll.
         candidates.push(
             ContainerUnit::new(format!("{pod_name}-{role}"), removal_placeholder_image()).into(),
@@ -190,7 +183,12 @@ pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
 /// Every Unit of one project: pod first so its members can reference it,
 /// then each stateful member, its volumes before its container.
 pub fn project_units(spec: &ProjectPodSpec) -> Vec<Unit> {
-    let mut units = vec![project_pod(spec).into(), project_php(spec).into()];
+    let mut units = vec![project_pod(spec).into()];
+    if let Some((volume, app)) = compiled_application(spec) {
+        units.extend([Unit::from(volume), Unit::from(app)]);
+    } else {
+        units.push(project_php(spec).into());
+    }
     for (volumes, container) in project_members(spec) {
         units.extend(volumes.into_iter().map(Unit::from));
         units.push(container.into());

@@ -28,9 +28,8 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
         .map(|(_, tag)| PinnedImage::new(FRANKENPHP_IMAGE_REPOSITORY, *tag))
 }
 
-/// HTTP port FrankenPHP listens on inside the container: the serversideup
-/// image default (`CADDY_HTTP_PORT`), unprivileged.
-pub const FRANKENPHP_HTTP_PORT: u16 = 8080;
+/// Unprivileged HTTP port shared by FrankenPHP and the compiled servers.
+pub const APPLICATION_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
 /// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is

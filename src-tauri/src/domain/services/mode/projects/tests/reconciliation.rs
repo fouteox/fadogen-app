@@ -234,6 +234,7 @@ fn stale_member_units_keep_only_the_deposited_files() {
             &test_tree("/tmp/stale1/public"),
         )
         .unwrap(),
+        server: crate::domain::projects::server::ProjectServer::Php,
         php_config: PhpConfig::default(),
         image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
         container_port: 20001,

@@ -1,6 +1,7 @@
 use super::*;
 
 mod cache;
+mod compiled;
 mod database;
 mod directives;
 mod gateways;
@@ -21,7 +22,8 @@ fn spec() -> ProjectPodSpec<'static> {
         slug: "myapp",
         path: "/Users/dev/My Projects/myapp",
         webroot: "/Users/dev/My Projects/myapp/public",
-        php_image: frankenphp_image("8.4").unwrap(),
+        server: crate::domain::projects::server::ProjectServer::Php,
+        application_image: frankenphp_image("8.4").unwrap(),
         php_config: PhpConfig::default(),
         container_port: 20001,
         enabled: true,

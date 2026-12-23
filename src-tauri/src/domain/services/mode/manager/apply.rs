@@ -147,7 +147,10 @@ pub(super) async fn commit(
         pod_switched_off = stopped.is_ok();
         stopped
     } else {
-        start(handles, pod, steps, needing).await
+        // Source changes do not change the deposited units. An explicit
+        // start must run the compiler again even when the pod is active.
+        let rebuild = pod.server.is_compiled() && target == ProjectTarget::Container(true);
+        start(handles, pod, steps, needing || rebuild).await
     };
     let gesture_ok = gesture.is_ok();
     match gesture {
