@@ -254,7 +254,7 @@ pub async fn configure_site_deployment_key(
         super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     match site.environment {
         DeploymentEnvironment::Production => {
-            service::configure_key(&state.db, &server, &site_id, &public_key).await?
+            service::configure_key(&state.db, &server, &site.request(), &public_key).await?
         }
         DeploymentEnvironment::Preview => {
             service::configure_preview_key(&state.db, &server, &site.request(), &public_key).await?

@@ -33,6 +33,29 @@ test("a failed workflow leaves the deployed version visible until the server con
   expect(screen.queryByRole("button", { name: "Open site" })).toBeNull();
 });
 
+test("a site never deployed takes the key its first push needs", async () => {
+  const installed: unknown[] = [];
+  mockCommands({
+    listHttpSites: () => [],
+    configureSiteDeploymentKey: (args) => {
+      installed.push(args);
+      return null;
+    },
+  });
+  await renderWithProviders(<ProductionSite server={server} teamId={team.id} site={linked} />, {
+    client: testQueryClient(),
+  });
+  await screen.findByText("Not deployed yet.");
+  const submit = screen.getByRole("button", { name: "Install restricted deployment key" });
+  const key = "ssh-ed25519 AAAA";
+  fireEvent.change(screen.getByLabelText("Dedicated deployment public key"), {
+    target: { value: key },
+  });
+  fireEvent.click(submit);
+  await screen.findByText("Deployment key installed.");
+  expect(installed).toEqual([{ serverId: server.id, siteId: linked.id, publicKey: key }]);
+});
+
 test("an unreachable server offers a fresh observation without inventing a first deployment", async () => {
   const client = testQueryClient();
   let reads = 0;

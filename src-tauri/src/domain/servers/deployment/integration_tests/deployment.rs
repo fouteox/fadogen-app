@@ -14,6 +14,17 @@ fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
     }
 }
 
+/// Deploys `image` as the site's workflow does, through its restricted key.
+async fn ci_deploy(ci: &SshClient, image: &str) -> super::super::SiteDeployment {
+    let deployed = ci.exec_raw(image).await.unwrap();
+    assert!(
+        deployed.success(),
+        "restricted CI deployment failed: {}",
+        deployed.stderr
+    );
+    serde_json::from_str(deployed.stdout.trim()).unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
 async fn deployment_over_real_ssh_and_acme() {
@@ -84,9 +95,21 @@ PY"#).await;
             letter.to_string().repeat(40)
         )
     };
-    let first = service::deploy(&db, &server, &linked.request(), &image('a'))
+    // The path the app offers: the key of a site never deployed, then the
+    // first push of its workflow. A first release that fails keeps the site.
+    service::configure_key(
+        &db,
+        &server,
+        &linked.request(),
+        &std::fs::read_to_string(&fixture.ci_public_key).unwrap(),
+    )
+    .await
+    .unwrap();
+    let ci = SshClient::connect(ci_config(&fixture, &fingerprint))
         .await
         .unwrap();
+    assert!(!ci.exec_raw(&image('d')).await.unwrap().success());
+    let first = ci_deploy(&ci, &image('a')).await;
     assert_eq!(first.active, "blue");
     let body = wait_https(&client, &linked.configuration.domain).await;
     let connection = checked(&ssh, "printf '%s' \"$SSH_CONNECTION\"").await;
@@ -159,30 +182,24 @@ PY"#).await;
         image('a')
     );
     eprintln!("Unready release rejected and rollback passed; testing restricted SSH");
-    service::configure_key(
-        &db,
-        &server,
-        &linked.id,
-        &std::fs::read_to_string(&fixture.ci_public_key).unwrap(),
-    )
-    .await
-    .unwrap();
-    let ci = SshClient::connect(ci_config(&fixture, &fingerprint))
-        .await
-        .unwrap();
-    for forbidden in ["id", "remove", "rollback"] {
+    for forbidden in ["id", "remove", "rollback", "register"] {
         assert!(!ci.exec_raw(forbidden).await.unwrap().success());
     }
-    let deployed = ci.exec_raw(&image('b')).await.unwrap();
-    assert!(
-        deployed.success(),
-        "restricted CI deployment failed: {}",
-        deployed.stderr
-    );
-    let result: super::super::SiteDeployment =
-        serde_json::from_str(deployed.stdout.trim()).unwrap();
+    let result = ci_deploy(&ci, &image('b')).await;
     assert_eq!(result.id, linked.id);
     assert_eq!(result.image, image('b'));
+    // Every tag of the bench names one build but the unready one: the releases
+    // that serve and roll back keep theirs, the refused candidate leaves.
+    let kept = checked(
+        &ssh,
+        "export XDG_RUNTIME_DIR=/run/user/$(id -u); podman images --format '{{.Repository}}:{{.Tag}}' ghcr.io/qualification/app | sort -u",
+    )
+    .await;
+    assert_eq!(
+        kept.lines().collect::<Vec<_>>(),
+        [image('a'), image('b')],
+        "images kept on the server"
+    );
     stop.cancel();
 
     let (requests, failures) = traffic.await.unwrap();

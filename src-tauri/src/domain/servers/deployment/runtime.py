@@ -74,6 +74,21 @@ def durable_unlink(path):
         os.close(directory)
 
 
+def stale_images(images, repository, kept):
+    """What to remove of `images`, as Podman lists them, so that `repository`
+    keeps only the references `kept`: names, or the identity of a build pulled by
+    digest, which has none. A build that keeps another name only loses one."""
+    stale = set()
+    for image in images:
+        names, digests = image.get('Names') or [], image.get('RepoDigests') or []
+        if kept.intersection(digests):
+            continue
+        if not names and any(digest.partition('@')[0] == repository for digest in digests):
+            stale.add(image['Id'])
+        stale.update(name for name in names if name.rpartition(':')[0] == repository and name not in kept)
+    return sorted(stale)
+
+
 SITE_SERVERS = ('https', 'tunnel')
 
 
@@ -252,7 +267,29 @@ class Deployment:
             time.sleep(1)
         print('Drain deadline reached; remaining connections will close', file=sys.stderr)
 
-    def discard_unpublished(self):
+    def discard_images(self):
+        """Frees the disk of the images of this repository that no Unit runs
+        and no site rolls back to. The registry keeps every one of them, so
+        what fails here never fails the operation that came before."""
+        repository = self.site['repository']
+        try:
+            kept = {line[6:] for unit in self.units.glob('fadogen-*.container')
+                    for line in unit.read_text().splitlines() if line.startswith('Image=')}
+            for path in (self.root / 'sites').glob('*.json'):
+                if path.name.startswith('.'):
+                    continue
+                site = json.loads(path.read_text())
+                if site['repository'] == repository:
+                    kept.add(Deployment(self.home, site).previous_image())
+            stale = stale_images(json.loads(self.run('podman', 'images', '--format', 'json')), repository, kept)
+            if stale:
+                self.run('podman', 'rmi', *stale)
+        except Exception as error:
+            print('Unused images retained: ' + str(error), file=sys.stderr)
+
+    def discard_unserved(self):
+        """Stops and removes the colours of a site the proxy does not serve,
+        and keeps its registration for its next deployment."""
         self.require_not_removing()
         if self.fragment.exists():
             raise RuntimeError('An active site cannot be relinked')
@@ -264,9 +301,16 @@ class Deployment:
                 self.systemctl('stop', color)
                 durable_unlink(self.unit(color))
         self.systemctl('daemon-reload')
-        for path in [self.root / 'sites' / (self.site['id'] + '.json'), self.history]:
-            if path.exists():
-                durable_unlink(path)
+        if self.history.exists():
+            durable_unlink(self.history)
+        self.discard_images()
+
+    def discard_unpublished(self):
+        """Forgets a site the proxy does not serve, its registration included."""
+        self.discard_unserved()
+        registration = self.root / 'sites' / (self.site['id'] + '.json')
+        if registration.exists():
+            durable_unlink(registration)
 
     def remove(self):
         # The durable intent blocks deployment and key installation across
@@ -300,6 +344,7 @@ class Deployment:
                 durable_unlink(path)
         atomic_write(self.removed, self.site['id'])
         durable_unlink(self.removal)
+        self.discard_images()
 
     def route(self, color):
         return {'match': [{'host': [self.site['domain']]}], 'handle': [{
@@ -370,6 +415,9 @@ class Deployment:
         self.systemctl('daemon-reload')
         route = self.route(new)
         history = json.loads(self.history.read_text()) if self.history.exists() else {}
+        # The serving release goes back to its own previous one until the proxy
+        # takes this one; nothing older is ever read again.
+        history = {release: previous for release, previous in history.items() if release == old_image}
         history[image] = old_image
         atomic_write(self.history, json.dumps(history))
         atomic_write(self.fragment, json.dumps(route))
@@ -389,6 +437,7 @@ class Deployment:
             raise
         if old:
             self.retire(old)
+        self.discard_images()
         return {'id': self.site['id'], 'domain': self.site['domain'], 'active': new,
                 'image': image, 'previousImage': old_image}
 
@@ -593,16 +642,18 @@ def run_preview(home, args, forced_command):
         previews.remove_instance(number)
         return None
     site = previews.instance(number, image)
-    return deploy_or_discard(Deployment(home, site), lambda deployment: deployment.deploy(image))
+    # A preview is registered by its deployment: one that never served frees its ports.
+    deployment = Deployment(home, site)
+    return deploy_or_discard(deployment, lambda: deployment.deploy(image), deployment.discard_unpublished)
 
 
-def deploy_or_discard(deployment, action):
+def deploy_or_discard(deployment, action, discard):
     try:
-        return action(deployment)
+        return action()
     except Exception:
         if not deployment.fragment.exists():
             try:
-                deployment.discard_unpublished()
+                discard()
             except Exception as cleanup_error:
                 print('Pending site retained: ' + str(cleanup_error), file=sys.stderr)
         raise
@@ -651,7 +702,7 @@ def main():
             print(json.dumps(sites))
             return
         if len(sys.argv) not in (3, 4):
-            raise ValueError('Usage: fadogen-site-deploy SITE IMAGE|rollback|remove')
+            raise ValueError('Usage: fadogen-site-deploy SITE IMAGE|register STAGED|rollback|remove')
         site_id, image = sys.argv[1:3]
         if not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', site_id):
             raise ValueError('Invalid site identifier')
@@ -668,13 +719,26 @@ def main():
                     durable_unlink(marker)
             print('null')
             return
+        if image == 'register' and not forced_command:
+            if len(sys.argv) != 4:
+                raise ValueError('Registration requires the site configuration')
+            staged = Path(sys.argv[3])
+            if (root / 'caddy/sites' / (site_id + '.json')).exists():
+                # A published site keeps the configuration it serves with.
+                staged.unlink()
+            else:
+                register_site(root, site_id, staged, lambda existing: Deployment(home, existing).discard_unpublished())
+            print('null')
+            return
         if len(sys.argv) == 4:
             register_site(root, site_id, Path(sys.argv[3]), lambda existing: Deployment(home, existing).discard_unpublished())
         site = json.loads(site_file.read_text())
         deployment = Deployment(home, site)
         if forced_command:
             validate_image(image, site['repository'])
-        result = deploy_or_discard(deployment, lambda deployment: deployment.rollback() if image == 'rollback' else deployment.deploy(image))
+        # The app registered the site before its first deployment, whose failure leaves it ready for the next.
+        result = deploy_or_discard(deployment, lambda: deployment.rollback() if image == 'rollback' else deployment.deploy(image),
+                                   deployment.discard_unserved)
         print(json.dumps(result))
 
 

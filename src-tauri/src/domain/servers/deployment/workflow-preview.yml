@@ -1,4 +1,5 @@
-# Save as .github/workflows/fadogen-preview.yml in the application's repository.
+# Save as .github/workflows/fadogen-preview.yml on the default branch of the
+# application's repository, where GitHub reads the job that removes previews.
 # A pull request carrying the fadogen-preview label is built and served at
 # https://pr-<number>.__DOMAIN__ until the label is removed or the pull request
 # closes. Pull requests from forks never get a preview.
@@ -14,14 +15,26 @@
 name: Preview __SITE__
 on:
   pull_request:
-    types: [labeled, unlabeled, synchronize, reopened, closed]
+    types: [labeled, synchronize, reopened]
+  # GitHub runs no pull_request workflow on a pull request in conflict, so the
+  # removal answers the event that ignores conflicts. That event carries the
+  # repository's secrets: its job never checks out or runs the pull request.
+  pull_request_target:
+    types: [unlabeled, closed]
 permissions: {}
+# A group keeps one pending run and cancels the one it replaces: a run with
+# nothing to do stays out of its pull request's group.
 concurrency:
-  group: fadogen-preview-__SITE__-${{ github.event.pull_request.number }}
+  group: >-
+    fadogen-preview-__SITE__-${{ github.event.pull_request.number }}${{
+    (github.event_name == 'pull_request') != (github.event.pull_request.state == 'open' &&
+    contains(github.event.pull_request.labels.*.name, 'fadogen-preview')) &&
+    format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 jobs:
   build:
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.state == 'open' &&
       contains(github.event.pull_request.labels.*.name, 'fadogen-preview')
@@ -61,11 +74,12 @@ jobs:
         run: |
           [[ "$FADOGEN_PREVIEW" =~ ^[1-9][0-9]{0,5}$ ]] || exit 1
           echo "Preview: https://pr-$FADOGEN_PREVIEW.__DOMAIN__" >> "$GITHUB_STEP_SUMMARY"
-  # Removal follows the pull request's state, not one event: a pending run
-  # that a later event replaces is never needed to remove a preview. Removing
-  # a preview that does not exist changes nothing.
+  # Removal follows the pull request's state, not one event. Only a run that
+  # deploys or removes the same preview replaces it. Removing a preview that
+  # does not exist changes nothing.
   remove:
     if: >-
+      github.event_name == 'pull_request_target' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.state != 'open' ||
        !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))
