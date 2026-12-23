@@ -339,7 +339,8 @@ jobs:
         run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
 
       # The feature only this workflow builds, linted where it changes code:
-      # the macOS trust step takes another body under it. ci.yml and
+      # the macOS trust step takes another body under it, and the Linux proxy
+      # listens on 127.0.0.1 alone. ci.yml and
       # cross-target.yml lint the default build. After the suite, so a lint
       # finding never hides the screenshots.
       - name: Clippy with the webdriver feature
