@@ -74,10 +74,10 @@ pod must be in the native database after the return. On the hosted runners the
 first build took 46 to 77 seconds for Go and 103 to 165 seconds for Rust, and the build
 after an edit one to four seconds.
 
-The bench creates the native database of `benchgo` before the entry: the copy
-refuses a native instance that runs without the database the `.env` names. The
-starter's `.env` also logs in as `postgres`, a role the native instances do not
-have, and the bench prints that login without judging it.
+The native instance holds neither the database `benchgo` names nor the
+`postgres` login its `.env` carries. The entry must pass without that database
+(#761), and after the return the login must read, write and alter the table the
+pod left (#762).
 
 ## Ouverture du portail par #193
 

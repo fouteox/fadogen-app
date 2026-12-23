@@ -3,7 +3,8 @@
 # An official Laravel Go or Rust starter in its pod, with a live PostgreSQL
 # and a live Redis. The Rust project comes with the .env its creation writes
 # and a native database the entry has to copy. The Go one is the bare clone of
-# the starter, without a .env, which the first start writes. Each is compiled
+# the starter, without a .env, which the first start writes, and a native
+# instance that holds neither its database nor its login. Each is compiled
 # in its pod, migrated there, read and written through its own framework,
 # edited, compiled again by an explicit start, and returned to native with
 # what it wrote. A failure is recorded for the driver, and the script ends
@@ -31,8 +32,6 @@ if [ "$language" = rust ]; then
   native_psql -U root -d "$name" -c "$rows_sql" -c "INSERT INTO bench_rows (label) VALUES ('native-1')"
 else
   user=postgres; database=laravel; expected='["pod"]'
-  # The copy of the entry refuses a native instance that lacks the database.
-  native_psql -U root -d postgres -c "CREATE DATABASE $database"
 fi
 
 # enter: the explicit start of the project page, then the readiness it polls.
@@ -97,4 +96,7 @@ grep '^DATABASE_URL=\|^REDIS_URL=' "$tree/.env"
 rows=$(native_psql -U root -d "$database" -c 'SELECT json_agg(label ORDER BY id) FROM bench_rows' | tr -d ' ')
 echo "native rows: $rows"
 [ "$rows" = "$expected" ] || bench_failed "the rows of $name back in the Native mode"
-echo "native login of the .env: $(native_psql -U "$user" -d "$database" -c 'SELECT current_user' 2>&1)"
+login=$(native_psql -v ON_ERROR_STOP=1 -q -U "$user" -d "$database" -c 'ALTER TABLE bench_rows ADD COLUMN note text' \
+  -c "INSERT INTO bench_rows (label) VALUES ('native-2')" -c 'SELECT current_user, count(*) FROM bench_rows' 2>&1)
+echo "native login of the .env: $login"
+[ "$login" = "$user|$(($(jq length <<<"$expected") + 1))" ] || bench_failed "the .env login of $name back in the Native mode"
