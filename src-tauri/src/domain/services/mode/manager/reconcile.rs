@@ -3,7 +3,7 @@ use super::*;
 pub(super) async fn members(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &projects::ProjectPod,
-    entering_container: bool,
+    occasion: CopyOccasion,
     first_failure: &mut Option<ServiceError>,
 ) {
     let &ModeHandles {
@@ -28,14 +28,12 @@ pub(super) async fn members(
             // off has no member to copy into, and keeps what it
             // is owed until the gesture that switches it on.
             if pod.enabled {
-                match data_copy::copy_into_member(handles, pod, unit_paths, entering_container)
-                    .await
-                {
+                match data_copy::copy_into_member(handles, pod, unit_paths, occasion).await {
                     // The schema dump follows the copy, which
                     // empties and refills the member (issue
                     // #153). A copy that failed is retried by the
                     // next gesture, and the load with it.
-                    Ok(()) => {
+                    Ok(_) => {
                         if let Err(e) = schema_dump::load_into_member(podman, pod).await {
                             // Its detail is a fixed phase, never
                             // what a client said.

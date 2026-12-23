@@ -419,4 +419,40 @@ mod tests {
 
         assert_eq!(second, format!("{}-2", "a".repeat(60)));
     }
+
+    /// A volume that is not mounted at launch says nothing of the projects
+    /// it holds, so neither its watched directory nor their rows go.
+    #[sqlx::test]
+    async fn an_unmounted_volume_keeps_its_watched_directory_and_projects(pool: SqlitePool) {
+        crate::infra::paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+        let service = ProjectService::new(pool);
+        let volumes = tempfile::tempdir().unwrap();
+        let mounted = volumes.path().join("External");
+        let sites = mounted.join("Sites");
+        std::fs::create_dir_all(sites.join("shop")).unwrap();
+        let watched = service
+            .create_watched_directory(sites.to_str().unwrap())
+            .await
+            .unwrap();
+        let found = service
+            .scan_directory_for_projects(&watched.id, &sites)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1, "control: the project is registered");
+
+        // The volume goes, the app launches, the volume comes back.
+        let unplugged = volumes.path().join("unplugged");
+        std::fs::rename(&mounted, &unplugged).unwrap();
+        assert!(service.cleanup_missing_projects().await.unwrap().is_empty());
+        std::fs::rename(&unplugged, &mounted).unwrap();
+
+        assert_eq!(
+            (
+                service.list_watched_directories().await.unwrap().len(),
+                service.list_projects().await.unwrap().len(),
+            ),
+            (1, 1),
+            "(watched directories, projects) once the volume is back"
+        );
+    }
 }

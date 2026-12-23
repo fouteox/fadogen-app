@@ -119,8 +119,7 @@ async fn the_gesture_after_a_failed_copy_copies_again(pool: SqlitePool) {
 
     assert_eq!(podman.calls().len(), 12);
     assert!(
-        std::fs::read_dir(&unit_paths.data_backup_dir)
-            .is_ok_and(|mut entries| entries.next().is_none()),
+        standing_backups(&unit_paths).is_empty(),
         "the landed copy consumed the backup"
     );
 }

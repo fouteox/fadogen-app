@@ -182,3 +182,104 @@ fn an_engine_the_platform_serves_nothing_for_installs_nothing() {
         }]
     );
 }
+
+#[test]
+fn an_env_port_another_process_listens_on_installs_beside_it_and_moves_the_env() {
+    // A MySQL of Homebrew holds 3306: Fadogen knows no service there, and an
+    // instance installed on that port could not start.
+    let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+    let listening = [3306, 3307].into();
+    let plan = build_plan(&NativePlanInputs {
+        listening: &listening,
+        ..inputs(&derived, &macos_metadata())
+    });
+    assert_eq!(plan.installs[0].port, 3308);
+    assert_eq!(plan.env_writes[0].port, 3308);
+    assert_eq!(plan.instances, vec!["mariadb-12".to_string()]);
+}
+
+#[test]
+fn an_installed_instance_is_joined_whatever_listens_on_its_port() {
+    // It is most often the one listening there. A stranger in its place is
+    // told apart when the instance is started, before anything is written.
+    let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+    let installed = [service(ServiceType::MariaDB, "12", 3306)];
+    let listening = [3306].into();
+    let plan = build_plan(&NativePlanInputs {
+        installed: &installed,
+        listening: &listening,
+        ..inputs(&derived, &macos_metadata())
+    });
+    assert!(plan.is_empty(), "{plan:?}");
+    assert_eq!(plan.instances, vec!["mariadb-12".to_string()]);
+}
+
+/// What a native project writes to, `laravel` on the MariaDB of 3306 unless
+/// the test says otherwise.
+fn neighbour(project: &str) -> NeighbourDatabase {
+    NeighbourDatabase {
+        project: project.to_string(),
+        engine: DatabaseEngine::MariaDb,
+        port: 3306,
+        database: "laravel".to_string(),
+    }
+}
+
+#[test]
+fn a_database_other_native_projects_address_is_never_replaced_without_consent() {
+    // Laravel names every database `laravel` out of the box: the copy back
+    // would replace the one the neighbours go on writing to.
+    let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\nDB_DATABASE=laravel\n");
+    let installed = [service(ServiceType::MariaDB, "12", 3306)];
+    let neighbours = [
+        neighbour("blog"),
+        NeighbourDatabase {
+            port: 3307,
+            ..neighbour("elsewhere")
+        },
+        NeighbourDatabase {
+            database: "shop".to_string(),
+            ..neighbour("shop")
+        },
+        NeighbourDatabase {
+            engine: DatabaseEngine::MySql,
+            ..neighbour("other-engine")
+        },
+    ];
+    let metadata = macos_metadata();
+    let back = NativePlanInputs {
+        installed: &installed,
+        neighbours: &neighbours,
+        deposited_database: Some((DatabaseEngine::MariaDb, "12".to_string())),
+        ..inputs(&derived, &metadata)
+    };
+    let plan = build_plan(&back);
+    assert_eq!(
+        plan.warnings,
+        vec![NativePlanWarning::SharedDatabase {
+            service: ServiceType::MariaDB,
+            database: "laravel".to_string(),
+            projects: vec!["blog".to_string()],
+        }]
+    );
+    assert!(plan.require_consent(false).is_err());
+    assert!(plan.require_consent(true).is_ok());
+
+    // Nothing is replaced when nothing is copied: a member never filled
+    // comes back without its data.
+    let never_filled = build_plan(&NativePlanInputs {
+        copy_due: CopyDue {
+            database: true,
+            cache: false,
+        },
+        ..back
+    });
+    assert!(
+        !never_filled
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, NativePlanWarning::SharedDatabase { .. })),
+        "{:?}",
+        never_filled.warnings
+    );
+}

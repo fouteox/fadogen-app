@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fireEvent, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { mockCommands } from "@/bindings";
 import { modeKeys } from "@/lib/query-keys";
+import { useDataCopyStore } from "@/stores/data-copy";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { IDENTITY, fullProject, modeStatus, projectUnit as unit } from "@/test/units";
 import {
@@ -35,6 +36,7 @@ afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
   // test's commands (Tauri's own caution).
   clearMocks();
+  act(() => useDataCopyStore.getState().clearProject(PROJECT_ID));
 });
 
 /**
@@ -67,6 +69,8 @@ async function renderSection({
       return recorded;
     },
     setProjectContainerState: () => null,
+    copyProjectDataIntoPod: () => null,
+    keepProjectPodData: () => null,
   });
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(units));
@@ -346,20 +350,53 @@ describe("a project whose data never reached its pod", () => {
     expect(screen.getByText(/Not copied into the pod yet: Cache\./)).toBeTruthy();
   });
 
-  test("the replay is the gesture that switches the pod on, which copies", async () => {
+  test.each([
+    ["Copy now", "copyProjectDataIntoPod"],
+    ["Keep the pod's data", "keepProjectPodData"],
+  ] as const)("%s answers which side the project goes on with", async (action, command) => {
     const { calls } = await renderSection({
       units: fullProject(),
       recorded: recordedState({ copyDue: { database: true, cache: false } }),
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy now" }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
 
-    await waitFor(() =>
-      expect(calls).toContainEqual({
-        command: "setProjectContainerState",
-        args: { projectId: PROJECT_ID, enabled: true },
+    await waitFor(() => expect(calls).toContainEqual({ command, args: { projectId: PROJECT_ID } }));
+    expect(calls.some((call) => call.command === "setProjectContainerState")).toBe(false);
+  });
+
+  test.each([
+    ["en", /Copying replaces what the pod wrote since, and Fadogen keeps a backup of it/],
+    ["fr", /La copie remplace ce que le pod a écrit depuis, et Fadogen en garde une sauvegarde/],
+  ])("says in %s what a copy replaces", async (language, text) => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ copyDue: { database: true, cache: false } }),
+      language,
+    });
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  test("no gesture reaches the pod while its data is travelling", async () => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({
+        copyDue: { database: true, cache: false },
+        applicationReady: true,
       }),
-    );
+    });
+    const gestures = () =>
+      ["Copy now", "Keep the pod's data", "Rebuild and restart"].map((name) =>
+        screen.getByRole("button", { name }).hasAttribute("disabled"),
+      );
+    const podSwitch = () => screen.getByRole("switch").getAttribute("data-disabled");
+    expect(gestures()).toEqual([false, false, false]);
+    expect(podSwitch()).toBeNull();
+
+    act(() => useDataCopyStore.getState().setPhase(PROJECT_ID, "copying"));
+
+    expect(gestures()).toEqual([true, true, true]);
+    expect(podSwitch()).toBe("");
   });
 
   test("says nothing of a project whose copies landed", async () => {

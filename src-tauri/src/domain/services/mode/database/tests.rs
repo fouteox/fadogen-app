@@ -37,6 +37,7 @@ fn pod(engine: DatabaseEngine) -> ProjectPod {
             administrator_password: "admin-secret".into(),
             options: vec![],
             url_scheme: None,
+            foreign_url: false,
         }),
         schema_connection: None,
         cache: None,

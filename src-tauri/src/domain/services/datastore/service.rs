@@ -415,6 +415,28 @@ impl DatastoreService {
         .await
     }
 
+    /// Starts a service unless Fadogen already runs it. One that cannot
+    /// start says why: its port may be held by a server that is not ours,
+    /// and whoever is about to write to it must not take that one for it.
+    pub async fn ensure_running(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
+        if manager::is_service_running(id, self.running.clone()).await {
+            return Ok(());
+        }
+        match self.start_service(emitter, id).await {
+            Ok(()) => {
+                emit_status(emitter, id, ServiceStatus::Running);
+                Ok(())
+            }
+            Err(ServiceError::AlreadyRunning(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The ids of the services Fadogen runs.
+    pub async fn running_ids(&self) -> Vec<String> {
+        manager::get_running_service_ids(self.running.clone()).await
+    }
+
     /// Stops a service.
     pub async fn stop_service(&self, id: &str) -> Result<()> {
         manager::stop_service(id, self.running.clone()).await

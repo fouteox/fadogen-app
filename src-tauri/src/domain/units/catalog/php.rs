@@ -1,8 +1,8 @@
 use super::{
     APPLICATION_HTTP_PORT, ContainerUnit, EnvVar, GARAGE_MEMBER_S3_PORT, POD_LOOPBACK,
-    PROJECT_START_TIMEOUT_SECONDS, PhpConfig, PodmanSecret, ProjectPodSpec, RestartPolicy,
-    SecretMount, SharedEndpoint, VolumeMount, assert_shell_safe_slug, project_php_container_name,
-    project_pod_unit_name, rebuild_connection_url,
+    PROJECT_START_TIMEOUT_SECONDS, PhpConfig, PodmanSecret, ProjectDatabase, ProjectPodSpec,
+    RestartPolicy, SecretMount, SharedEndpoint, VolumeMount, assert_shell_safe_slug,
+    project_php_container_name, project_pod_unit_name, rebuild_connection_url,
 };
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
 
@@ -226,53 +226,24 @@ pub(super) fn application_environment(spec: &ProjectPodSpec, unit: &mut Containe
             .extend(php_ini_environment(&spec.php_config));
     }
     // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
-    // driver), a foreign hostname (db, redis) or a URL carrying its own
-    // host, while the stateful members only listen on the pod loopback.
-    // Real environment variables outrank the .env (phpdotenv's immutable
-    // writer, the same mechanism as MAIL_HOST above): the member is pinned
-    // to the derived connection wholesale, host normalized to the pod
-    // loopback, socket cleared, URL neutralized (an empty url is falsy for
-    // Laravel's ConfigurationUrlParser, so the split keys below apply).
+    // driver) or a foreign hostname (db, redis), while the stateful members
+    // only listen on the pod loopback. Real environment variables outrank
+    // the .env (phpdotenv's immutable writer, the same mechanism as
+    // MAIL_HOST above): the address of the member and its login are pinned,
+    // host normalized to the pod loopback, socket cleared.
     if let Some(database) = spec.database {
-        let connection =
-            if spec.server.is_compiled() && database.engine == super::DatabaseEngine::PostgreSql {
-                "postgres"
-            } else {
-                database.engine.connection_name()
-            };
-        // The pinned URL is always rebuilt on the derived identity and the
-        // pod loopback, residual options (a charset, serverVersion, ...)
-        // preserved: Doctrine reads only DATABASE_URL, an empty one would
-        // strand a Symfony project, which has no Laravel split keys to fall
-        // back to, and for Laravel the URL merges to exactly the pinned
-        // split keys.
-        let db_url = rebuild_connection_url(
-            database.url_scheme.as_deref().unwrap_or(connection),
-            &database.username,
-            &database.password,
-            database.port,
-            Some(&database.database),
-            &database.options,
-        );
-        unit.environment.extend([
-            // Doctrine (Symfony) and pre-11 Laravel read DATABASE_URL:
-            // pinned to the same value as DB_URL.
-            EnvVar::new("DB_URL", db_url.clone()),
-            EnvVar::new("DATABASE_URL", db_url),
-        ]);
-        // Laravel Go uses DATABASE_URL and treats DB_CONNECTION as a named connection.
-        if spec.server != crate::domain::projects::server::ProjectServer::LaravelGo {
-            unit.environment
-                .push(EnvVar::new("DB_CONNECTION", connection));
-        }
         unit.environment.extend([
             EnvVar::new("DB_HOST", "127.0.0.1"),
             EnvVar::new("DB_PORT", database.port.to_string()),
-            EnvVar::new("DB_DATABASE", &database.database),
             EnvVar::new("DB_USERNAME", &database.username),
             EnvVar::new("DB_PASSWORD", &database.password),
             EnvVar::new("DB_SOCKET", ""),
         ]);
+        if spec.server.is_compiled() {
+            pin_database_choice(spec.server, database, unit);
+        } else if database.foreign_url {
+            pin_database_url(database.engine.connection_name(), database, unit);
+        }
     }
     if let Some(cache) = spec.cache {
         // Same rule, plus the logical database the REDIS_URL path selects.
@@ -295,4 +266,56 @@ pub(super) fn application_environment(spec: &ProjectPodSpec, unit: &mut Containe
     let mut project = VolumeMount::host_path(path, path);
     project.relabel = spec.host.project_relabel;
     unit.volumes.push(project);
+}
+
+/// Which database a compiled server opens, pinned whole: its process is the
+/// only one that runs in the member.
+///
+/// A PHP member never gets these. A test suite runs in it, from the
+/// project's terminal, and chooses its own database, the in-memory SQLite of
+/// Laravel's `phpunit.xml` first: PHPUnit leaves a variable the environment
+/// already holds as it is, so a pinned `DB_CONNECTION` or `DB_DATABASE`
+/// would send `RefreshDatabase` to empty the development database. The
+/// `.env` the project loads says the same as they would.
+fn pin_database_choice(
+    server: crate::domain::projects::server::ProjectServer,
+    database: &ProjectDatabase,
+    unit: &mut ContainerUnit,
+) {
+    let connection = if database.engine == super::DatabaseEngine::PostgreSql {
+        "postgres"
+    } else {
+        database.engine.connection_name()
+    };
+    pin_database_url(connection, database, unit);
+    // Laravel Go uses DATABASE_URL and treats DB_CONNECTION as a named connection.
+    if server != crate::domain::projects::server::ProjectServer::LaravelGo {
+        unit.environment
+            .push(EnvVar::new("DB_CONNECTION", connection));
+    }
+    unit.environment
+        .push(EnvVar::new("DB_DATABASE", &database.database));
+}
+
+/// Pins the connection URL, rebuilt on the derived identity and the pod
+/// loopback, residual options (a charset, serverVersion, ...) preserved.
+/// Doctrine and pre-11 Laravel read `DATABASE_URL`, Laravel since reads
+/// `DB_URL`: both get the same value.
+///
+/// A PHP member gets it only when the URL its `.env` writes does not reach
+/// the database member, the server then having no other address. It names
+/// the development database whatever a test suite chose, so the terminal
+/// runs without it: the shim removes [`fadogen_shim::projects::POD_SERVER_VARIABLES`].
+fn pin_database_url(connection: &str, database: &ProjectDatabase, unit: &mut ContainerUnit) {
+    let url = rebuild_connection_url(
+        database.url_scheme.as_deref().unwrap_or(connection),
+        &database.username,
+        &database.password,
+        database.port,
+        Some(&database.database),
+        &database.options,
+    );
+    unit.environment.extend(
+        fadogen_shim::projects::POD_SERVER_VARIABLES.map(|name| EnvVar::new(name, url.clone())),
+    );
 }

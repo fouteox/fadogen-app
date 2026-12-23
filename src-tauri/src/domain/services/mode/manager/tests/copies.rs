@@ -150,3 +150,65 @@ pub(super) fn entry_up_to_the_restart() -> ScriptedPodman {
         .ssh_output(ok_ssh()) // daemon-reload
         .ssh_output(ok_ssh()) // restart the pod service
 }
+
+/// The backups a copy still owed left standing, those of the copies that
+/// landed aside.
+pub(super) fn standing_backups(unit_paths: &UnitPaths) -> Vec<String> {
+    backups(unit_paths, |name| !name.starts_with("replaced."))
+}
+
+/// What the copies that landed replaced, by file name.
+pub(super) fn replaced_backups(unit_paths: &UnitPaths) -> Vec<String> {
+    backups(unit_paths, |name| name.starts_with("replaced."))
+}
+
+fn backups(unit_paths: &UnitPaths, accept: impl Fn(&str) -> bool) -> Vec<String> {
+    std::fs::read_dir(&unit_paths.data_backup_dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| accept(name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One way back of a project's data, the native instances `running` being
+/// the ones Fadogen runs.
+pub(super) async fn copy_back(
+    podman: &ScriptedPodman,
+    pool: &SqlitePool,
+    unit_paths: &UnitPaths,
+    project_id: &str,
+    running: &[&str],
+) -> Result<()> {
+    let (emitter, _events) = recording_emitter();
+    let running: Vec<String> = running.iter().map(|id| (*id).to_string()).collect();
+    data_copy::copy_back_to_native(
+        podman,
+        pool,
+        unit_paths,
+        project_id,
+        &running,
+        &emitter,
+        Platform::MACOS_ARM64,
+    )
+    .await
+}
+
+/// The answer of a script that ended on `code`, with nothing printed.
+pub(super) fn exited(code: i32) -> crate::infra::podman::CommandOutput {
+    crate::infra::podman::CommandOutput {
+        code: Some(code),
+        ..Default::default()
+    }
+}
+
+/// The scripts among those run in the member of `slug` that empty a
+/// database before loading it.
+pub(super) fn emptied_databases(podman: &ScriptedPodman, slug: &str) -> Vec<String> {
+    scripts_run_in(podman, &format!("'fadogen-{slug}-db'"))
+        .iter()
+        .filter_map(|script| script_var(script, "EMPTY_SQL"))
+        .collect()
+}

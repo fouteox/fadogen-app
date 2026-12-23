@@ -21,6 +21,7 @@ async fn a_postgresql_copy_runs_every_client_in_the_member() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         },
         &silent_emitter(),
@@ -53,9 +54,14 @@ async fn a_postgresql_copy_runs_every_client_in_the_member() {
             .any(|call| call.contains("--single-transaction -p 5432 -U _fadogen_admin")),
         "a load that breaks halfway leaves the target empty, not half full: {loaded:?}"
     );
+    let left: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
     assert!(
-        std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
-        "a successful copy leaves no backup behind"
+        left[0].starts_with("replaced."),
+        "what the copy replaced is kept, and no longer says a copy is due: {left:?}"
     );
 }
 
@@ -79,6 +85,7 @@ async fn a_copy_that_fails_reloads_the_target_from_its_backup() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         },
         &silent_emitter(),
@@ -129,6 +136,7 @@ async fn a_restore_that_fails_too_surfaces_over_the_copy() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         },
         &silent_emitter(),
@@ -150,6 +158,7 @@ async fn a_backup_left_by_a_failed_copy_is_what_makes_the_retry_copy_again() {
         gateway: "host.containers.internal",
         backup_dir: dir.path(),
         member_start_timeout: MEMBER_START_TIMEOUT,
+        spares_a_filled_target: false,
         project_id: "ab123456",
     };
     assert!(!copy.member_copy().is_due());

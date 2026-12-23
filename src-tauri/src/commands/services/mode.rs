@@ -9,6 +9,7 @@ use crate::domain::projects::DevMode;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::services::caddy;
 use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::port_check;
 use crate::domain::services::core::versioned_runtime;
 use crate::domain::services::datastore::model::ServicesMetadata;
 use crate::domain::services::error::{Result as ServiceResult, ServiceError};
@@ -261,8 +262,10 @@ async fn set_mode(
                 // Before the switch, never during: an install or a write
                 // that fails leaves a container project untouched, and the
                 // developer retries.
-                apply_native_plan(state, project_id, plan_accepted).await?;
-                apply_project_target(state, project_id, ProjectTarget::Native).await
+                let _project = apply_native_plan(state, project_id, plan_accepted).await?;
+                let switched =
+                    switch::switch_entered_project(state, project_id, ProjectTarget::Native).await;
+                settle_gesture(state, project_id, switched).await
             };
             if switched.is_ok() {
                 crate::commands::services::native_octane::start_deferred_native_octane(
@@ -292,14 +295,66 @@ pub async fn set_project_container_state(
     apply_project_target(&state, &project_id, ProjectTarget::Container(enabled)).await
 }
 
-/// The bookkeeping every user-driven target shares: a success resolves the
-/// project's pending failure, a failure records it under that project alone.
+/// Copies into the project's pod the data its members are still owed,
+/// replacing what they hold: a backup of it is kept. The gesture that
+/// answers a copy that failed, or one the app held rather than replace what
+/// the pod had written since.
+#[tauri::command]
+pub async fn copy_project_data_into_pod(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<()> {
+    apply_project_target(&state, &project_id, ProjectTarget::ContainerWithItsData).await
+}
+
+/// The other answer: the pod keeps what it holds, and its members are owed
+/// nothing any more.
+#[tauri::command]
+pub async fn keep_project_pod_data(state: State<'_, AppState>, project_id: String) -> Result<()> {
+    keep_pod_data(&state, &project_id).await
+}
+
+async fn keep_pod_data(state: &AppState, project_id: &str) -> Result<()> {
+    let _project = state.projects.gates.enter(project_id).await;
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    // A project back in the Native mode is owed nothing.
+    if state.projects.service.get_project(project_id).await?.mode != DevMode::Container {
+        return Ok(());
+    }
+    let unit_paths = app_unit_paths()?;
+    let pod = projects::resolve_project_pod(
+        &state.db,
+        &unit_paths.php_settings_root,
+        &unit_paths.reference_dir,
+        project_id,
+        true,
+        None,
+        NativeBuilds::all_served(),
+    )
+    .await?;
+    data_copy::keep_member_data(&state.podman, &pod, &unit_paths).await?;
+    state.clear_project_reconciliation_error(project_id).await;
+    Ok(())
+}
+
+/// One user-driven target, with the bookkeeping they all share.
 async fn apply_project_target(
     state: &AppState,
     project_id: &str,
     target: ProjectTarget,
 ) -> Result<()> {
-    match switch_project_target(state, project_id, target).await {
+    let switched = switch_project_target(state, project_id, target).await;
+    settle_gesture(state, project_id, switched).await
+}
+
+/// A success resolves the project's pending failure, a failure records it
+/// under that project alone.
+async fn settle_gesture(
+    state: &AppState,
+    project_id: &str,
+    switched: Result<ProjectSwitch>,
+) -> Result<()> {
+    match switched {
         // NotDeposited and NotInContainerMode only exist for the internal
         // reconciliation; an explicit target always decides the mode.
         Ok(

@@ -35,15 +35,15 @@ pub(in crate::domain::services::mode) async fn run_member_copy(
     };
     match started {
         Ok(started) => {
-            let held = match &preflight {
+            let settled = match &preflight {
                 Some(preflight) => run_preflight(podman, copy, preflight).await,
-                None => Ok(true),
+                None => Ok(None),
             };
-            let outcome = match held {
-                Ok(true) => run_copy(podman, copy, emitter, &script)
+            let outcome = match settled {
+                Ok(None) => run_copy(podman, copy, emitter, &script)
                     .await
                     .map(|()| Crossing::Landed),
-                Ok(false) => Ok(Crossing::NothingToCopy),
+                Ok(Some(settled)) => Ok(settled),
                 Err(refused) => Err(refused),
             };
             if started {
@@ -56,7 +56,7 @@ pub(in crate::domain::services::mode) async fn run_member_copy(
 }
 
 /// Runs a preflight in the member and hands what it printed to its verdict.
-/// Answers whether the source holds anything to copy.
+/// Answers what the copy comes to when it stops there, `None` when it runs.
 ///
 /// A backup still standing is what a failed gesture left of the target, and
 /// only a copy that lands consumes it. A source that lost the database since
@@ -65,7 +65,7 @@ async fn run_preflight(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     preflight: &Preflight,
-) -> Result<bool> {
+) -> Result<Option<Crossing>> {
     let output = podman
         .exec_script(&shell_quote(&copy.container), &preflight.script)
         .await
@@ -78,12 +78,24 @@ async fn run_preflight(
                 copy.backup.display()
             )));
         }
-        return Ok(false);
+        return Ok(Some(Crossing::NothingToCopy));
+    }
+    if output.code == Some(TARGET_FILLED) {
+        log::warn!(
+            "[Mode] The copy of {} is held: its member already has tables",
+            copy.name
+        );
+        return Ok(Some(Crossing::Held));
+    }
+    if output.code == Some(TARGET_UNREAD) {
+        return Err(copy.failure(
+            "the tables of the member could not be counted, the target was left untouched",
+        ));
     }
     if !output.success() {
         return Err(copy.failure(preflight.unread));
     }
-    (preflight.verdict)(copy, &output.stdout).map(|()| true)
+    (preflight.verdict)(copy, &output.stdout).map(|()| None)
 }
 
 /// Waits for the member a copy into the container runs in, which nothing
@@ -158,11 +170,9 @@ async fn run_copy(
         .await
         .map(|_| ());
     if outcome.is_ok() {
-        // The data the copy replaced still lives on the source side, which
-        // was only read: keeping the file would pile up a dump per project
-        // and per gesture for nothing.
-        remove_backup(&copy.backup);
-        return outcome;
+        // The only trace of what the target held: rows no other side has,
+        // when the two sides were written apart.
+        return set_aside(&copy.backup);
     }
     run(
         podman,
@@ -216,11 +226,25 @@ fn write_backup(path: &Path, encoded: &str) -> Result<()> {
     Ok(())
 }
 
-fn remove_backup(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::warn!("[Mode] Backup {} not removed: {e}", path.display());
+/// Moves a standing backup where nothing reads it as a copy still due: the
+/// last save of what a member's copy replaced, one per member and direction,
+/// each taking the place of the previous one. No backup standing is nothing
+/// to move. A failure surfaces: left in place, the file would make the next
+/// gesture copy again.
+pub(super) fn set_aside(backup: &Path) -> Result<()> {
+    let mut name = std::ffi::OsString::from("replaced.");
+    name.push(backup.file_name().unwrap_or_default());
+    let kept = backup.with_file_name(name);
+    match std::fs::rename(backup, &kept) {
+        Ok(()) => {
+            log::info!("[Mode] Backup kept at {}", kept.display());
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "the backup at {} could not be set aside: {e}",
+            backup.display()
+        ))),
     }
 }
 

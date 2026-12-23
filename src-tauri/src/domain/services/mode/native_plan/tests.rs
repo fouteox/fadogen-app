@@ -66,6 +66,8 @@ fn inputs<'a>(
         derived,
         metadata,
         installed: &[],
+        listening: const { &std::collections::BTreeSet::new() },
+        neighbours: &[],
         deposited_database: None,
         deposited_cache: None,
         copy_due: CopyDue::default(),

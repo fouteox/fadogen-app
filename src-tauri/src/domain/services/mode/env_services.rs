@@ -134,6 +134,9 @@ pub struct DerivedDatabase {
     /// keep the reader's spelling, Doctrine has no mariadb:// scheme, it
     /// writes mysql:// plus a serverVersion discriminator.
     pub url_scheme: Option<String>,
+    /// Whether the `.env` connects through a URL that does not reach the
+    /// member as written: a foreign host, or a Unix socket.
+    pub foreign_url: bool,
     /// Which key of the `.env` carries this port.
     pub port_key: PortKey,
     /// The Laravel connection `DB_CONNECTION` names, which names the schema

@@ -128,6 +128,8 @@ fn keys_nothing_tells_apart_stay_where_they_are_in_either_direction() {
         build_plan(&NativePlanInputs {
             derived,
             installed: &installed,
+            listening: const { &std::collections::BTreeSet::new() },
+            neighbours: &[],
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Redis, "8".to_string())),
             copy_due: CopyDue::default(),

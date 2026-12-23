@@ -78,6 +78,8 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
         gateway: &bench.native,
         backup_dir: &backups,
         member_start_timeout: MEMBER_START_TIMEOUT,
+        // A replay, on a member that has no table yet.
+        spares_a_filled_target: true,
         project_id: "test",
     };
     assert_eq!(
@@ -114,7 +116,16 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
         !backups
             .join(backup_of(&slug, engine, major, "to-container"))
             .exists(),
-        "a successful copy leaves no backup behind"
+        "the copy that landed is no longer due"
+    );
+    assert!(
+        backups
+            .join(format!(
+                "replaced.{}",
+                backup_of(&slug, engine, major, "to-container")
+            ))
+            .exists(),
+        "what it replaced is kept"
     );
 
     // The project works in its pod, then comes back: what it wrote
@@ -141,6 +152,18 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
     assert!(view.success(), "the login creates a view: {}", view.stderr);
     let member_fingerprint = member_admin.fingerprint(database, "durable").await;
     assert_ne!(member_fingerprint, native_fingerprint);
+    // Replayed now, the same copy leaves the member what it wrote since.
+    assert_eq!(
+        copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect("a copy held is no failure"),
+        Crossing::Held
+    );
+    assert_eq!(
+        member_admin.fingerprint(database, "durable").await,
+        member_fingerprint,
+        "a held copy replaces nothing"
+    );
     copy_database(
         &bench,
         &DataCopy {

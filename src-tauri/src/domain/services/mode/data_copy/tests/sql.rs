@@ -18,6 +18,7 @@ async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         };
         let loads = calls_to(&copy, Phase::Load, "psql").await;
@@ -76,6 +77,7 @@ async fn the_backup_phase_yields_nothing_but_the_backup() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         };
         let (saved, said) = run_phase(&copy, Phase::Backup).await;
@@ -124,6 +126,7 @@ async fn a_database_name_cannot_break_out_of_the_copy_scripts() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         };
         for phase in [Phase::Backup, Phase::Load, Phase::Restore] {

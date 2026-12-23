@@ -57,7 +57,7 @@ use crate::domain::services::mode::member_owed::{self, SharedMember};
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache, shared_member,
 };
-use crate::domain::services::mode::native_plan::{NativeBuilds, SharedUse};
+use crate::domain::services::mode::native_plan::{NativeBuilds, NeighbourDatabase, SharedUse};
 use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
@@ -253,6 +253,8 @@ pub struct ProjectNativeInputs {
     /// The members still owed the project's data: their native instance is
     /// the only truth, and nothing of them comes back (ADR 0025).
     pub copy_due: super::copy_due::CopyDue,
+    /// The databases the other native projects address.
+    pub neighbours: Vec<NeighbourDatabase>,
 }
 
 /// Database state read at most once per resolution, whichever project first

@@ -14,6 +14,8 @@ export async function testI18n(language = "en"): Promise<I18n> {
     fallbackLng: "en",
     keySeparator: false,
     nsSeparator: false,
+    // As the app sets it: React escapes what it renders.
+    interpolation: { escapeValue: false },
     resources: { en: { translation: en }, fr: { translation: fr } },
   });
   return i18n;

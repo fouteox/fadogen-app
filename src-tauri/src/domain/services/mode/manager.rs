@@ -12,7 +12,7 @@ use crate::shared::event_emitter::EventEmitter;
 
 use super::copy_due;
 use super::copy_witness;
-use super::data_copy;
+use super::data_copy::{self, CopyOccasion};
 use super::engine::Platform;
 use super::images;
 use super::model::{ProjectSwitchSteps, UnitPaths};
@@ -39,6 +39,10 @@ pub enum ProjectTarget {
     Native,
     /// Container, with the pod's own interrupteur explicitly set (ADR 0017).
     Container(bool),
+    /// Container, switched on, with the copy its members are still owed: the
+    /// developer's answer to a copy that failed or was held, told that it
+    /// replaces what the pod holds.
+    ContainerWithItsData,
     /// The birth gesture of a project created in Container mode: switched
     /// on, and carrying the cache engine the creation form chose. The `.env`
     /// only ever says `redis`, and a newborn project has neither a native
@@ -112,7 +116,7 @@ impl ProjectTarget {
     /// changed, and must not queue a probe per project behind an offline
     /// host; a pod switched off gains no member it would not start.
     fn asks_the_platform(self) -> bool {
-        self == Self::Container(true)
+        matches!(self, Self::Container(true) | Self::ContainerWithItsData)
     }
 
     /// Whether this target is the birth of a project created in Container

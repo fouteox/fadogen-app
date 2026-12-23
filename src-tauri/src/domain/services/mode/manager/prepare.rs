@@ -90,7 +90,7 @@ pub(super) async fn run(
     // not both create the Machine (ADR 0025).
     let mut runtime_ready = false;
     let mut rounds = 0;
-    let (pod, _mode_guard) = loop {
+    let (pod, _project_guard, _mode_guard) = loop {
         rounds += 1;
         if rounds > 5 {
             // Exhaustion strikes with no lock held, exactly like a pull or
@@ -109,6 +109,7 @@ pub(super) async fn run(
             )
             .await;
         }
+        let gate = steps.enter_project().await;
         let guard = mode_switch_lock.lock().await;
         // Only the internal reconciliation yields to the project's mode: an
         // explicit target IS the mode decision, and a newer explicit gesture
@@ -161,7 +162,7 @@ pub(super) async fn run(
             // it stands.
             if (current.typesense && !asked.typesense) || (current.garage && !asked.garage) {
                 revision_before_the_probe = Some(projects::birth_state(pool, project_id).await?.1);
-                drop(guard);
+                drop((guard, gate));
                 asked = SharedUse {
                     typesense: asked.typesense || current.typesense,
                     garage: asked.garage || current.garage,
@@ -224,7 +225,7 @@ pub(super) async fn run(
                 .map(crate::domain::units::model::PinnedImage::reference)
                 .collect();
             if ensured_images.as_ref() != Some(&references) {
-                drop(guard);
+                drop((guard, gate));
                 // Everything the pod is about to run is made present
                 // explicitly, with progress, before any mutation
                 // (ADR 0015). A failure here struck with no lock held: the
@@ -246,7 +247,7 @@ pub(super) async fn run(
                 continue;
             }
             if probed_images.as_ref() != Some(&references) {
-                drop(guard);
+                drop((guard, gate));
                 // The shared mount is probed with a spec resolved just
                 // before the lock dropped (ADR 0014): probing the pre-pull
                 // path would bind-mount, and resurrect, a directory
@@ -275,10 +276,10 @@ pub(super) async fn run(
                 continue;
             }
         }
-        break (pod, guard);
+        break (pod, gate, guard);
     };
 
-    // Keep the guard across the entire commit, including proxy reconciliation.
+    // Keep both guards across the entire commit, including proxy reconciliation.
     apply::commit(handles, project_id, target, steps, &pod).await
 }
 
@@ -295,8 +296,9 @@ async fn desired_state(
         // so coming back is a gesture that switches it on (ADR 0025).
         ProjectTarget::Native => false,
         ProjectTarget::Container(explicit) => explicit,
-        // A project created in Container mode is born switched on.
-        ProjectTarget::Born { .. } => true,
+        // A project created in Container mode is born switched on, and only
+        // a pod that is on has members to copy into.
+        ProjectTarget::Born { .. } | ProjectTarget::ContainerWithItsData => true,
         ProjectTarget::ContainerRecorded => {
             match projects::recorded_state(pool, project_id, &unit_paths.reference_dir).await? {
                 Some(recorded) => {

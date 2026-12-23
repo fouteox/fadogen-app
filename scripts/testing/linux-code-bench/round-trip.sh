@@ -41,6 +41,38 @@ echo "label after: $(ls -Zd ~/Sites/$name)"
 say "write from the pod"
 curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'
 ls -ln ~/Sites/$name/storage/app/bench-pod.txt
+(cd ~/fadogen/src-tauri && cargo build --locked -q -p fadogen-shim)
+target=$(cd ~/fadogen/src-tauri && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+shim=$FADOGEN_LINUX_BENCH_DATA/shell/bin/php
+install -D "$target/debug/fadogen-shim" "$shim"
+# The suite of a stock Laravel empties the database it runs on: the SQLite in
+# memory its phpunit.xml names, never the one the project develops on.
+say "the test suite from a terminal of the project"
+cat >~/Sites/$name/tests/Feature/BenchDatabaseTest.php <<'PHP'
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+class BenchDatabaseTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_it_runs_on_the_database_of_phpunit_xml(): void
+    {
+        $this->assertSame('sqlite', DB::getDriverName());
+        $this->assertSame(':memory:', DB::getDatabaseName());
+    }
+}
+PHP
+(cd ~/Sites/$name && "$shim" artisan test --filter=BenchDatabaseTest </dev/null) 2>&1 | tail -n 12 | tee /tmp/suite.out
+grep -q '1 passed' /tmp/suite.out || bench_failed "the test suite of $name in its pod"
+rows=$(curl -s -m 10 http://127.0.0.1:$port/bench/read | grep '^{' | jq -c .rows 2>/dev/null)
+echo "rows after the suite: $rows"
+[ "$rows" = '["native-1","native-2","pod"]' ] || bench_failed "the development database of $name after its test suite"
 if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   say "remove the native PHP $BENCH_PHP"
   bench_test $T::linux_bench_removes_the_native_php_of_the_project | grep '\[bench\]\|test result' | bench_cut 300
@@ -48,10 +80,6 @@ if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   # reaches its line through the shim, which runs it in the PHP member of
   # the pod, from the directory the terminal is in (ADR 0026).
   say "php from a terminal of the project"
-  (cd ~/fadogen/src-tauri && cargo build --locked -q -p fadogen-shim)
-  target=$(cd ~/fadogen/src-tauri && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
-  shim=$FADOGEN_LINUX_BENCH_DATA/shell/bin/php
-  install -D "$target/debug/fadogen-shim" "$shim"
   echo "index: $(tr '\0' ' ' <"$FADOGEN_LINUX_BENCH_DATA/shell/projects")"
   terminal=$(cd ~/Sites/$name/app && "$shim" -r 'echo PHP_VERSION, " ", getcwd();' </dev/null 2>&1)
   echo "terminal: $terminal"
@@ -61,7 +89,7 @@ if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   esac
 fi
 say "return"
-bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | bench_cut 300 | tee /tmp/return.out
+bash ~/return-to-native.sh | grep '\[bench\] \(plan\|return\|instances\|log\)\|test result' | bench_cut 300 | tee /tmp/return.out
 if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ] && ! grep -Fq "php_install: Some(\"$BENCH_PHP\")" /tmp/return.out; then
   echo "the plan of the way back installs no PHP $BENCH_PHP"
   bench_failed "the plan of $name installs PHP $BENCH_PHP"

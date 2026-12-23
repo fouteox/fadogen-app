@@ -109,9 +109,14 @@ pub(super) async fn native_switch_plan(
         .map_or(PhpLine::Installed, |metadata| {
             PhpLine::missing(&inputs.php_version, metadata)
         });
+    let listening = tokio::task::spawn_blocking(port_check::listening_ports)
+        .await
+        .map_err(|e| ServiceError::InitFailed(format!("the ports could not be read: {e}")))??;
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,
+        listening: &listening,
+        neighbours: &inputs.neighbours,
         deposited_database: inputs.deposited_database.clone(),
         deposited_cache: inputs.deposited_cache.clone(),
         copy_due: inputs.copy_due,
@@ -157,11 +162,16 @@ async fn php_metadata_for(
 /// is the only truth that acts, and what the developer validated is that
 /// the machine may gain these services, an instance installed meanwhile
 /// simply makes the plan smaller.
+///
+/// Answers the project's gate, entered before its `.env` and its data move
+/// and held by the caller until the switch is over: a pod switched off, or
+/// a second way back, in the middle of the copy would leave the native
+/// database emptied.
 pub(super) async fn apply_native_plan(
     state: &AppState,
     project_id: &str,
     accepted: bool,
-) -> Result<()> {
+) -> Result<tokio::sync::OwnedMutexGuard<()>> {
     let (inputs, plan) = native_switch_plan(state, project_id).await?;
     plan.require_consent(accepted)?;
     // First: the project renders to the PHP-FPM of its version the moment
@@ -195,8 +205,6 @@ pub(super) async fn apply_native_plan(
             .await?;
     }
     for install in &plan.installs {
-        // Auto-start on: the project renders to this instance the moment
-        // the switch completes, so it has to be running.
         state
             .datastore
             .service
@@ -209,10 +217,23 @@ pub(super) async fn apply_native_plan(
             )
             .await?;
     }
-    // Last, and only once every install landed: a `.env` pointing at a port
+    // The project renders to these instances the moment the switch
+    // completes, and its data is about to be written there: each one has to
+    // be running, and running under Fadogen, whether it was just installed
+    // or was there all along.
+    for instance in &plan.instances {
+        state
+            .datastore
+            .service
+            .ensure_running(&state.emitter, instance)
+            .await?;
+    }
+    let gate = state.projects.gates.enter(project_id).await;
+    // Last, and only once every instance runs: a `.env` pointing at a port
     // nothing listens on is worse than one still pointing at the old one.
     native_plan::apply_env_writes(&inputs.project_path, &plan.env_writes).await?;
-    copy_data_back(state, project_id).await
+    copy_data_back(state, project_id).await?;
+    Ok(gate)
 }
 
 /// The project's data follows it out of its pod (ADR 0025). Last of the
@@ -225,6 +246,7 @@ async fn copy_data_back(state: &AppState, project_id: &str) -> Result<()> {
         &state.db,
         &app_unit_paths()?,
         project_id,
+        &state.datastore.service.running_ids().await,
         &state.emitter,
         Platform::current(),
     )

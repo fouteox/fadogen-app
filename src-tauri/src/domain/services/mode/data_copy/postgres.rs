@@ -248,8 +248,19 @@ pub(super) fn postgres_extensions_probe(copy: &DataCopy<'_>) -> Result<Script> {
             "source_catalog() { source_side env PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -q -At -v ON_ERROR_STOP=1; }",
         )
         .line("wait_for source_ready")
-        .line(SOURCE_PRESENCE)
-        .line("printf '%s' \"$EXTENSIONS_SQL\" | source_catalog");
+        .line(SOURCE_PRESENCE);
+    if copy.spares_a_filled_target {
+        script
+            .var(
+                "TABLES_SQL",
+                format!("{POSTGRES_SQL_PREAMBLE}{}", database::POSTGRES_TABLES_COUNT),
+            )?
+            .line(
+                "target_tables() { printf '%s' \"$TABLES_SQL\" | target_side env PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -q -At -v ON_ERROR_STOP=1; }",
+            )
+            .line(TARGET_EMPTINESS);
+    }
+    script.line("printf '%s' \"$EXTENSIONS_SQL\" | source_catalog");
     Ok(script)
 }
 

@@ -57,7 +57,35 @@ pub(crate) async fn switch_project_target(
     project_id: &str,
     target: ProjectTarget,
 ) -> Result<ProjectSwitch> {
-    let mut steps = AppProjectSwitchSteps { state, project_id };
+    let steps = AppProjectSwitchSteps {
+        state,
+        project_id,
+        entered: false,
+    };
+    switch_with(steps, target).await
+}
+
+/// The same switch for a caller already past the project's gate.
+pub(super) async fn switch_entered_project(
+    state: &AppState,
+    project_id: &str,
+    target: ProjectTarget,
+) -> Result<ProjectSwitch> {
+    let steps = AppProjectSwitchSteps {
+        state,
+        project_id,
+        entered: true,
+    };
+    switch_with(steps, target).await
+}
+
+async fn switch_with(
+    mut steps: AppProjectSwitchSteps<'_>,
+    target: ProjectTarget,
+) -> Result<ProjectSwitch> {
+    let AppProjectSwitchSteps {
+        state, project_id, ..
+    } = steps;
     let switched = switch_project(
         &ModeHandles {
             podman: &state.podman,
@@ -92,9 +120,18 @@ pub(crate) async fn switch_project_target(
 struct AppProjectSwitchSteps<'a> {
     state: &'a AppState,
     project_id: &'a str,
+    /// Whether the caller holds the project's gate for the whole gesture.
+    entered: bool,
 }
 
 impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
+    async fn enter_project(&mut self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if self.entered {
+            return None;
+        }
+        Some(self.state.projects.gates.enter(self.project_id).await)
+    }
+
     async fn ensure_container_runtime(&mut self) -> ServiceResult<()> {
         let state = self.state;
         // The Engine first: an unavailable one refuses the gesture before

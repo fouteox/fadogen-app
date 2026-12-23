@@ -80,6 +80,21 @@ pub(super) fn mysql_database_probe(copy: &DataCopy<'_>) -> Result<Script> {
         )
         .line("wait_for source_ready")
         .line(SOURCE_PRESENCE);
+    if copy.spares_a_filled_target {
+        script
+            .var(
+                "TABLES_SQL",
+                format!(
+                    "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';\nSELECT COUNT(*) FROM \
+                     information_schema.tables WHERE table_schema = {};\n",
+                    database::literal(copy.member.database)
+                ),
+            )?
+            .line(
+                "target_tables() { printf '%s' \"$TABLES_SQL\" | target_side \"$MYSQL\" --batch --skip-column-names; }",
+            )
+            .line(TARGET_EMPTINESS);
+    }
     Ok(script)
 }
 

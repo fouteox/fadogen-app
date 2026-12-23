@@ -117,6 +117,7 @@ fn disposable_identity(dir: &Path, engine: DatabaseEngine) -> ProjectDatabase {
         password: "first_password".into(),
         options: vec![],
         url_scheme: None,
+        foreign_url: false,
     }
 }
 

@@ -13,16 +13,19 @@
 //!
 //! The order never changes: the target is dumped under the app's data
 //! directory, emptied, then reloaded from the source; the source is only
-//! ever read. A copy that fails reloads the target from that backup.
+//! ever read. A copy that fails reloads the target from that backup, and one
+//! that lands leaves it beside the others, one per member and direction: what
+//! the target held is replaced, never lost.
 
 use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
+use crate::domain::projects::DevMode;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
+use crate::domain::services::mode::cache_copy::{self, CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::copy_due::{self, CopyMember};
 use crate::domain::services::mode::copy_witness;
 use crate::domain::services::mode::database::{self, MysqlClient};
@@ -47,7 +50,9 @@ mod project;
 pub(super) use execution::run_member_copy;
 use mysql::{mysql_database_probe, mysql_script};
 use postgres::{postgres_extensions_probe, postgres_script, superuser_extensions};
-pub use project::{copy_back_to_native, copy_into_member};
+pub use project::{
+    CopyOccasion, OwedCopies, copy_back_to_native, copy_into_member, keep_member_data,
+};
 #[cfg(test)]
 use {execution::decode_base64, postgres::POSTGRES_SQL_PREAMBLE, project::ProjectCopy};
 
@@ -120,6 +125,10 @@ pub struct DataCopy<'a> {
     /// copy into the container. `None` on the way back, where the gesture
     /// starts the member itself.
     pub member_start_timeout: Option<std::time::Duration>,
+    /// Whether a target that already has tables keeps them, the copy then
+    /// being held: a copy replayed on the app's own initiative must not
+    /// replace what the pod wrote since the one that failed.
+    pub spares_a_filled_target: bool,
     /// The project this member belongs to, which the progress events name.
     pub project_id: &'a str,
 }
@@ -161,6 +170,7 @@ impl<'a> DataCopy<'a> {
             gateway: platform.host_gateway()?,
             backup_dir,
             member_start_timeout: Some(pod.member_start_timeout(CopyMember::Database)),
+            spares_a_filled_target: false,
             project_id: &pod.project_id,
         })
     }
@@ -245,6 +255,11 @@ impl NativeReturnCopy {
         }))
     }
 
+    /// The native instance this return reloads, by its service id.
+    pub(super) fn target_instance(&self) -> String {
+        ServiceVersion::make_id(native_link::database_service_type(self.engine), &self.major)
+    }
+
     /// This return as the copy takes it.
     pub fn copy<'a>(&'a self, backup_dir: &'a Path) -> DataCopy<'a> {
         DataCopy {
@@ -263,6 +278,7 @@ impl NativeReturnCopy {
             gateway: self.gateway,
             backup_dir,
             member_start_timeout: None,
+            spares_a_filled_target: false,
             project_id: &self.project_id,
         }
     }
@@ -330,10 +346,25 @@ fn backup_path(copy: &DataCopy<'_>) -> PathBuf {
             member.major
         ),
     );
-    copy.backup_dir.join(format!(
-        "{volume}.{}.sql.gz",
-        copy.direction.in_backup_name()
-    ))
+    backup_file(copy.backup_dir, &volume, copy.direction)
+}
+
+/// The backup of the database member whose volume is `volume`.
+fn backup_file(backup_dir: &Path, volume: &str, direction: CopyDirection) -> PathBuf {
+    backup_dir.join(format!("{volume}.{}.sql.gz", direction.in_backup_name()))
+}
+
+/// The backups a copy into the pod may have left standing, one per member:
+/// each says its member is still owed its data.
+fn standing_backups(backup_dir: &Path, pod: &ProjectPod) -> Vec<PathBuf> {
+    let direction = CopyDirection::ToContainer;
+    pod.data_volumes()
+        .into_iter()
+        .map(|(member, volume)| match member {
+            CopyMember::Database => backup_file(backup_dir, &volume, direction),
+            CopyMember::Cache => cache_copy::backup_file(backup_dir, &pod.slug, direction),
+        })
+        .collect()
 }
 
 /// This database member's copy, as the shared frame runs it.
@@ -362,6 +393,9 @@ pub enum Crossing {
     /// The source answers and does not hold the project's database: the
     /// target keeps what it has, and nothing is owed to it.
     NothingToCopy,
+    /// The target already has tables and the copy spares them: it was left
+    /// untouched, and what it is owed stands until the developer settles it.
+    Held,
 }
 
 /// Copies one project's database across its switch.
@@ -413,6 +447,20 @@ fn preflight(copy: &DataCopy<'_>) -> Result<Option<Preflight>> {
 /// project's database: a code no database client and no other line of these
 /// scripts exits with.
 pub(super) const SOURCE_ABSENT: i32 = 40;
+
+/// What a preflight exits with when the target already has tables the copy
+/// must spare.
+pub(super) const TARGET_FILLED: i32 = 41;
+
+/// What a preflight exits with when the tables of the target could not be
+/// counted, which says nothing of what a copy would replace.
+pub(super) const TARGET_UNREAD: i32 = 42;
+
+/// Ends a preflight on [`TARGET_FILLED`] when the target has a table.
+/// `target_tables`, which each engine defines, prints how many it has.
+const TARGET_EMPTINESS: &str = "wait_for target_ready
+tables=$(target_tables) || exit 42
+[ \"$tables\" = 0 ] || exit 41";
 
 /// Ends a preflight on [`SOURCE_ABSENT`] when the project's database is not
 /// on the source. `source_holds`, which each engine defines, prints a line
@@ -485,7 +533,7 @@ pub(super) struct MemberCopy<'a> {
 impl MemberCopy<'_> {
     /// Whether this copy still owes the project its data, as far as its
     /// backup says: the backup a failed gesture could not consume is what
-    /// says so, and a landed copy removes it. A gesture that failed before
+    /// says so, and a landed copy sets it aside. A gesture that failed before
     /// any backup is remembered by the member's copy-due token instead,
     /// which the gesture reads beside this (issue #205).
     ///

@@ -136,6 +136,18 @@ export const commands = {
 	 * lock, with progress events.
 	 */
 	setProjectContainerState: (projectId: string, enabled: boolean, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_project_container_state", { projectId, enabled }, options)),
+	/**
+	 * Copies into the project's pod the data its members are still owed,
+	 * replacing what they hold: a backup of it is kept. The gesture that
+	 * answers a copy that failed, or one the app held rather than replace what
+	 * the pod had written since.
+	 */
+	copyProjectDataIntoPod: (projectId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("copy_project_data_into_pod", { projectId }, options)),
+	/**
+	 * The other answer: the pod keeps what it holds, and its members are owed
+	 * nothing any more.
+	 */
+	keepProjectPodData: (projectId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("keep_project_pod_data", { projectId }, options)),
 	/** Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: (options?: InvokeOptions) => typedError<MailpitStatusResponse_Serialize, AppError>(__TAURI_INVOKE("get_mailpit_status", undefined, options)),
 	/** Gets the buffered Mailpit logs. */
@@ -1707,6 +1719,12 @@ export type NativePlanWarning_Deserialize =
  */
 { kind: "memberNeverFilled"; service: ServiceType } | 
 /**
+ *  Other native projects address the very database this one comes back
+ *  to: the copy replaces it for them too, what they wrote in it since
+ *  this project left only surviving in the backup.
+ */
+{ kind: "sharedDatabase"; service: ServiceType; database: string; projects: string[] } | 
+/**
  *  The member comes back on a port the `.env` cannot be moved to: a
  *  Messenger transport DSN carries it, and rebuilding that DSN would
  *  drop the stream name and the transport options this app does not
@@ -1761,6 +1779,12 @@ export type NativePlanWarning_Serialize =
  *  member meanwhile stays in its volume (ADR 0025).
  */
 { kind: "memberNeverFilled"; service: ServiceType } | 
+/**
+ *  Other native projects address the very database this one comes back
+ *  to: the copy replaces it for them too, what they wrote in it since
+ *  this project left only surviving in the backup.
+ */
+{ kind: "sharedDatabase"; service: ServiceType; database: string; projects: string[] } | 
 /**
  *  The member comes back on a port the `.env` cannot be moved to: a
  *  Messenger transport DSN carries it, and rebuilding that DSN would
@@ -3867,6 +3891,8 @@ export type MockCommandHandlers = {
     getUnitLogs: (args: { service: string }) => string[] | Promise<string[]>,
     getProjectContainerState: (args: { projectId: string }) => ProjectPodState_Serialize | null | Promise<ProjectPodState_Serialize | null>,
     setProjectContainerState: (args: { projectId: string; enabled: boolean }) => null | Promise<null>,
+    copyProjectDataIntoPod: (args: { projectId: string }) => null | Promise<null>,
+    keepProjectPodData: (args: { projectId: string }) => null | Promise<null>,
     getMailpitStatus: () => MailpitStatusResponse_Serialize | Promise<MailpitStatusResponse_Serialize>,
     getMailpitLogs: () => string[] | Promise<string[]>,
     clearMailpitLogs: () => void | Promise<void>,
@@ -4165,6 +4191,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "get_unit_logs": calls.push({ command: "getUnitLogs", args }); return mockCommandHandler(mockHandlers.getUnitLogs, "get_unit_logs", args);
             case "get_project_container_state": calls.push({ command: "getProjectContainerState", args }); return mockCommandHandler(mockHandlers.getProjectContainerState, "get_project_container_state", args);
             case "set_project_container_state": calls.push({ command: "setProjectContainerState", args }); return mockCommandHandler(mockHandlers.setProjectContainerState, "set_project_container_state", args);
+            case "copy_project_data_into_pod": calls.push({ command: "copyProjectDataIntoPod", args }); return mockCommandHandler(mockHandlers.copyProjectDataIntoPod, "copy_project_data_into_pod", args);
+            case "keep_project_pod_data": calls.push({ command: "keepProjectPodData", args }); return mockCommandHandler(mockHandlers.keepProjectPodData, "keep_project_pod_data", args);
             case "get_mailpit_status": calls.push({ command: "getMailpitStatus", args }); return mockCommandHandler(mockHandlers.getMailpitStatus, "get_mailpit_status", args);
             case "get_mailpit_logs": calls.push({ command: "getMailpitLogs", args }); return mockCommandHandler(mockHandlers.getMailpitLogs, "get_mailpit_logs", args);
             case "clear_mailpit_logs": calls.push({ command: "clearMailpitLogs", args }); return mockCommandHandler(mockHandlers.clearMailpitLogs, "clear_mailpit_logs", args);

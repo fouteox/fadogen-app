@@ -16,9 +16,10 @@ pub mod manager;
 pub mod model;
 pub mod ports;
 #[cfg(all(test, windows))]
-mod published_mariadb_tests;
+mod published_datastore_tests;
 pub mod repository;
 pub mod service;
+mod shutdown;
 
 // Re-export for internal use
 pub use manager::stop_all_services;

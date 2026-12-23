@@ -141,6 +141,15 @@ pub trait ProjectSwitchSteps {
     /// touches the Machine.
     async fn ensure_container_runtime(&mut self) -> Result<()>;
 
+    /// Enters the project's own gate, always before the mode switch lock:
+    /// the way back holds it over the copy of the project's data, which runs
+    /// outside that lock, so no other gesture on this project touches its
+    /// pod or its members meanwhile. `None` for a gesture that holds it
+    /// already.
+    async fn enter_project(&mut self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        None
+    }
+
     /// Probes that a container can really write through the shared mount at
     /// the project's path (ADR 0014); a failure refuses the gesture.
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;

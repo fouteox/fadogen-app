@@ -70,11 +70,7 @@ pub fn choose(tree: &Path, connection: &str) -> SchemaDump {
 pub(super) fn load_script(database: &ProjectDatabase, dump: &[u8]) -> Result<Script> {
     let mut script = database::application_client(database)?;
     let count = match database.engine {
-        DatabaseEngine::PostgreSql => {
-            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON \
-             n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname NOT IN \
-             ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_';"
-        }
+        DatabaseEngine::PostgreSql => database::POSTGRES_TABLES_COUNT,
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE();"
         }
@@ -393,6 +389,7 @@ mod tests {
             administrator_password: "admin-secret".into(),
             options: vec![],
             url_scheme: None,
+            foreign_url: false,
         }
     }
 

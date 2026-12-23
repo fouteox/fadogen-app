@@ -49,14 +49,16 @@ struct MemberPlan {
 /// installed services, following the three cases of ADR 0025: an instance
 /// of that major on `env_port` asks for nothing, one listening elsewhere
 /// moves the project's address, and none at all installs, on `env_port`
-/// when it is free, on the next free port otherwise.
+/// when it is free, on the next free port otherwise. A port another process
+/// listens on is not free, whether or not Fadogen knows that process.
 fn plan_member(
-    installed: &[ServiceVersion],
+    inputs: &NativePlanInputs<'_>,
     service_type: ServiceType,
     major: &str,
     env_port: u16,
     planned: &[NativeInstall],
 ) -> MemberPlan {
+    let installed = inputs.installed;
     let of_major =
         |service: &&ServiceVersion| service.service_type == service_type && service.major == major;
 
@@ -74,6 +76,7 @@ fn plan_member(
         .iter()
         .map(|s| s.port)
         .chain(planned.iter().map(|s| s.port))
+        .chain(inputs.listening.iter().copied())
         .collect();
     let port = if used.contains(&env_port) {
         next_free_port(service_type.default_port(), &used)
@@ -128,30 +131,35 @@ fn env_write(member: &MemberRequest<'_>, port: u16) -> Option<EnvWrite> {
 
 /// One member's half of the plan: the major this platform actually serves,
 /// where that member comes back, and the `.env` write that follows it.
+/// Answers the instance it comes back to, `None` when this platform serves
+/// that engine nothing.
 fn plan_stateful_member(
-    installed: &[ServiceVersion],
-    metadata: &ServicesMetadata,
+    inputs: &NativePlanInputs<'_>,
     member: MemberRequest<'_>,
     plan: &mut NativeSwitchPlan,
-) {
-    let Some(major) = served_major(
-        metadata,
+) -> Option<Destination> {
+    let major = served_major(
+        inputs.metadata,
         member.service_type,
         member.major.clone(),
         &mut plan.warnings,
-    ) else {
-        return;
-    };
+    )?;
     let resolved = plan_member(
-        installed,
+        inputs,
         member.service_type,
         &major,
         member.env_port,
         &plan.installs,
     );
+    let destination = Destination {
+        major: major.clone(),
+        port: resolved.port,
+    };
     plan.installs.extend(resolved.install);
+    plan.instances
+        .push(ServiceVersion::make_id(member.service_type, &major));
     if resolved.port == member.env_port {
-        return;
+        return Some(destination);
     }
     match env_write(&member, resolved.port) {
         Some(write) => plan.env_writes.push(write),
@@ -159,6 +167,51 @@ fn plan_stateful_member(
             service: member.service_type,
             port: resolved.port,
         }),
+    }
+    Some(destination)
+}
+
+/// The native instance a member comes back to.
+struct Destination {
+    major: String,
+    port: u16,
+}
+
+/// Warns when the copy of the database member is about to replace a
+/// database other native projects address. Nothing to say when nothing is
+/// copied: a member never filled, or one whose major does not come back.
+fn warn_of_a_shared_database(
+    inputs: &NativePlanInputs<'_>,
+    database: &DerivedDatabase,
+    destination: &Destination,
+    plan: &mut NativeSwitchPlan,
+) {
+    let crosses = !inputs.copy_due.database
+        && inputs
+            .deposited_database
+            .as_ref()
+            .is_some_and(|(engine, major)| {
+                *engine == database.engine && *major == destination.major
+            });
+    if !crosses {
+        return;
+    }
+    let projects: Vec<String> = inputs
+        .neighbours
+        .iter()
+        .filter(|neighbour| {
+            neighbour.engine == database.engine
+                && neighbour.port == destination.port
+                && neighbour.database == database.database
+        })
+        .map(|neighbour| neighbour.project.clone())
+        .collect();
+    if !projects.is_empty() {
+        plan.warnings.push(NativePlanWarning::SharedDatabase {
+            service: native_link::database_service_type(database.engine),
+            database: database.database.clone(),
+            projects,
+        });
     }
 }
 
@@ -170,9 +223,8 @@ pub(super) fn plan(inputs: &NativePlanInputs<'_>, plan: &mut NativeSwitchPlan) {
                 service: service_type,
             });
         }
-        plan_stateful_member(
-            inputs.installed,
-            inputs.metadata,
+        let destination = plan_stateful_member(
+            inputs,
             MemberRequest {
                 service_type,
                 // The deposited member is the data: its own major is what
@@ -191,6 +243,9 @@ pub(super) fn plan(inputs: &NativePlanInputs<'_>, plan: &mut NativeSwitchPlan) {
             },
             plan,
         );
+        if let Some(destination) = destination {
+            warn_of_a_shared_database(inputs, database, &destination, plan);
+        }
     }
     if let Some(cache) = &inputs.derived.cache {
         // No birth choice here: a project coming back native was born long
@@ -240,8 +295,7 @@ pub(super) fn plan(inputs: &NativePlanInputs<'_>, plan: &mut NativeSwitchPlan) {
             });
         }
         plan_stateful_member(
-            inputs.installed,
-            inputs.metadata,
+            inputs,
             MemberRequest {
                 service_type,
                 major,

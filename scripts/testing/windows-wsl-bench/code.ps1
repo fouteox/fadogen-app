@@ -71,6 +71,29 @@ function Get-BenchLog([string] $test, [string] $stream = 'log') {
     Join-Path $LogDir "$test$round.$stream"
 }
 
+# The natives belong to the test that started them, as they belong to the
+# running app: it holds them until the release file appears.
+function Start-Natives {
+    Remove-Item -Force -Path $release -ErrorAction SilentlyContinue
+    $holderLog = Join-Path $LogDir 'holder.log'
+    Remove-Item -Force -Path $holderLog -ErrorAction SilentlyContinue
+    $script:holder = Start-Process -FilePath cargo -WorkingDirectory $crate -NoNewWindow -PassThru `
+        -RedirectStandardOutput $holderLog -RedirectStandardError (Join-Path $LogDir 'holder.err') `
+        -ArgumentList @('test', '--locked', '--lib', "${tests}::windows_bench_holds_the_native_services", '--', '--ignored', '--nocapture', '--exact')
+    foreach ($i in 1..240) {
+        if (Select-String -Path $holderLog -Pattern 'natives held|panicked|FAILED' -Quiet -ErrorAction SilentlyContinue) { break }
+        Start-Sleep -Seconds 5
+    }
+    Get-Content $holderLog | Where-Object { $_ -match '^\[bench\]|panicked' }
+    if (-not (Select-String -Path $holderLog -Pattern 'natives held' -Quiet)) { Add-Failure 'native services' }
+}
+
+function Stop-Natives {
+    New-Item -ItemType File -Force -Path $release | Out-Null
+    if ($script:holder) { $script:holder | Wait-Process -Timeout 120 -ErrorAction SilentlyContinue }
+    Get-Content (Join-Path $LogDir 'holder.log') | Where-Object { $_ -match 'natives released|test result' }
+}
+
 # Runs one ignored test of the bench, keeps its whole output in files of its
 # own, and returns the lines it printed for the bench. The test writes to the
 # files directly: a process it leaves running, the native PHP or the Proxy
@@ -228,7 +251,12 @@ function Invoke-RoundTrip([string] $transport) {
         if ($json.remote_addr -ne '127.0.0.1') { Add-Failure "REMOTE_ADDR through the Proxy local over $transport" }
     }
     Invoke-Step "return over $transport" {
+        # The gesture only writes to instances its own process runs, and
+        # starts the ones it needs: the holder gives them up for it, then
+        # holds them again for the native reads that follow.
+        Stop-Natives
         Invoke-BenchTest windows_bench_returns_to_native
+        Start-Natives
         # The plan announces both members, which do not come back native,
         # and does not block on them. The key names the plan's type, since
         # the line that times its landing also starts with `plan`.
@@ -275,19 +303,8 @@ Invoke-Step 'the Engine is detected available' {
     Invoke-BenchTest windows_bench_detects_an_available_engine
 }
 
-# The natives belong to the test that started them, as they belong to the
-# running app: it holds them until the release file appears.
 Invoke-Step 'native services' {
-    $holderLog = Join-Path $LogDir 'holder.log'
-    $script:holder = Start-Process -FilePath cargo -WorkingDirectory $crate -NoNewWindow -PassThru `
-        -RedirectStandardOutput $holderLog -RedirectStandardError (Join-Path $LogDir 'holder.err') `
-        -ArgumentList @('test', '--locked', '--lib', "${tests}::windows_bench_holds_the_native_services", '--', '--ignored', '--nocapture', '--exact')
-    foreach ($i in 1..240) {
-        if (Select-String -Path $holderLog -Pattern 'natives held|panicked|FAILED' -Quiet -ErrorAction SilentlyContinue) { break }
-        Start-Sleep -Seconds 5
-    }
-    Get-Content $holderLog | Where-Object { $_ -match '^\[bench\]|panicked' }
-    if (-not (Select-String -Path $holderLog -Pattern 'natives held' -Quiet)) { Add-Failure 'native services' }
+    Start-Natives
 }
 $phpLine = Select-String -Path (Join-Path $LogDir 'holder.log') -Pattern '^\[bench\] php binary (.*)$' | Select-Object -First 1
 $configLine = Select-String -Path (Join-Path $LogDir 'holder.log') -Pattern '^\[bench\] php config (.*)$' | Select-Object -First 1
@@ -454,9 +471,7 @@ Invoke-Step 'virtiofs for the drives' {
 Invoke-RoundTrip 'virtiofs'
 
 Invoke-Step 'release the natives' {
-    New-Item -ItemType File -Force -Path $release | Out-Null
-    if ($script:holder) { $script:holder | Wait-Process -Timeout 120 -ErrorAction SilentlyContinue }
-    Get-Content (Join-Path $LogDir 'holder.log') | Where-Object { $_ -match 'natives released|test result' }
+    Stop-Natives
 }
 
 $lines = @('## Windows code bench', '', '| Step | Exit | Time |', '| --- | --- | --- |') + $rows

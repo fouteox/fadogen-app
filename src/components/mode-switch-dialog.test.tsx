@@ -54,6 +54,33 @@ describe("the linger announcement of a first switch", () => {
   });
 });
 
+describe("the return to a database other projects write to", () => {
+  test.each([
+    ["en", /The database laravel of MariaDB is also the one of blog, l'atelier: .*keeps a backup/],
+    [
+      "fr",
+      /La base laravel de MariaDB est aussi celle de blog, l'atelier : .*garde une sauvegarde/,
+    ],
+  ])("names in %s who loses what it holds", async (language, text) => {
+    await renderDialog(
+      { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
+      language,
+      {
+        ...EMPTY_NATIVE_PLAN,
+        warnings: [
+          {
+            kind: "sharedDatabase",
+            service: "mariadb",
+            database: "laravel",
+            projects: ["blog", "l'atelier"],
+          },
+        ],
+      },
+    );
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+});
+
 describe("the return of a member that never received its data", () => {
   test.each([
     ["en", /The data of MariaDB never reached the pod: the project comes back without copying it/],

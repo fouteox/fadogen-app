@@ -15,6 +15,22 @@ pub(super) async fn remove_watched_directory(id: String, state: State<'_, AppSta
     let deleted_projects = {
         // Under the mode lock, like the single deletion: a native Octane
         // start in flight completes before the rows go (ADR 0028).
+        // A copy of a project's data out of its pod ends first: the sweep
+        // below would take its member down halfway.
+        let mut leaving: Vec<String> = state
+            .projects
+            .service
+            .list_projects()
+            .await?
+            .into_iter()
+            .filter(|project| project.watched_directory_id.as_deref() == Some(id.as_str()))
+            .map(|project| project.id)
+            .collect();
+        leaving.sort_unstable();
+        let mut entered = Vec::with_capacity(leaving.len());
+        for project_id in &leaving {
+            entered.push(state.projects.gates.enter(project_id).await);
+        }
         let _mode_guard = state.mode_switch_lock.lock().await;
         // The native Octane servers of the directory's projects stop before
         // their rows go, as in the single deletion: the rows hold the pairs
@@ -76,6 +92,9 @@ pub(super) async fn delete_project(id: String, state: State<'_, AppState>) -> Re
     let project = {
         // Under the mode lock: a native Octane start in flight completes
         // before the row goes, and its server is stopped with it (ADR 0028).
+        // Past the project's gate first: a copy of its data out of its pod
+        // ends before the sweep takes the pod down.
+        let _project = state.projects.gates.enter(&id).await;
         let _mode_guard = state.mode_switch_lock.lock().await;
         let project = match state.projects.service.get_project(&id).await {
             Ok(project) => Some(project),

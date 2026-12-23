@@ -269,6 +269,11 @@ fn a_container_project_runs_php_in_its_member_from_where_the_terminal_is() {
                 "--workdir",
                 "/srv/shop/app/Models",
                 "fadogen-shop-php",
+                "env",
+                "-u",
+                "DB_URL",
+                "-u",
+                "DATABASE_URL",
                 "php",
                 "artisan",
                 "tinker"
@@ -302,6 +307,11 @@ fn composer_runs_as_the_composer_of_the_image() {
             "--workdir",
             "/srv/shop",
             "fadogen-shop-php",
+            "env",
+            "-u",
+            "DB_URL",
+            "-u",
+            "DATABASE_URL",
             "composer",
             "install"
         ]

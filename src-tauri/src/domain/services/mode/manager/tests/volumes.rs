@@ -76,17 +76,9 @@ async fn a_volume_recreated_since_its_copy_never_comes_back_over_the_native_data
         ),
         stderr: String::new(),
     });
-    let (emitter, _events) = recording_emitter();
-    data_copy::copy_back_to_native(
-        &recreated,
-        &pool,
-        &unit_paths,
-        &project.id,
-        &emitter,
-        Platform::MACOS_ARM64,
-    )
-    .await
-    .expect("the return goes through without a copy");
+    copy_back(&recreated, &pool, &unit_paths, &project.id, &["mariadb-12"])
+        .await
+        .expect("the return goes through without a copy");
 
     assert_eq!(recreated.calls().len(), 1);
     assert!(copy_due_of(&unit_paths, "recreated", &project.id).database);
@@ -109,17 +101,9 @@ async fn a_member_never_filled_comes_back_to_native_without_a_copy(pool: SqliteP
 
     // Nothing scripted: a copy phase would panic on its first call.
     let untouched = ScriptedPodman::new();
-    let (emitter, _events) = recording_emitter();
-    data_copy::copy_back_to_native(
-        &untouched,
-        &pool,
-        &unit_paths,
-        &project.id,
-        &emitter,
-        Platform::MACOS_ARM64,
-    )
-    .await
-    .expect("the return goes through without a copy");
+    copy_back(&untouched, &pool, &unit_paths, &project.id, &["mariadb-12"])
+        .await
+        .expect("the return goes through without a copy");
     assert!(untouched.calls().is_empty());
 
     let podman = ScriptedPodman::new()

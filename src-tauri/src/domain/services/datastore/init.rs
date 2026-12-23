@@ -171,7 +171,7 @@ pub(super) async fn init_mariadb(name: &str, binary_dir: &Path, data_dir: &Path)
 }
 
 /// Initializes MySQL data directory.
-async fn init_mysql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
+pub(super) async fn init_mysql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
     run_init(name, &MYSQL_CONFIG, data_dir, move || {
@@ -181,7 +181,7 @@ async fn init_mysql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()
 }
 
 /// Initializes PostgreSQL data directory.
-async fn init_postgresql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
+pub(super) async fn init_postgresql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
     run_init(name, &POSTGRESQL_CONFIG, data_dir, move || {

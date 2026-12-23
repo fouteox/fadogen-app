@@ -64,6 +64,15 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
         "The data of {{service}} never reached the pod: the project comes back without copying it, and the native side keeps what it holds. Anything written in the pod since stays in its volume.",
         { service: serviceLabel(warning.service) },
       );
+    case "sharedDatabase":
+      return t(
+        "The database {{database}} of {{service}} is also the one of {{projects}}: coming back replaces it with what the pod holds. Fadogen keeps a backup of what it replaces.",
+        {
+          database: warning.database,
+          service: serviceLabel(warning.service),
+          projects: warning.projects.join(", "),
+        },
+      );
     case "portNotWritable":
       return t(
         "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.",

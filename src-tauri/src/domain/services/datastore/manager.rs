@@ -2,6 +2,7 @@
 
 use super::model::{RunningService, ServiceStatus, ServiceType, ServiceVersion};
 use super::ports;
+use super::shutdown;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{StartupStderr, graceful_stop, wait_until_ready};
 use crate::domain::services::error::{Result, ServiceError};
@@ -226,22 +227,18 @@ pub async fn stop_service(
         service.pid
     );
 
-    // graceful_stop sends SIGTERM then spins a blocking sleep loop, so run it off
-    // the async executor to avoid stalling a tokio worker for up to seconds.
-    let mut child = service.child;
-    let pid = service.pid;
-    let _ = tokio::task::spawn_blocking(move || graceful_stop(&mut child, pid)).await;
+    // The stop spins a blocking sleep loop, so run it off the async executor
+    // to avoid stalling a tokio worker for up to seconds.
+    let (service_type, major) = (service.service_type, service.major.clone());
+    let mut service = service;
+    let _ = tokio::task::spawn_blocking(move || shutdown::stop(&mut service)).await;
 
-    let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
+    let pid_name = format!("{}-{}", service_type.as_str(), major);
     let _ = pid::remove_pid_file(&pid_name);
 
     port_check::wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
 
-    info!(
-        "[{} {}] Stopped",
-        service.service_type.display_name(),
-        service.major
-    );
+    info!("[{} {}] Stopped", service_type.display_name(), major);
 
     Ok(())
 }
@@ -268,7 +265,7 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
                     service.pid
                 );
 
-                graceful_stop(&mut service.child, service.pid);
+                shutdown::stop(&mut service);
 
                 let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
                 let _ = pid::remove_pid_file(&pid_name);

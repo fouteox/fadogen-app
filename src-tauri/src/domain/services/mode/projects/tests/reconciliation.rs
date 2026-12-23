@@ -251,6 +251,7 @@ fn stale_member_units_keep_only_the_deposited_files() {
             password: String::new(),
             options: Vec::new(),
             url_scheme: None,
+            foreign_url: false,
         }),
         schema_connection: None,
         cache: None,

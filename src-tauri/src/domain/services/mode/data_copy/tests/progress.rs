@@ -12,6 +12,7 @@ async fn the_copy_announces_each_phase_it_runs() {
         gateway: "host.containers.internal",
         backup_dir: dir.path(),
         member_start_timeout: MEMBER_START_TIMEOUT,
+        spares_a_filled_target: false,
         project_id: "ab123456",
     };
 

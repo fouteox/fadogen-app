@@ -256,6 +256,20 @@ be consumed: {e}",
                         match mode::database::finish(&state.podman, &unit_paths.reference_dir, pod)
                             .await
                         {
+                            // A member still owed its data gets it from
+                            // the copy the serving check replays, which
+                            // the tables of a dump loaded before it
+                            // would hold back.
+                            Ok(())
+                                if mode::copy_due::of_project(
+                                    &unit_paths.reference_dir,
+                                    &pod.slug,
+                                    &pod.volume_key,
+                                )
+                                .is_ok_and(|due| due.database) =>
+                            {
+                                Ok(())
+                            }
                             Ok(()) => mode::schema_dump::load_into_member(&state.podman, pod)
                                 .await
                                 .map(|_| ()),

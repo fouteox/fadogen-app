@@ -79,6 +79,7 @@ pub(super) fn derive<'a>(
             // The effective driver spelling: a ?driver= override wins over
             // the raw scheme, exactly what the reader will re-resolve.
             url_scheme: url.map(|u| u.driver.clone()),
+            foreign_url: url.is_some_and(|u| !reaches_the_member(u, engine)),
             schema_connection: match dialect {
                 Dialect::Laravel => get("DB_CONNECTION").map(str::to_string),
                 Dialect::Symfony => None,
@@ -108,4 +109,19 @@ fn database_engine_from_url(url: &ConnectionUrl) -> Option<DatabaseEngine> {
         "pgsql" | "postgres" | "postgresql" => Some(DatabaseEngine::PostgreSql),
         _ => None,
     }
+}
+
+/// Whether a client that connects through `url` as the `.env` writes it, run
+/// in the pod, reaches the database member: it listens on the IPv4 loopback
+/// alone. A client of the mysql family reads `localhost` as its own Unix
+/// socket, which lives in another container; libpq resolves it.
+fn reaches_the_member(url: &ConnectionUrl, engine: DatabaseEngine) -> bool {
+    !url.unix_socket
+        && match url.host.as_deref() {
+            Some("127.0.0.1") => true,
+            Some(host) => {
+                engine == DatabaseEngine::PostgreSql && host.eq_ignore_ascii_case("localhost")
+            }
+            None => false,
+        }
 }

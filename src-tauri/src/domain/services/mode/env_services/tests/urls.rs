@@ -246,3 +246,33 @@ fn the_port_key_names_whichever_key_actually_spells_the_port_out() {
         PortKey::MessengerDsn
     );
 }
+
+#[test]
+fn a_url_is_foreign_when_a_client_in_the_pod_does_not_reach_the_member_through_it() {
+    // The member listens on the IPv4 loopback of its pod. A mysql client
+    // reads `localhost` as its own Unix socket, libpq resolves it, and the
+    // query outranks the authority.
+    for (env, foreign) in [
+        ("DB_CONNECTION=mysql\nDB_HOST=db\n", false),
+        ("DB_URL=mysql://root@127.0.0.1:3306/app\n", false),
+        (
+            "DATABASE_URL=mysql://root@127.0.0.1:3306/app?serverVersion=8\n",
+            false,
+        ),
+        ("DB_URL=mysql://root@localhost:3306/app\n", true),
+        ("DB_URL=pgsql://root@localhost:5432/app\n", false),
+        ("DB_URL=pgsql://root@db:5432/app\n", true),
+        ("DB_URL=pgsql://root@[::1]:5432/app\n", true),
+        ("DB_URL=mysql:///app\n", true),
+        ("DB_URL=mysql://root@127.0.0.1/app?host=db\n", true),
+        (
+            "DB_URL=mysql://root@127.0.0.1/app?unix_socket=/run/mysqld.sock\n",
+            true,
+        ),
+    ] {
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
+        assert_eq!(database.foreign_url, foreign, "{env}");
+    }
+}

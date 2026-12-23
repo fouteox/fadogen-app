@@ -297,14 +297,18 @@ async fn windows_bench_returns_to_native() {
         .expect("native switch plan");
     println!("[bench] plan {plan:?}");
     let started = Instant::now();
-    let copied = apply_native_plan(&state, &project.id, true).await;
-    println!(
-        "[bench] plan applied in {:?}: {copied:?}",
-        started.elapsed()
-    );
-    copied.expect("the plan and the copy back land");
-    let outcome = apply_project_target(&state, &project.id, ProjectTarget::Native).await;
+    let outcome = set_mode(&state, &project.id, DevMode::Native, true).await;
     println!("[bench] return in {:?}: {outcome:?}", started.elapsed());
     print_mode_status(&state).await;
+    // The instances the gesture started belong to this process, which ends
+    // here: the runner holds them again for the reads that follow.
+    println!(
+        "[bench] instances {:?}",
+        state.datastore.service.running_ids().await
+    );
+    crate::domain::services::datastore::manager::stop_all_services(
+        state.datastore.running_services.clone(),
+    )
+    .await;
     outcome.expect("the project returns to native");
 }

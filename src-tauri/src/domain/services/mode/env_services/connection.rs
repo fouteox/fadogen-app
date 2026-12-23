@@ -1,8 +1,7 @@
 /// A connection URL as Laravel's ConfigurationUrlParser reads it (PHP's
 /// `parse_url` then `rawurldecode` on every component). Components the URL
 /// omits stay `None`, so the split `DB_*`/`REDIS_*` keys keep filling them,
-/// exactly the parser's null-filtered merge. The host is ignored: inside the
-/// pod every member is 127.0.0.1.
+/// exactly the parser's null-filtered merge.
 pub(super) struct ConnectionUrl {
     /// Query `driver` when present, the URL scheme otherwise: the query is
     /// merged last by the parser, so it outranks the component. Also the
@@ -12,6 +11,11 @@ pub(super) struct ConnectionUrl {
     pub(super) driver: String,
     pub(super) username: Option<String>,
     pub(super) password: Option<String>,
+    /// The host the client connects to, query `host` first like every other
+    /// component, `None` for a URL that names none.
+    pub(super) host: Option<String>,
+    /// Whether the query names a Unix socket, which outranks the host.
+    pub(super) unix_socket: bool,
     pub(super) port: Option<u16>,
     pub(super) database: Option<String>,
     /// Query options beyond the identity keys, in document order (a
@@ -47,9 +51,12 @@ pub(super) fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
     };
     // The port follows the last colon of the authority, outside IPv6
     // brackets.
-    let port_text = match hostport.rfind(']') {
-        Some(end) => hostport[end + 1..].strip_prefix(':'),
-        None => hostport.rsplit_once(':').map(|(_, port)| port),
+    let (host, port_text) = match hostport.rfind(']') {
+        Some(end) => (&hostport[..=end], hostport[end + 1..].strip_prefix(':')),
+        None => match hostport.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (hostport, None),
+        },
     };
     let database = path.split('/').next().filter(|s| !s.is_empty());
     // ConfigurationUrlParser merges the query string (parse_str) LAST,
@@ -99,6 +106,8 @@ pub(super) fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         driver: take("driver").unwrap_or_else(|| scheme.to_ascii_lowercase()),
         username: take("username").or(username),
         password: take("password").or(password),
+        host: take("host").or_else(|| (!host.is_empty()).then(|| percent_decode(host))),
+        unix_socket: take("unix_socket").is_some_and(|socket| !socket.is_empty()),
         port: take("port")
             .and_then(|p| p.parse().ok())
             .or_else(|| port_text.and_then(|p| p.parse().ok())),

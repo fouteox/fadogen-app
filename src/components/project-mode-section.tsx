@@ -50,7 +50,8 @@ export function ProjectModeSection({ project }: { project: Project }) {
   // it for every project (ADR 0025).
   const showsDataNotice =
     !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
-  const isBusy = modeMutation.isPending || updateSettings.isPending || computing;
+  const isBusy =
+    modeMutation.isPending || updateSettings.isPending || computing || copyPhase !== undefined;
 
   const switchTo = (mode: DevMode, planAccepted = false) => {
     modeMutation.mutate(
