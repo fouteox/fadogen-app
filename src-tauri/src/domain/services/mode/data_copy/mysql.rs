@@ -42,6 +42,47 @@ source_dump() { dump_options source_side \"$MYSQLDUMP\"; }"
     }
 }
 
+/// The variables and functions every script of the mysql family starts with.
+fn mysql_frame(copy: &DataCopy<'_>) -> Result<Script> {
+    let engine = copy.member.engine;
+    let mut script = copy_variables(copy)?;
+    script
+        .var("DB_ADMIN_PASSWORD", copy.member.administrator_password)?
+        .var("MYSQL", MysqlClient::Shell.binary(engine))?
+        .var("MYSQLDUMP", MysqlClient::Dump.binary(engine))?
+        .var("MYSQLADMIN", MysqlClient::Admin.binary(engine))?
+        .line("set -eu")
+        .line(WAIT_FOR)
+        .line(MYSQL_SIDES)
+        .line(sides(copy.direction))
+        .line(mysql_dumps(engine))
+        .line("target_load() { target_side \"$MYSQL\"; }");
+    Ok(script)
+}
+
+/// The probe a copy into the container runs before it saves the target:
+/// whether the native instance holds the project's database. The name is a
+/// literal whatever it carries, the session reading no backslash as an
+/// escape.
+pub(super) fn mysql_database_probe(copy: &DataCopy<'_>) -> Result<Script> {
+    let mut script = mysql_frame(copy)?;
+    script
+        .var(
+            "HOLDS_SQL",
+            format!(
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';\nSELECT 1 FROM \
+                 information_schema.schemata WHERE schema_name = {};\n",
+                database::literal(copy.member.database)
+            ),
+        )?
+        .line(
+            "source_holds() { printf '%s' \"$HOLDS_SQL\" | source_side \"$MYSQL\" --batch --skip-column-names; }",
+        )
+        .line("wait_for source_ready")
+        .line(SOURCE_PRESENCE);
+    Ok(script)
+}
+
 /// The login the project's `.env` names, given its database on the native
 /// instance.
 ///
@@ -97,20 +138,8 @@ pub(super) fn mysql_script(
     phase: Phase,
     backup: Option<&str>,
 ) -> Result<Script> {
-    let engine = copy.member.engine;
     let quoted = mysql_identifier(copy.member.database);
-    let mut script = copy_variables(copy)?;
-    script
-        .var("DB_ADMIN_PASSWORD", copy.member.administrator_password)?
-        .var("MYSQL", MysqlClient::Shell.binary(engine))?
-        .var("MYSQLDUMP", MysqlClient::Dump.binary(engine))?
-        .var("MYSQLADMIN", MysqlClient::Admin.binary(engine))?
-        .line("set -eu")
-        .line(WAIT_FOR)
-        .line(MYSQL_SIDES)
-        .line(sides(copy.direction))
-        .line(mysql_dumps(engine))
-        .line("target_load() { target_side \"$MYSQL\"; }");
+    let mut script = mysql_frame(copy)?;
     match phase {
         // A target with no database yet, a freshly installed native
         // instance, is saved as an empty one rather than refusing the

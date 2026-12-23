@@ -215,3 +215,78 @@ async fn resolves_a_single_project_pod_with_the_desired_state_forced() {
     assert!(pod.enabled);
     assert!(pod.units()[0].render().contains("[Install]"));
 }
+
+#[tokio::test]
+async fn compiled_laravel_needs_no_php_and_preserves_a_developers_environment() {
+    for (manifest, content, role, command) in [
+        (
+            "go.mod",
+            include_str!("../../../../projects/fixtures/go.mod"),
+            "go",
+            "go run .",
+        ),
+        (
+            "Cargo.toml",
+            include_str!("../../../../projects/fixtures/Cargo.toml"),
+            "rust",
+            "cargo run -- serve",
+        ),
+    ] {
+        let (dir, pool, reference) = setup().await;
+        let tree = dir.path().join("My Projects/shop");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(manifest), content).unwrap();
+        std::fs::write(
+            tree.join(".env.example"),
+            "APP_KEY=\nAPP_URL=\nDB_CONNECTION=mysql\n",
+        )
+        .unwrap();
+        let project = SqliteProjectRepository::new(pool.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "shop".into(),
+                    path: tree.to_string_lossy().into_owned(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: true,
+                    octane: false,
+                },
+                "https://shop.dev.localhost",
+                "7.4",
+            )
+            .await
+            .unwrap();
+        let pods = resolve_project_pods(&pool, &reference, &php_root(&reference))
+            .await
+            .unwrap()
+            .pods;
+        assert_eq!(pods.len(), 1);
+        let pod = &pods[0];
+        let units = pod.units();
+        assert_eq!(units.len(), 3);
+        assert_eq!(
+            units[2].file_name(),
+            format!("fadogen-shop-{role}.container")
+        );
+        let Unit::Container(app) = &units[2] else {
+            panic!("missing server")
+        };
+        assert_eq!(app.exec.as_deref(), Some(command));
+        assert!(app.restart.is_none());
+        assert_eq!(app.working_dir.as_deref(), Some(pod.mount.path.as_str()));
+        assert!(pod.database.is_none());
+        let env = tree.join(".env");
+        assert!(!env.exists());
+        assert!(seed_compiled_env(pod).unwrap());
+        let contents = std::fs::read_to_string(&env).unwrap();
+        assert!(contents.contains("APP_KEY=base64:"));
+        assert!(contents.contains("APP_URL=https://shop.dev.localhost"));
+        std::fs::write(&env, "APP_KEY=mine\n").unwrap();
+        assert!(!seed_compiled_env(pod).unwrap());
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "APP_KEY=mine\n");
+        let inputs = native_plan_inputs(&pool, &reference, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(inputs.php_version, VERSION_DEFAULT);
+    }
+}

@@ -25,7 +25,9 @@ pub(super) async fn enter_container(
         // compiled with its own paths, the generation of a birth included:
         // purged before anything moves, a failure being the last refusal
         // while the project still runs where it did (ADR 0014).
-        if (entering || target.is_birth()) && handles.platform.path_naming() != PathNaming::Identity
+        if !pod.server.is_compiled()
+            && (entering || target.is_birth())
+            && handles.platform.path_naming() != PathNaming::Identity
         {
             steps.purge_path_caches(&pod.path).await?;
         }
@@ -107,7 +109,7 @@ async fn purge_before_native(
     }
 
     let project = projects::load_project(handles.pool, project_id).await?;
-    if project.mode != DevMode::Container {
+    if project.server.is_compiled() || project.mode != DevMode::Container {
         return Ok(());
     }
     steps
@@ -167,6 +169,9 @@ async fn resume_native(
     set_project_mode(handles.pool, project_id, DevMode::Native).await?;
     forget_copy_due(&handles.unit_paths.reference_dir, native.slug, project_id);
     let project = projects::load_project(handles.pool, project_id).await?;
+    if project.server.is_compiled() {
+        return Ok(());
+    }
     let fpm = if project.php_version == crate::domain::projects::model::VERSION_DEFAULT {
         Ok(())
     } else {

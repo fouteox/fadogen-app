@@ -39,7 +39,7 @@ async fn needed_versions(state: &AppState, need: FrankenphpNeed<'_>) -> Result<V
     Ok(match need {
         FrankenphpNeed::Project(id) => {
             let project = state.projects.service.get_project(id).await?;
-            if project.mode == DevMode::Native {
+            if project.mode == DevMode::Native && !project.server.is_compiled() {
                 vec![project.php_version]
             } else {
                 Vec::new()

@@ -61,6 +61,7 @@ async fn a_garage_member_that_fails_to_initialize_holds_no_copy_back(pool: Sqlit
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "stocked", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the member is saved
         .ssh_output(ok_ssh()) // the native data is loaded into it
         .ssh_output(crate::infra::podman::CommandOutput {
@@ -101,13 +102,13 @@ async fn a_garage_member_that_fails_to_initialize_holds_no_copy_back(pool: Sqlit
         "{failure}"
     );
     let calls = podman.calls();
-    assert_eq!(calls.len(), 14);
+    assert_eq!(calls.len(), 15);
     let scripts: Vec<String> = calls
         .iter()
         .filter_map(|call| member_script(call, "'fadogen-stocked-db'"))
         .collect();
-    assert_eq!(scripts.len(), 3, "identity, save, then the copy");
-    assert!(scripts[2].contains("mariadb-dump"), "the copy ran");
+    assert_eq!(scripts.len(), 4, "identity, probe, save, then the copy");
+    assert!(scripts[3].contains("mariadb-dump"), "the copy ran");
     assert_eq!(
         copy_due_of(&unit_paths, "stocked", &project.id),
         copy_due::CopyDue::default(),
@@ -138,6 +139,7 @@ async fn the_schema_dump_is_loaded_after_the_copy_of_the_entering_gesture(pool: 
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "dumped", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(crate::infra::podman::CommandOutput {
             code: Some(0),
             stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -171,17 +173,21 @@ async fn the_schema_dump_is_loaded_after_the_copy_of_the_entering_gesture(pool: 
     .expect("the gesture succeeds");
 
     let calls = podman.calls();
-    assert_eq!(calls.len(), 13);
+    assert_eq!(calls.len(), 14);
     let scripts: Vec<String> = calls
         .iter()
         .filter_map(|call| member_script(call, "'fadogen-dumped-db'"))
         .collect();
-    assert_eq!(scripts.len(), 4, "identity, save, copy, then the load");
-    assert!(scripts[2].contains("mariadb-dump"), "the copy comes first");
+    assert_eq!(
+        scripts.len(),
+        5,
+        "identity, probe, save, copy, then the load"
+    );
+    assert!(scripts[3].contains("mariadb-dump"), "the copy comes first");
     assert!(
-        script_var(&scripts[3], "DUMP").is_some(),
+        script_var(&scripts[4], "DUMP").is_some(),
         "the load carries the dump: {}",
-        scripts[3]
+        scripts[4]
     );
 }
 

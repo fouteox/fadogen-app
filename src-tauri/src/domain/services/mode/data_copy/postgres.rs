@@ -219,9 +219,11 @@ const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT CASE WHEN v.name IS NOT NULL
      pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion WHERE \
      v.name IS NULL OR (v.superuser AND NOT v.trusted) ORDER BY 1;\n";
 
-/// The probe a copy into the container runs before it saves the target: the
-/// source names the extensions the load would be refused, and a copy that
-/// could not land is refused while the target is still intact (issue #309).
+/// The probe a copy into the container runs before it saves the target. The
+/// source first says whether it holds the project's database, from the
+/// maintenance one. It then names the extensions the load would be refused,
+/// and a copy that could not land is refused while the target is still
+/// intact (issue #309).
 /// It reads the source's catalog in the project's own database, where its
 /// extensions live; `-q` keeps the preamble's command tags off standard
 /// output, `-At` leaves one bare name per line.
@@ -232,10 +234,21 @@ pub(super) fn postgres_extensions_probe(copy: &DataCopy<'_>) -> Result<Script> {
             "EXTENSIONS_SQL",
             format!("{POSTGRES_SQL_PREAMBLE}{POSTGRES_SUPERUSER_EXTENSIONS}"),
         )?
+        .var(
+            "HOLDS_SQL",
+            format!(
+                "{POSTGRES_SQL_PREAMBLE}SELECT 1 FROM pg_database WHERE datname = {};\n",
+                database::literal(copy.member.database)
+            ),
+        )?
+        .line(
+            "source_holds() { printf '%s' \"$HOLDS_SQL\" | source_side psql -X --no-password -q -At -v ON_ERROR_STOP=1 -d postgres; }",
+        )
         .line(
             "source_catalog() { source_side env PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -q -At -v ON_ERROR_STOP=1; }",
         )
         .line("wait_for source_ready")
+        .line(SOURCE_PRESENCE)
         .line("printf '%s' \"$EXTENSIONS_SQL\" | source_catalog");
     Ok(script)
 }

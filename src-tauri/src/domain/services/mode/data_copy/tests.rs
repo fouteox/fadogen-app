@@ -165,6 +165,7 @@ fn recording_emitter() -> (EventEmitter, RecordedEvents) {
     (emitter, events)
 }
 
+mod absent_source;
 mod clients;
 use clients::*;
 mod extensions;

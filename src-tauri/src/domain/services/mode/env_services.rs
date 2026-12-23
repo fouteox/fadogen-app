@@ -209,7 +209,38 @@ pub enum Dialect {
 
 /// Derives the stateful services from the text of a `.env` file.
 pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
-    let values = parse_env(env, dialect);
+    derive_from_values(parse_env(env, dialect), dialect)
+}
+
+/// Both compiled skeletons take their connection from DATABASE_URL. PHP
+/// split keys and DB_URL must not override that identity or its defaults.
+pub fn derive_compiled_services(env: &str) -> DerivedServices {
+    let mut values = parse_env(env, Dialect::Laravel);
+    values.retain(|key, _| {
+        !key.starts_with("DB_")
+            && !matches!(
+                key.as_str(),
+                "REDIS_PORT" | "REDIS_PASSWORD" | "REDIS_USERNAME"
+            )
+    });
+    let redis_url = values.contains_key("REDIS_URL");
+    let mut services = derive_from_values(values, Dialect::Laravel);
+    // These servers read URLs even when the starter omitted the default
+    // port. A native switch must move the URL itself in that case.
+    if let Some(database) = &mut services.database {
+        database.port_key = PortKey::Url("DATABASE_URL");
+    }
+    if let Some(cache) = &mut services.cache {
+        if redis_url {
+            cache.port_key = PortKey::Url("REDIS_URL");
+        }
+        // PHP prefix conventions cannot identify these projects' keys.
+        cache.prefixes = CachePrefixes::Unknown;
+    }
+    services
+}
+
+fn derive_from_values(values: HashMap<String, String>, dialect: Dialect) -> DerivedServices {
     // Laravel's Env::get turns the reserved words into their PHP values
     // after phpdotenv parsing, case-insensitively, quoted or not:
     // null/(null) reads as null, same as an absent key, and

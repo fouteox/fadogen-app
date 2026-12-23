@@ -105,7 +105,8 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
     for project in projects {
         // A container project's version names the PHP line of its pod, not
         // a native install: nothing native is missing for it (ADR 0025).
-        if project.mode != DevMode::Native
+        if project.server.is_compiled()
+            || project.mode != DevMode::Native
             || project.php_version == VERSION_DEFAULT
             || installed.contains(&project.php_version)
         {

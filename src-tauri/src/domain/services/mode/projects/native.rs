@@ -23,8 +23,12 @@ pub async fn native_plan_inputs(
         )?,
         volume_key,
         slug: slug.clone(),
-        derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
-        php_version: project.php_version,
+        derived: project_services(&project)?,
+        php_version: if project.server.is_compiled() {
+            VERSION_DEFAULT.into()
+        } else {
+            project.php_version
+        },
         installed: datastore_repo::get_all_services(pool)
             .await
             .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
@@ -80,7 +84,7 @@ pub async fn undeposited_shared_use(
     let project = load_project(pool, project_id).await?;
     let slug = slug_from_local_url(&project)?;
     let key = required_key(project_id)?;
-    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let derived = project_services(&project)?;
     let (typesense, garage) = (
         derived.shared.uses_fadogen_typesense(),
         derived.shared.uses_fadogen_garage(),

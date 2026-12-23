@@ -127,7 +127,7 @@ function PodRow(props: ProjectRowProps) {
   return (
     <Row
       {...props}
-      state={podRowState(status?.units ?? null, recorded?.identity)}
+      state={podRowState(status?.units ?? null, recorded?.identity, recorded?.applicationReady)}
       pending={mutation.isPending}
       error={mutation.error}
       start={canStart ? () => mutation.mutate(true) : undefined}

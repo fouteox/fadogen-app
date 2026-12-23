@@ -58,22 +58,8 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
         .await
         .expect("the member's identity is reconciled");
 
-    // The project's data, on the native side it is about to leave.
-    assert!(
-        native_admin
-            .run(
-                None,
-                &format!(
-                    "CREATE DATABASE `{database}`; CREATE TABLE `{database}`.`durable` (id \
-                         INT PRIMARY KEY, label VARCHAR(64)); INSERT INTO `{database}`.`durable` \
-                         VALUES (1, 'native'), (2, 'data');"
-                ),
-            )
-            .await
-            .success()
-    );
-    let native_fingerprint = native_admin.fingerprint(database, "durable").await;
-
+    // The native instance answers and holds no database of that name yet:
+    // there is nothing to copy (issue #761).
     let member = DatabaseMember {
         slug: &slug,
         volume_key: "test",
@@ -94,6 +80,28 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
         member_start_timeout: MEMBER_START_TIMEOUT,
         project_id: "test",
     };
+    assert_eq!(
+        copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect("an absent database is no failure"),
+        Crossing::NothingToCopy
+    );
+
+    // The project's data, on the native side it is about to leave.
+    assert!(
+        native_admin
+            .run(
+                None,
+                &format!(
+                    "CREATE DATABASE `{database}`; CREATE TABLE `{database}`.`durable` (id \
+                         INT PRIMARY KEY, label VARCHAR(64)); INSERT INTO `{database}`.`durable` \
+                         VALUES (1, 'native'), (2, 'data');"
+                ),
+            )
+            .await
+            .success()
+    );
+    let native_fingerprint = native_admin.fingerprint(database, "durable").await;
     copy_database(&bench, &into_container, &silent_emitter())
         .await
         .expect("the data crosses into the member");

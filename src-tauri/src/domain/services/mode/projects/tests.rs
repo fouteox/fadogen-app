@@ -156,6 +156,7 @@ fn plain_pod(slug: &str) -> ProjectPod {
             &test_tree(&format!("/tmp/{slug}/public")),
         )
         .unwrap(),
+        server: crate::domain::projects::server::ProjectServer::Php,
         php_config: PhpConfig::default(),
         image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
         container_port: 20001,

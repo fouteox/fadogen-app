@@ -13,6 +13,12 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 - Instructions agents et conventions : [AGENTS.md](AGENTS.md)
 - Travail en cours : [GitHub Issues](https://github.com/fouteox/fadogen-app/issues)
 
+## Laravel Rust et Go avec Podman
+
+Dans les réglages d’un projet Laravel Rust ou Go, cliquez sur **Lancer en conteneur**. La première bascule affiche les mêmes avertissements sur les données que pour PHP. Le serveur natif s’arrête et le domaine HTTPS du projet reste le même. Vous pouvez revenir au mode natif depuis les réglages.
+
+Le pod lance `cargo run -- serve` ou `go run .` et garde le cache de compilation dans un volume propre au projet. Le premier démarrage peut prendre plusieurs minutes. Consultez le journal Rust ou Go puis utilisez **Pod → Recompiler et redémarrer** après une modification du code. Le dossier du projet est monté en lecture et en écriture. Si `.env` manque, le premier démarrage explicite le crée à partir de `.env.example` lorsque ce fichier existe.
+
 ## Développement sur macOS et trousseau
 
 Avec une signature ad hoc, macOS associe l’autorisation du trousseau à une seule compilation. Pour que le trousseau reconnaisse les versions successives de Fadogen Dev, utilisez une identité **Apple Development** stable.

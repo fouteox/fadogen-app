@@ -57,7 +57,8 @@ pub fn project_pod_file_name(slug: &str) -> String {
 /// `.container` extension (`fadogen-<slug>-<role>.container`), in the order
 /// [`project_units`] deposits them, which is the order the project's own
 /// panel reads them in.
-pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache", "typesense", "garage"];
+pub const MEMBER_CONTAINER_ROLES: &[&str] =
+    &["php", "rust", "go", "db", "cache", "typesense", "garage"];
 
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not

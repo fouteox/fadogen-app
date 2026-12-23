@@ -39,7 +39,7 @@ import {
   type MockCommandHandlers,
   type MailpitStatusResponse_Serialize,
   type PhpConfig,
-  type ProjectPodState,
+  type ProjectPodState_Serialize as ProjectPodState,
   type ServiceCredentials,
   type IdeInfo,
   type TunnelState,

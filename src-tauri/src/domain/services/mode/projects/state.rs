@@ -1,5 +1,25 @@
 use super::*;
 
+pub async fn compiled_server_ready(
+    podman: &impl crate::infra::podman::PodmanPort,
+    project: &Project,
+) -> Result<Option<bool>> {
+    use crate::shared::shell::shell_quote;
+    let slug = slug_from_local_url(project)?;
+    let Some(container) = catalog::compiled_container_name(&slug, project.server) else {
+        return Ok(None);
+    };
+    let name = shell_quote(&container);
+    let probe = shell_quote(&format!(
+        ": >/dev/tcp/127.0.0.1/{}",
+        catalog::APPLICATION_HTTP_PORT
+    ));
+    let args = ["bash", "-c", &probe];
+    let check = podman.exec(&name, &args);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3), check).await;
+    Ok(Some(matches!(result, Ok(Ok(output)) if output.success())))
+}
+
 /// The state the reference copy records for `project_id`, arbitrated by
 /// its identity: `None` when never deposited (or held by a ghost). The
 /// reconciliation gestures that follow the RECORDED state, a PHP update,
@@ -37,7 +57,8 @@ pub async fn recorded_pod_state(
         switched_on,
         identity,
         copy_due,
-        carries_schema_dump: carries_schema_dump(&project),
+        application_ready: None,
+        carries_schema_dump: !project.server.is_compiled() && carries_schema_dump(&project),
     }))
 }
 

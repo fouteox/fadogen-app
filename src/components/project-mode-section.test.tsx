@@ -86,3 +86,26 @@ describe("what entering the Container mode announces", () => {
     expect(confirm.hasAttribute("disabled")).toBe(false);
   });
 });
+
+test.each(["laravel-rust", "laravel-go"] as const)(
+  "one click runs %s in a pod after the data notice",
+  async (server) => {
+    const { calls } = mockCommands({
+      planNativeSwitch: () => EMPTY_NATIVE_PLAN,
+      setProjectMode: () => null,
+    });
+    const project = { ...projectFixture(DEV_MODE.NATIVE), server, mode_notice_acknowledged: true };
+    const client = testQueryClient();
+    client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
+    client.setQueryData(settingsKeys.all, SETTINGS);
+    await renderWithProviders(<ProjectModeSection project={project} />, { language: "en", client });
+    expect(screen.queryByText(/PHP-FPM/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Run in container" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        command: "setProjectMode",
+        args: { projectId: project.id, mode: DEV_MODE.CONTAINER, planAccepted: false },
+      }),
+    );
+  },
+);

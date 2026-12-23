@@ -23,7 +23,9 @@ pub(super) async fn reconcile_default_version_projects(state: &AppState) -> Resu
     let mut first_failure: Option<crate::error::AppError> = None;
     let mut any_applied = false;
     for project in projects {
-        if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
+        if project.server.is_compiled()
+            || project.php_version != crate::domain::projects::model::VERSION_DEFAULT
+        {
             continue;
         }
         match crate::commands::services::mode::switch_project_target(

@@ -10,7 +10,7 @@ import {
   type AppError,
   type CopyDue,
   type DevMode,
-  type ProjectPodState,
+  type ProjectPodState_Serialize as ProjectPodState,
   type UnitStatus,
 } from "@/types";
 import { ProjectContainerSection } from "./project-container-section";
@@ -420,4 +420,20 @@ describe("a project that carries a Laravel schema dump", () => {
 
     await waitFor(() => expect(screen.queryByText(NOTE)).toBeTruthy());
   });
+});
+
+test("the developer can rebuild a compiled server without switching the pod off", async () => {
+  const { calls, record } = await renderSection({
+    recorded: recordedState({ applicationReady: false }),
+  });
+  expect(screen.getByText(/Waiting for the application server/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Rebuild and restart" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      command: "setProjectContainerState",
+      args: { projectId: PROJECT_ID, enabled: true },
+    }),
+  );
+  record(recordedState({ applicationReady: true }));
+  expect(await screen.findByText("The application server is listening.")).toBeTruthy();
 });

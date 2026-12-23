@@ -147,15 +147,14 @@ export function ProjectOptions({ project }: { project: Project }) {
         <DialogContent>
           <DialogTitle>{t("Project settings")}</DialogTitle>
           {native && <ProjectServerRow project={project} />}
-          {compiled ? (
+          <ProjectModeSection project={project} />
+          {compiled && (
             <Link
               className="w-fit rounded-md text-sm text-info hover:underline"
               to={rust ? "/rust" : "/go"}
             >
               {rust ? t("Rust toolchain") : t("Go toolchain")}
             </Link>
-          ) : (
-            <ProjectModeSection project={project} />
           )}
         </DialogContent>
       </Dialog>

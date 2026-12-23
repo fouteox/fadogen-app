@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ProcessView, Project } from "@/types";
 import { buildFixture, projectFixture } from "@/test/project";
-import { fullProject, IDENTITY } from "@/test/units";
+import { fullProject, IDENTITY, projectUnit } from "@/test/units";
 import { nativeControls, podJournal, projectIndicator } from "./project-controls";
 import { projectProcesses } from "./project-workspace";
 
@@ -74,3 +74,26 @@ test("a missing observation is distinct from a project without any sites", () =>
   expect(projectIndicator("unknown")).toBe("unknown");
   expect(projectIndicator("removing")).toBe("removing");
 });
+
+test.each(["rust", "go"] as const)(
+  "the %s journal follows the build until the app listens",
+  (role) => {
+    const units = [
+      projectUnit("pod", "pod"),
+      projectUnit("cache", "cache"),
+      projectUnit("app", role),
+    ];
+    const building = podJournal(units, IDENTITY, undefined, false);
+    expect(building.active.role).toBe(role);
+    expect(building.state).toBe("starting");
+    expect(podJournal(units, IDENTITY, undefined, true).state).toBe("running");
+    expect(
+      podJournal(
+        [...units.slice(0, 2), projectUnit("app", role, IDENTITY, { active: false })],
+        IDENTITY,
+        undefined,
+        false,
+      ).state,
+    ).toBe("failed");
+  },
+);

@@ -8,5 +8,5 @@ export function hasProjectProcesses({ mode, server }: Pick<Project, "mode" | "se
 /** Whether PHP answers for the project, as the Proxy local renders it. */
 export function isServedByPhp(project: Pick<Project, "mode" | "server" | "manual_port">) {
   const onHandSetPort = project.mode === DEV_MODE.NATIVE && project.manual_port !== null;
-  return !hasProjectProcesses(project) && !onHandSetPort;
+  return (project.server === "php" || project.server === "custom") && !onHandSetPort;
 }

@@ -1,5 +1,67 @@
 use super::*;
 
+pub(super) fn project_services(project: &Project) -> Result<env_services::DerivedServices> {
+    let path = Path::new(&project.path);
+    if !project.server.is_compiled() {
+        return derive_services_from_env(path, &project.name);
+    }
+    let text = match std::fs::read_to_string(path.join(".env")) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            compiled_template(path)?.unwrap_or_default()
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(env_services::derive_compiled_services(&text))
+}
+
+fn compiled_template(root: &Path) -> Result<Option<String>> {
+    let path = root.join(".env.example");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some(std::fs::read_to_string(path)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+        Ok(_) => Err(ServiceError::InvalidInput(
+            ".env.example must be a regular file".into(),
+        )),
+    }
+}
+
+/// Only the explicit first start can seed the environment. Never replace
+/// a developer's file, even one created while images were being pulled.
+pub(in crate::domain::services::mode) fn seed_compiled_env(pod: &ProjectPod) -> Result<bool> {
+    use crate::domain::projects::generation::env_editor::set_env_values;
+    use base64::Engine;
+    use std::io::Write;
+    if !pod.server.is_compiled() {
+        return Ok(false);
+    }
+    let target = pod.path.join(".env");
+    match target.symlink_metadata() {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let Some(template) = compiled_template(&pod.path)? else {
+        return Ok(false);
+    };
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|e| ServiceError::InitFailed(e.to_string()))?;
+    let key = format!(
+        "base64:{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+    let url = format!("https://{}.dev.localhost", pod.slug);
+    let contents = set_env_values(&template, &[("APP_KEY", &key), ("APP_URL", &url)]);
+    let mut file = tempfile::NamedTempFile::new_in(&pod.path)?;
+    file.write_all(contents.as_bytes())?;
+    match file.persist_noclobber(target) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+        Err(e) => Err(e.error.into()),
+    }
+}
+
 /// Keep the host path for the probe and resolve both engine paths once.
 pub(super) fn named_tree(
     platform: Platform,

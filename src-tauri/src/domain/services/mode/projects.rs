@@ -23,6 +23,7 @@ mod state;
 mod tombstones;
 
 pub use cleanup::*;
+pub(super) use environment::seed_compiled_env;
 use environment::*;
 pub use identity::*;
 pub use inventory::*;
@@ -80,10 +81,11 @@ pub struct ProjectPod {
     pub path: PathBuf,
     /// Project and document root in the container engine's filesystem.
     pub mount: ProjectMount,
+    pub server: crate::domain::projects::server::ProjectServer,
     /// User PHP settings of that version, read from the native php.ini at
     /// resolution time (issue #56); defaults when no php.ini exists.
     pub php_config: PhpConfig,
-    /// FrankenPHP image pinned for that version; its existence was checked
+    /// Application image pinned for this server, its existence was checked
     /// during resolution, so the emitter can never come back empty.
     pub image: PinnedImage,
     /// Host loopback port the pod publishes (ADR 0014).
@@ -143,7 +145,8 @@ impl ProjectPod {
             slug: &self.slug,
             path: &self.mount.path,
             webroot: &self.mount.webroot,
-            php_image: self.image.clone(),
+            server: self.server,
+            application_image: self.image.clone(),
             php_config: self.php_config,
             container_port: self.container_port,
             enabled: self.enabled,
@@ -316,6 +319,9 @@ pub struct ProjectPodState {
     /// `migrate`, cannot reload it from the PHP member, which has no
     /// database client, so the page says how to get it back (issue #153).
     pub carries_schema_dump: bool,
+    /// Only a running compiled application has a separate listener check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_ready: Option<bool>,
 }
 
 /// Persists the project's birth flag from an explicit gesture: the flag

@@ -189,7 +189,8 @@ pub(super) async fn apply_native_plan(
     // A project with Octane on comes back to its own server, which runs on
     // the FrankenPHP of its version (ADR 0028): installed here, outside the
     // mode lock the switch holds, and one that cannot be refuses the switch.
-    if state.projects.service.get_project(project_id).await?.octane {
+    let project = state.projects.service.get_project(project_id).await?;
+    if !project.server.is_compiled() && project.octane {
         crate::commands::services::native_octane::prepare_frankenphp(state, &inputs.php_version)
             .await?;
     }

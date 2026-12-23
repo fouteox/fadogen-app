@@ -31,7 +31,7 @@ fn database_data_mount(engine: DatabaseEngine, major: &str) -> &'static str {
 /// keyed by engine, never by role: an engine change must not mount the
 /// previous engine's datadir, whose on-disk format it cannot read. As a pod
 /// member the container publishes no port and joins no network (ADR 0013).
-fn stateful_member(
+pub(super) fn stateful_member(
     spec: &ProjectPodSpec,
     role: &str,
     role_label: &str,

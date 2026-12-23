@@ -260,6 +260,7 @@ pub async fn on_project_registered(
     // A container project runs PHP in its pod and owes the native FPM
     // nothing (ADR 0025).
     if project.mode == DevMode::Native
+        && !project.server.is_compiled()
         && project.php_version != VERSION_DEFAULT
         && let Err(e) = php::start_fpm_internal(&project.php_version, running_fpm).await
     {

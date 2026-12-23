@@ -121,7 +121,7 @@ fn php_member_trusts_every_peer_but_loopback_and_reads_only_x_forwarded_for() {
 #[test]
 fn php_8_6_runs_in_the_container_mode() {
     let spec = ProjectPodSpec {
-        php_image: frankenphp_image("8.6").unwrap(),
+        application_image: frankenphp_image("8.6").unwrap(),
         ..spec()
     };
     let unit = project_php(&spec);

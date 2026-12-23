@@ -35,7 +35,9 @@ pub(super) const TYPESENSE_VOLUME_KEY: &str = "typesense";
 pub(super) const GARAGE_CONFIG_VOLUME_KEY: &str = "garageconfig";
 pub(super) const GARAGE_META_VOLUME_KEY: &str = "garagemeta";
 pub(super) const GARAGE_DATA_VOLUME_KEY: &str = "garage";
+pub(super) const BUILD_VOLUME_KEY: &str = "build";
 const SHARED_MEMBER_VOLUME_KEYS: &[&str] = &[
+    BUILD_VOLUME_KEY,
     TYPESENSE_VOLUME_KEY,
     GARAGE_CONFIG_VOLUME_KEY,
     GARAGE_META_VOLUME_KEY,

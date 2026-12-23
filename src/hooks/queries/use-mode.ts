@@ -89,7 +89,14 @@ export function useImagePullProgress(): ImagePullProgress | null {
  */
 export function useProjectContainerState(projectId: string) {
   const queryClient = useQueryClient();
-  const stateQuery = useQuery(modeQueries.projectContainerState(projectId));
+  const stateQuery = useQuery({
+    ...modeQueries.projectContainerState(projectId),
+    refetchInterval: (query) => {
+      const ready = query.state.data?.applicationReady;
+      if (ready == null) return false;
+      return ready ? MODE_STATUS_REFETCH_INTERVAL : 5_000;
+    },
+  });
   // Stopping a local pod needs no network. A start may have to pull images,
   // in which case Tauri reports the failure and the user can retry.
   const mutation = useMutation({

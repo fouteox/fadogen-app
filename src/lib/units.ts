@@ -13,6 +13,10 @@ export function unitRoleLabel(t: TFunction, role: UnitRole): string {
       return t("Pod");
     case "php":
       return t("PHP");
+    case "rust":
+      return "Laravel Rust";
+    case "go":
+      return "Laravel Go";
     case "database":
       return t("Database");
     case "cache":
@@ -22,6 +26,10 @@ export function unitRoleLabel(t: TFunction, role: UnitRole): string {
     case "garage":
       return t("Garage");
   }
+}
+
+export function isApplicationUnit({ role }: { role: UnitRole }) {
+  return role === "php" || role === "rust" || role === "go";
 }
 
 /**

@@ -294,3 +294,81 @@ async fn a_return_without_octane_starts_no_native_server() {
     );
     assert!(moved_at.is_empty());
 }
+
+#[tokio::test]
+async fn compiled_projects_switch_rebuild_and_return_without_php() {
+    for (name, server, role) in [
+        ("rust-entry", "laravel-rust", "rust"),
+        ("go-entry", "laravel-go", "go"),
+    ] {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = create_project(&pool, name, "7.4").await;
+        claim_port(&pool, &project.id, 20777).await;
+        sqlx::query("UPDATE projects SET server = ?, mode = 'native' WHERE id = ?")
+            .bind(server)
+            .bind(&project.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let podman = (0..16).fold(ScriptedPodman::new(), |port, _| port.ssh_output(ok_ssh()));
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+        let handles = ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        };
+        for _ in 0..2 {
+            switch_project(
+                &handles,
+                &project.id,
+                ProjectTarget::Container(true),
+                &mut steps,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                project_mode(&pool, &project.id).await.unwrap(),
+                DevMode::Container
+            );
+            assert!(
+                unit_paths
+                    .reference_dir
+                    .join(format!("fadogen-{name}-{role}.container"))
+                    .exists()
+            );
+        }
+        let restart = PodmanCall::ssh(&[
+            "systemctl",
+            "--user",
+            "restart",
+            &format!("fadogen-{name}-pod.service"),
+        ]);
+        assert_eq!(
+            podman
+                .calls()
+                .iter()
+                .filter(|call| **call == restart)
+                .count(),
+            2
+        );
+        switch_project(&handles, &project.id, ProjectTarget::Native, &mut steps)
+            .await
+            .unwrap();
+        assert_eq!(
+            project_mode(&pool, &project.id).await.unwrap(),
+            DevMode::Native
+        );
+        assert!(
+            !steps
+                .steps
+                .iter()
+                .any(|step| matches!(step, PStep::EnsureFpm(_) | PStep::StartNativeOctane))
+        );
+    }
+}

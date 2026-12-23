@@ -3,15 +3,15 @@ use super::*;
 /// Runs one member's copy: the target is saved first, then emptied and
 /// reloaded from the source, and a load that fails puts the backup back
 /// (ADR 0025). A preflight, when the copy has one, runs before all of that
-/// and may refuse the copy with the target untouched. The gesture around it
-/// is what closes the project's copy.
+/// and may refuse the copy, or find nothing to copy, with the target
+/// untouched. The gesture around it is what closes the project's copy.
 pub(in crate::domain::services::mode) async fn run_member_copy(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
     preflight: Option<Preflight>,
     script: impl Fn(Phase, Option<&str>) -> Result<Script>,
-) -> Result<()> {
+) -> Result<Crossing> {
     // On the way back the member is the SOURCE, and a project whose pod is
     // switched off still carries its data out of it: the member runs for
     // the length of the copy and no longer, so a switch this copy refuses
@@ -35,13 +35,16 @@ pub(in crate::domain::services::mode) async fn run_member_copy(
     };
     match started {
         Ok(started) => {
-            let outcome = match &preflight {
+            let held = match &preflight {
                 Some(preflight) => run_preflight(podman, copy, preflight).await,
-                None => Ok(()),
+                None => Ok(true),
             };
-            let outcome = match outcome {
-                Ok(()) => run_copy(podman, copy, emitter, &script).await,
-                refused => refused,
+            let outcome = match held {
+                Ok(true) => run_copy(podman, copy, emitter, &script)
+                    .await
+                    .map(|()| Crossing::Landed),
+                Ok(false) => Ok(Crossing::NothingToCopy),
+                Err(refused) => Err(refused),
             };
             if started {
                 stop_member(podman, copy).await;
@@ -53,19 +56,34 @@ pub(in crate::domain::services::mode) async fn run_member_copy(
 }
 
 /// Runs a preflight in the member and hands what it printed to its verdict.
+/// Answers whether the source holds anything to copy.
+///
+/// A backup still standing is what a failed gesture left of the target, and
+/// only a copy that lands consumes it. A source that lost the database since
+/// can no longer land one, so that is refused rather than settled.
 async fn run_preflight(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     preflight: &Preflight,
-) -> Result<()> {
+) -> Result<bool> {
     let output = podman
         .exec_script(&shell_quote(&copy.container), &preflight.script)
         .await
         .map_err(|_| copy.failure("the member could not be reached"))?;
+    if output.code == Some(SOURCE_ABSENT) {
+        if copy.is_due() {
+            return Err(copy.failure(&format!(
+                "the native instance no longer holds the database, the backup of the target is \
+                 kept at {}",
+                copy.backup.display()
+            )));
+        }
+        return Ok(false);
+    }
     if !output.success() {
         return Err(copy.failure(preflight.unread));
     }
-    (preflight.verdict)(copy, &output.stdout)
+    (preflight.verdict)(copy, &output.stdout).map(|()| true)
 }
 
 /// Waits for the member a copy into the container runs in, which nothing

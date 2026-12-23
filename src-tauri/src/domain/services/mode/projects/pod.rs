@@ -18,20 +18,25 @@ pub(super) async fn resolve_pod(
         native_builds,
     } = identity;
     let (path, mount) = named_tree(Platform::current(), Path::new(&project.path))?;
-    let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
-    // The user's native PHP settings travel into the container's PHP_*
-    // variables (issue #56). A missing php.ini resolves to the defaults; an
-    // unreadable one refuses the resolution, depositing defaults over the
-    // user's real settings would silently drop them.
-    let php_settings = php_config::parse_php_config_in(php_settings_root, &php_version)?;
-    let Some(image) = catalog::frankenphp_image(&php_version) else {
-        return Err(ServiceError::NoFrankenphpImage {
-            name: project.name.clone(),
-            version: php_version,
-        });
+    let (image, php_settings) = if let Some(image) = catalog::compiled_image(project.server) {
+        (image, PhpConfig::default())
+    } else {
+        let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
+        // The user's native PHP settings travel into the container's PHP_*
+        // variables (issue #56). A missing php.ini resolves to the defaults; an
+        // unreadable one refuses the resolution, depositing defaults over the
+        // user's real settings would silently drop them.
+        let php_settings = php_config::parse_php_config_in(php_settings_root, &php_version)?;
+        let Some(image) = catalog::frankenphp_image(&php_version) else {
+            return Err(ServiceError::NoFrankenphpImage {
+                name: project.name.clone(),
+                version: php_version,
+            });
+        };
+        (image, php_settings)
     };
     let container_port = ensure_container_port(repo, &project.id).await?;
-    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let derived = project_services(project)?;
     // Read before the derivation is taken apart below.
     let (uses_typesense, uses_garage) = (
         derived.shared.uses_fadogen_typesense(),
@@ -124,6 +129,11 @@ pub(super) async fn resolve_pod(
     });
     refuse_a_member_port_conflict(
         &project.name,
+        if project.server.is_compiled() {
+            "application"
+        } else {
+            "PHP"
+        },
         database.as_ref(),
         cache.as_ref(),
         typesense_member.as_ref(),
@@ -135,11 +145,12 @@ pub(super) async fn resolve_pod(
         slug,
         path,
         mount,
+        server: project.server,
         php_config: php_settings,
         image,
         container_port,
         enabled,
-        octane: project.octane,
+        octane: !project.server.is_compiled() && project.octane,
         volume_key,
         database,
         schema_connection,
@@ -160,12 +171,13 @@ pub(super) async fn resolve_pod(
 /// FrankenPHP's port.
 fn refuse_a_member_port_conflict(
     project_name: &str,
+    application: &str,
     database: Option<&ProjectDatabase>,
     cache: Option<&ProjectCache>,
     typesense: Option<&ProjectTypesense>,
     garage: Option<&ProjectGarage>,
 ) -> Result<()> {
-    let mut bound: Vec<(&str, u16)> = vec![("PHP", catalog::FRANKENPHP_HTTP_PORT)];
+    let mut bound: Vec<(&str, u16)> = vec![(application, catalog::APPLICATION_HTTP_PORT)];
     bound.extend(database.map(|database| ("database", database.port)));
     bound.extend(cache.map(|cache| ("cache", cache.port)));
     if let Some(typesense) = typesense {

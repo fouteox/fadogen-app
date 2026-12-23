@@ -185,10 +185,16 @@ pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<ProjectPodState>> {
-    Ok(
+    let mut recorded =
         projects::recorded_pod_state(&state.db, &project_id, &paths::units_reference_dir()?)
-            .await?,
-    )
+            .await?;
+    if let Some(pod) = &mut recorded
+        && pod.switched_on
+    {
+        let project = state.projects.service.get_project(&project_id).await?;
+        pod.application_ready = projects::compiled_server_ready(&state.podman, &project).await?;
+    }
+    Ok(recorded)
 }
 
 /// What a project's return to the Native mode needs on this machine

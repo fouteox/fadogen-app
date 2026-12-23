@@ -270,6 +270,10 @@ pub(super) async fn run(
                 probed_images = Some(references);
                 continue;
             }
+            // Re-read the actual file under the lock, including any competing creation.
+            if target == ProjectTarget::Container(true) && projects::seed_compiled_env(&pod)? {
+                continue;
+            }
         }
         break (pod, guard);
     };

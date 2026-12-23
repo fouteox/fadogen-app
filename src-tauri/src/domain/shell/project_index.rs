@@ -36,6 +36,7 @@ pub fn index_of(projects: &[Project], platform: Platform) -> Index {
             let root = Path::new(&project.path);
             let php = match project.mode {
                 DevMode::Native => Php::Host,
+                DevMode::Container if project.server.is_compiled() => Php::Host,
                 DevMode::Container => Php::Pod {
                     engine_root: platform.machine_path(root).ok()?,
                     container: catalog::project_php_container_name(

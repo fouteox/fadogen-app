@@ -127,7 +127,7 @@ export const commands = {
 	 * travels to the UI: a ghost's running service must not be presented as
 	 * this project's pod (review of PR #63).
 	 */
-	getProjectContainerState: (projectId: string, options?: InvokeOptions) => typedError<ProjectPodState | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId }, options)),
+	getProjectContainerState: (projectId: string, options?: InvokeOptions) => typedError<ProjectPodState_Serialize | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId }, options)),
 	/**
 	 * Switches one project's pod on or off without leaving the Container mode
 	 * (the interrupteur of ADR 0017): redeposit with or without the
@@ -2033,7 +2033,10 @@ export type ProjectListEntry_Serialize = {
 } & Project_Serialize;
 
 /**  What a project's page reads of its own deposit (ADR 0017). */
-export type ProjectPodState = {
+export type ProjectPodState = ProjectPodState_Serialize | ProjectPodState_Deserialize;
+
+/**  What a project's page reads of its own deposit (ADR 0017). */
+export type ProjectPodState_Deserialize = {
 	/**
 	 *  Whether the deposited pod file carries its `[Install]` section, so
 	 *  systemd brings the pod back at every Machine boot.
@@ -2057,6 +2060,37 @@ export type ProjectPodState = {
 	 *  database client, so the page says how to get it back (issue #153).
 	 */
 	carriesSchemaDump: boolean,
+	/**  Only a running compiled application has a separate listener check. */
+	applicationReady?: boolean | null,
+};
+
+/**  What a project's page reads of its own deposit (ADR 0017). */
+export type ProjectPodState_Serialize = {
+	/**
+	 *  Whether the deposited pod file carries its `[Install]` section, so
+	 *  systemd brings the pod back at every Machine boot.
+	 */
+	switchedOn: boolean,
+	/**
+	 *  The identity the copy is pinned to (`# FadogenProject=`): the value
+	 *  every Unit of this project carries in the global observation.
+	 */
+	identity: string,
+	/**
+	 *  The members still owed the project's data, their copy-due token
+	 *  standing: the page warns, and offers the gesture that copies
+	 *  (ADR 0025).
+	 */
+	copyDue: CopyDue,
+	/**
+	 *  Whether the project's tree carries the Laravel schema dump Fadogen
+	 *  loads into an empty database: `migrate:fresh`, and `db:wipe` then
+	 *  `migrate`, cannot reload it from the PHP member, which has no
+	 *  database client, so the page says how to get it back (issue #153).
+	 */
+	carriesSchemaDump: boolean,
+	/**  Only a running compiled application has a separate listener check. */
+	applicationReady?: boolean,
 };
 
 export type ProjectServer = "php" | "laravel-rust" | "laravel-go" | "custom";
@@ -3530,7 +3564,7 @@ export type UnitRole =
  *  The pod itself: its service starts and stops the whole project, and
  *  every member below is bound to it.
  */
-"pod" | "php" | "database" | "cache" | 
+"pod" | "php" | "rust" | "go" | "database" | "cache" | 
 /**
  *  Members only where the platform has no native build of the service
  *  for the pod to join on the gateway (ADR 0025).
@@ -3831,7 +3865,7 @@ export type MockCommandHandlers = {
     setProjectMode: (args: { projectId: string; mode: DevMode; planAccepted: boolean }) => null | Promise<null>,
     reconcileContainers: () => null | Promise<null>,
     getUnitLogs: (args: { service: string }) => string[] | Promise<string[]>,
-    getProjectContainerState: (args: { projectId: string }) => ProjectPodState | null | Promise<ProjectPodState | null>,
+    getProjectContainerState: (args: { projectId: string }) => ProjectPodState_Serialize | null | Promise<ProjectPodState_Serialize | null>,
     setProjectContainerState: (args: { projectId: string; enabled: boolean }) => null | Promise<null>,
     getMailpitStatus: () => MailpitStatusResponse_Serialize | Promise<MailpitStatusResponse_Serialize>,
     getMailpitLogs: () => string[] | Promise<string[]>,
