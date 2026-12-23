@@ -2,7 +2,7 @@
 
 use super::{maybe_broadcast, maybe_publish_tombstone, service_and_key, service_with_key};
 use crate::AppState;
-use crate::commands::provisioning::spawn_pending_rotations;
+use crate::commands::provisioning::{RotationTrigger, spawn_pending_rotations};
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::error::Result;
 use tauri::{AppHandle, State};
@@ -29,7 +29,7 @@ pub async fn remove_member(
     // The removal flagged every exposed (provisioned) server for SSH-key
     // rotation; kick off the background tasks (each single-flighted, resumable),
     // even when no peer can receive the removal.
-    spawn_pending_rotations(&app, &team_id, &secret_key).await;
+    spawn_pending_rotations(&app, &team_id, &secret_key, RotationTrigger::Request).await;
     broadcast
 }
 

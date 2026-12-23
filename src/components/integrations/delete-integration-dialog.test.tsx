@@ -21,10 +21,12 @@ const server: Server = {
   providerSshKeyId: null,
   username: null,
   port: 22,
+  sshdPort: 22,
   password: null,
   sudoPassword: null,
   initialPrivateKey: null,
   initialAgentPublicKey: null,
+  hostAccess: "admin",
   managedUsername: "deploy",
   managedPrivateKey: null,
   managedPublicKey: null,
@@ -107,4 +109,32 @@ test.each([
   ]);
   await act(async () => pending.resolve(null));
   await waitFor(() => expect(closed).toEqual([false]));
+});
+
+test("offers no deletion while a server is reached through a tunnel of the integration", async () => {
+  mockCommands({});
+  await openConfirmation([
+    {
+      ...server,
+      integrationId: null,
+      tunnel: {
+        integrationId: "cloud",
+        zoneId: "zone",
+        zoneName: "example.com",
+        sshSubdomain: "ssh",
+        tunnelId: null,
+        tunnelToken: null,
+        dnsRecordId: null,
+        previousTunnelId: null,
+        previousTunnelToken: null,
+      },
+    },
+  ]);
+  expect(screen.getByText(server.name)).toBeTruthy();
+  expect(
+    screen.getByText(
+      "The Studio integration manages the tunnel these servers are reached through. Delete them first.",
+    ),
+  ).toBeTruthy();
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Cancel"]);
 });

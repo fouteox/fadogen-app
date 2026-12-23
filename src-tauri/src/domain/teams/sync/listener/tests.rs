@@ -2,7 +2,7 @@ use super::decision::*;
 use super::merge::*;
 use super::*;
 use crate::domain::teams::envelope::{DecryptedTeam, TeamPayload};
-use crate::domain::teams::model::{TeamMember, TeamRole};
+use crate::domain::teams::model::{HostAccess, TeamMember, TeamRole};
 
 const SELF_PK: &str = "age1self";
 const OTHER_PK: &str = "age1other";

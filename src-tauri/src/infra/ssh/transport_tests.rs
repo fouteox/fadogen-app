@@ -3,7 +3,7 @@ use crate::shared::shell::Script;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-mod fixture;
+pub(crate) mod fixture;
 use fixture::{Behavior, SftpFiles, start_server, start_server_pinned_host};
 
 /// Fails the test rather than hang forever if a client operation never

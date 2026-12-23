@@ -5,7 +5,7 @@ use crate::domain::teams::crdt;
 use crate::domain::teams::crypto;
 use crate::domain::teams::envelope::TeamPayload;
 use crate::domain::teams::error::TeamError;
-use crate::domain::teams::model::{Integration, Server, ServerStatus, TeamRole};
+use crate::domain::teams::model::{HostAccess, Integration, Server, ServerStatus, TeamRole};
 use sqlx::sqlite::SqlitePoolOptions;
 
 fn integration(id: &str, rotated_generation: u64) -> Integration {
@@ -39,10 +39,12 @@ fn server(id: &str, provisioned: bool, rotated_generation: u64) -> Server {
         provider_ssh_key_id: None,
         username: Some("root".to_string()),
         port: Some(22),
+        sshd_port: 22,
         password: None,
         sudo_password: None,
         initial_private_key: None,
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: provisioned.then(|| "deploy".to_string()),
         managed_private_key: Some(format!("PRIV-{id}")),
         managed_public_key: Some(format!("PUB-{id}")),

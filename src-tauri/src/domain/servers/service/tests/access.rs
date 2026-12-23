@@ -161,6 +161,7 @@ async fn custom_creation_separates_the_admin_record_from_the_returned_view() {
                     ssh_subdomain: "login".into(),
                 }),
             },
+            22,
         )
         .await
         .unwrap();
@@ -172,6 +173,7 @@ async fn custom_creation_separates_the_admin_record_from_the_returned_view() {
         .get_server_for_admin(&team_id, &view.id, "Inspect server")
         .await
         .unwrap();
+    assert_eq!(saved.sshd_port, 22, "a router forwards 2222 to it");
     assert_eq!(saved.password.as_deref(), Some("initial"));
     assert_eq!(saved.sudo_password.as_deref(), Some("become"));
     assert!(saved.admin_private_key.is_some() && saved.managed_private_key.is_some());

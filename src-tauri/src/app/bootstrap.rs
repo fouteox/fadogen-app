@@ -211,8 +211,8 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 
     // Task 6: drive pending SSH-key rotations on every team blob change, so a
     // server that becomes exposed via a sync MERGE (on a device that didn't
-    // perform the removal) is rotated without waiting for a restart. Idempotent +
-    // single-flighted, so the blob updates a rotation itself emits don't loop.
+    // perform the removal) is rotated without waiting for a restart. The blob
+    // updates a rotation itself emits start nothing for a generation already tried.
     if onboarding_completed {
         use tauri::Listener;
         let app_handle = app.handle().clone();

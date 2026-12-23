@@ -22,6 +22,14 @@ fn supported(server: &Server) -> Result<()> {
     Ok(())
 }
 
+/// The variables of `configure-production-proxy.yml`.
+fn proxy_vars(server: &Server, image: &str) -> BTreeMap<String, String> {
+    let mut vars = post_provision::firewall_vars(server.sshd_port, server.tunnel.is_some());
+    vars.insert("fadogen_target_user".into(), "deploy".into());
+    vars.insert("fadogen_caddy_image".into(), image.into());
+    vars
+}
+
 pub async fn prepare_proxy(
     pool: &SqlitePool,
     server: &Server,
@@ -48,16 +56,7 @@ pub async fn prepare_proxy(
                 .into(),
         ));
     }
-    // The playbook also renders the firewall, which must keep a tunneled
-    // server closed.
-    let vars = BTreeMap::from([
-        ("fadogen_target_user".into(), "deploy".into()),
-        ("fadogen_caddy_image".into(), image.into()),
-        (
-            "has_cloudflare_tunnel".into(),
-            server.tunnel.is_some().to_string(),
-        ),
-    ]);
+    let vars = proxy_vars(server, image);
     post_provision::run_playbooks_as_admin(
         pool,
         server,
@@ -297,4 +296,35 @@ pub async fn remove_previews(pool: &SqlitePool, server: &Server, site_id: &str) 
     let ssh = connect(pool, server).await?;
     run_script(&ssh, &["--preview", site_id, "remove"]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preparing_the_proxy_keeps_the_ssh_access_the_firewall_role_renders() {
+        let mut server: Server = serde_json::from_value(json!({
+            "id": "srv", "name": "srv", "ip": "203.0.113.1", "status": "ready",
+            "sshdPort": 2222, "createdAt": "2026-09-26T00:00:00Z"
+        }))
+        .unwrap();
+        let vars = proxy_vars(&server, "image");
+        assert_eq!(
+            vars.get("fadogen_sshd_port").map(String::as_str),
+            Some("2222")
+        );
+        assert_eq!(vars["has_cloudflare_tunnel"], "false");
+
+        server.tunnel = serde_json::from_value(json!({
+            "integrationId": "int", "zoneId": "z", "zoneName": "example.com",
+            "sshSubdomain": "ssh"
+        }))
+        .unwrap();
+        assert_eq!(
+            proxy_vars(&server, "image")["has_cloudflare_tunnel"],
+            "true"
+        );
+    }
 }

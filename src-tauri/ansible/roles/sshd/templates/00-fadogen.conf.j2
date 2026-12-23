@@ -1,0 +1,13 @@
+# Fadogen SSH access policy, managed by Ansible, never edited by hand.
+# sshd keeps the first value it reads for each setting, and reads this directory
+# in name order before the rest of sshd_config: a drop-in of the host's provider,
+# cloud-init's for one, cannot turn password logins back on.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+{% if has_cloudflare_tunnel | default(false) | bool %}
+# Every client reaches sshd through the tunnel connector, under the one address
+# of this host. A penalty against that address would shut the owner out for the
+# failures of a stranger, and nothing else can reach the port.
+PerSourcePenalties no
+{% endif %}

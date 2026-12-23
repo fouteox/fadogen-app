@@ -65,6 +65,7 @@ async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist()
                     agent_public_key: None,
                     tunnel: None,
                 },
+                22,
             )
             .await
             .unwrap_err()

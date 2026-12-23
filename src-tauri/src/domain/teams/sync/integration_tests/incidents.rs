@@ -62,6 +62,7 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
                     agent_public_key: None,
                     tunnel: None,
                 },
+                22,
             )
             .await
             .unwrap();

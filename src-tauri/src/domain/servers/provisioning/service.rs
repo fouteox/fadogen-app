@@ -12,7 +12,7 @@ use super::runner::{self, PlaybookRun};
 use super::{assets, bootstrap, transfer};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::AddCustomServerParams;
-use crate::domain::teams::model::{Server, ServerTunnel};
+use crate::domain::teams::model::{HostAccess, Server, ServerTunnel};
 use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 use crate::shared::shell::Script;
@@ -22,6 +22,7 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
+pub(super) use connection::connect_initial;
 #[cfg(test)]
 use connection::select_auth;
 pub(crate) use connection::verify_admin_via_tunnel;
@@ -116,17 +117,30 @@ const DEFERRED_RESTART_SETTLE: Duration = Duration::from_secs(30);
 /// disables root/password login, so a broken deployment aborts safely. Finally
 /// the hardening playbook runs.
 ///
+/// `record` stores in the team blob how far the access to the host went, before
+/// the step that changes it. A run that starts once `admin` opens the host takes
+/// that way in from the start, whatever cut the previous one: hardening may have
+/// closed the initial access.
+///
 /// `on_event` keeps this domain code free of any Tauri dependency; the command
 /// layer adapts it to the app's event emitter.
-pub async fn provision<F>(
+pub async fn provision<F, R, Recorded>(
     pool: &SqlitePool,
     server: Server,
     cancel: CancellationToken,
+    record: R,
     mut on_event: F,
 ) -> Result<String>
 where
     F: FnMut(ProvisioningEvent),
+    R: Fn(HostAccess) -> Recorded,
+    Recorded: Future<Output = Result<()>>,
 {
+    if server.has_admin_access() {
+        reprovision(pool, server, cancel, on_event).await?;
+        return Ok(MANAGED_USER.to_string());
+    }
+
     // The managed (deploy) and admin keypairs are generated when the server is
     // added; they are what all connections after provisioning use.
 
@@ -168,14 +182,15 @@ where
     // home; the playbooks run from REMOTE_ROOT and use BECOME_FILE directly.
     let bootstrap_become = become_file.map(|_| format!("{REMOTE_ROOT}/{BECOME_FILE}"));
 
-    let vars = provisioning_vars(managed_public, admin_public, tunnel);
+    let vars = provisioning_vars(managed_public, admin_public, server.sshd_port, tunnel);
 
     // Drive the first run from an explicit, ordered plan. The ordering is
     // safety-critical, every reachability check must run *before* hardening
     // disables root/password login and (with a tunnel) closes the public SSH
     // port, so it lives in [`first_run_steps`] and is unit-tested in isolation.
     // The loop short-circuits on the first error, so a failed check aborts before
-    // `Harden` ever runs, leaving the server reachable for a retry. The `?`s
+    // `Harden` ever runs, leaving the server reachable for a retry, and a cut past
+    // `RecordAdminAccess` leaves it reachable as `admin`. The `?`s
     // return from this block (not the function), so the sudo-password file is
     // always cleaned up below regardless of where a step fails.
     let result = async {
@@ -192,6 +207,8 @@ where
         for step in first_run_steps(tunnel.is_some()) {
             match step {
                 FirstRunStep::RunPrepare | FirstRunStep::Harden => {}
+                FirstRunStep::RecordDeployedKeys => record(HostAccess::KeysDeployed).await?,
+                FirstRunStep::RecordAdminAccess => record(HostAccess::Admin).await?,
                 FirstRunStep::ValidateDeploy => {
                     on_event(ProvisioningEvent::Progress(
                         "Verifying the deploy and admin users are reachable…".to_string(),
@@ -243,11 +260,11 @@ where
     result.map(|()| MANAGED_USER.to_string())
 }
 
-/// Re-runs the provisioning playbooks against an already-provisioned `server`,
-/// connecting as the privileged `admin` identity (directly, or through the
+/// Re-runs the provisioning playbooks against a `server` that `admin` opens,
+/// provisioned or cut before the end of its first run,
+/// connecting as that privileged identity (directly, or through the
 /// Cloudflare tunnel when the public port is closed) instead of the initial
-/// credentials, which `mark_provisioned` wiped once hardening disabled root and
-/// password auth. Re-deploys the deploy/admin users and keys, re-applies
+/// credentials, dead once hardening disabled root and password auth. Re-deploys the deploy/admin users and keys, re-applies
 /// hardening, the nftables firewall and the rootless Podman setup, and
 /// reconciles the tunnel connector Unit (if any). Every playbook is idempotent.
 ///
@@ -268,7 +285,7 @@ where
     let (managed_public, admin_public) = public_keys(&server)?;
     let tunnel = active_tunnel(&server);
 
-    let mut vars = provisioning_vars(managed_public, admin_public, tunnel);
+    let mut vars = provisioning_vars(managed_public, admin_public, server.sshd_port, tunnel);
     if tunnel.is_some() {
         // The run reaches the server through the very connector the playbook
         // manages: an in-play restart would sever the session mid-run, so a

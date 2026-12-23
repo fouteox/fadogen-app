@@ -14,7 +14,7 @@ class FirewallTest(unittest.TestCase):
         environment.filters['bool'] = to_bool
         return environment.from_string(TEMPLATE.read_text()).render(
             has_cloudflare_tunnel=tunnel,
-            security_ssh_port=2222,
+            fadogen_sshd_port=2222,
             firewall_public_proxy={'stat': {'exists': prepared}},
         )
 

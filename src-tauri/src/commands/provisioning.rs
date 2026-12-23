@@ -23,7 +23,7 @@ mod rotation;
 pub(super) use guard::ProvisioningGuard;
 use rotation::spawn_rotation;
 pub(crate) use rotation::{
-    resume_pending_rotations, resume_team_rotations, spawn_pending_rotations,
+    RotationTrigger, resume_pending_rotations, resume_team_rotations, spawn_pending_rotations,
 };
 
 /// Provisions a server: installs the Ansible runtime + roles on the target,
@@ -71,10 +71,21 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
 
     let server = service.get_server(&team_id, &server_id).await?;
 
+    let record = async |access| {
+        let blob_update = service
+            .set_host_access(&team_id, &server_id, access)
+            .await?;
+        log_unsynchronized(broadcast_and_notify(&state, &team_id, Some(blob_update)).await);
+        Ok(())
+    };
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
-    let result =
-        provisioning::service::provision(&state.db, server, cancel, move |event| match event {
+    let result = provisioning::service::provision(
+        &state.db,
+        server,
+        cancel,
+        record,
+        move |event| match event {
             ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
                 events::PROVISIONING_PROGRESS,
                 &ev::ProvisioningProgress {
@@ -89,8 +100,9 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
                     line,
                 },
             ),
-        })
-        .await;
+        },
+    )
+    .await;
 
     let managed_username = match result {
         Ok(username) => username,
@@ -105,6 +117,10 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
             return Err(e.into());
         }
     };
+
+    // A rotation that failed on the unfinished host can go through now, and the
+    // update below looks for it.
+    state.rotation_attempts.forget(&server_id);
 
     // Commit on success: future operations connect as the managed user via the
     // dedicated managed key (root login and password auth are now disabled).
@@ -236,6 +252,10 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
         })
         .await;
 
+    if result.is_ok() {
+        state.rotation_attempts.forget(&server_id);
+    }
+
     // Re-provisioning doesn't change the provisioned fact: restore Ready whatever
     // the outcome (the error, if any, surfaces through the returned Result).
     if let Ok(blob_update) = service
@@ -278,6 +298,12 @@ pub async fn retry_server_rotation(
 ) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let secret_key = identity::service::require_private_key()?;
-    spawn_rotation(&app, team_id, secret_key, server_id);
+    spawn_rotation(
+        &app,
+        team_id,
+        secret_key,
+        server_id,
+        RotationTrigger::Request,
+    );
     Ok(())
 }

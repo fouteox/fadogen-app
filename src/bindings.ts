@@ -1130,6 +1130,24 @@ export type GeneratedIdentity = {
 };
 
 /**
+ *  The access the app holds on a host whose provisioning has not completed, which
+ *  decides the identity a new run or a key rotation connects with.
+ */
+export type HostAccess = 
+/**  No key of the app is on the host: only the initial credentials open it. */
+"initial" | 
+/**
+ *  A run may have authorized the managed and admin keys. The initial
+ *  credentials still open the host, which is not hardened.
+ */
+"keysDeployed" | 
+/**
+ *  The `admin` identity was proven to open the host, through the tunnel when
+ *  there is one. Hardening may have closed the initial access since.
+ */
+"admin";
+
+/**
  *  Something about the host that leaves the Container mode working but
  *  degraded, shown by the mode status until the host changes. Only a host
  *  that runs the Engine itself ever carries one.
@@ -2534,8 +2552,16 @@ export type Server_Deserialize = {
 	providerSshKeyId?: string | null,
 	/**  Username for the initial connection (root for cloud, user-chosen for manual). */
 	username?: string | null,
-	/**  SSH port. */
+	/**
+	 *  SSH port this app connects to. A router in front of the host may forward it
+	 *  to another one, [`Self::sshd_port`].
+	 */
 	port?: number | null,
+	/**
+	 *  Port sshd listens on, on the host itself: the one hardening keeps, the
+	 *  firewall opens and the tunnel targets.
+	 */
+	sshdPort?: number,
 	/**  Password for the initial connection (BLOB ONLY; cleared once provisioned). */
 	password?: string | null,
 	/**  Sudo password (BLOB ONLY). */
@@ -2551,6 +2577,8 @@ export type Server_Deserialize = {
 	 *  the private key stays in the agent. Cleared once provisioned.
 	 */
 	initialAgentPublicKey?: string | null,
+	/**  The access held on the host until provisioning completes. */
+	hostAccess?: HostAccess,
 	/**
 	 *  User the app manages post-provisioning (the created `deploy` user, or the
 	 *  existing non-root user). `Some` exactly when provisioning has completed.
@@ -2675,8 +2703,16 @@ export type Server_Serialize = {
 	providerSshKeyId: string | null,
 	/**  Username for the initial connection (root for cloud, user-chosen for manual). */
 	username: string | null,
-	/**  SSH port. */
+	/**
+	 *  SSH port this app connects to. A router in front of the host may forward it
+	 *  to another one, [`Self::sshd_port`].
+	 */
 	port: number | null,
+	/**
+	 *  Port sshd listens on, on the host itself: the one hardening keeps, the
+	 *  firewall opens and the tunnel targets.
+	 */
+	sshdPort: number,
 	/**  Password for the initial connection (BLOB ONLY; cleared once provisioned). */
 	password: string | null,
 	/**  Sudo password (BLOB ONLY). */
@@ -2692,6 +2728,8 @@ export type Server_Serialize = {
 	 *  the private key stays in the agent. Cleared once provisioned.
 	 */
 	initialAgentPublicKey: string | null,
+	/**  The access held on the host until provisioning completes. */
+	hostAccess: HostAccess,
 	/**
 	 *  User the app manages post-provisioning (the created `deploy` user, or the
 	 *  existing non-root user). `Some` exactly when provisioning has completed.

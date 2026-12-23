@@ -1,0 +1,42 @@
+---
+# Key-only SSH, whatever the image ships. geerlingguy.security edits sshd_config
+# itself, which any drop-in overrides: this drop-in comes before them all, and
+# the configuration sshd ends up with is read back before the play goes on, since
+# the app then forgets the initial credentials, taking them for dead.
+
+- name: Install the Fadogen SSH access policy
+  ansible.builtin.template:
+    src: 00-fadogen.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-fadogen.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+
+# Reloaded on every run, established sessions being left alone: a run cut
+# between the write and the reload would otherwise leave the old policy live for
+# good, the next one seeing the file unchanged.
+- name: Apply the SSH access policy
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
+  changed_when: false
+
+- name: Read the SSH configuration in effect
+  ansible.builtin.command: /usr/sbin/sshd -T
+  register: sshd_effective
+  changed_when: false
+
+- name: Refuse a server that still accepts another access than the app's keys
+  ansible.builtin.assert:
+    that: sshd_effective.stdout_lines is superset(sshd_required)
+    fail_msg: >-
+      sshd does not apply the access policy of Fadogen, which requires
+      {{ sshd_required | difference(sshd_effective.stdout_lines) | join(', ') }}.
+      Check that /etc/ssh/sshd_config includes /etc/ssh/sshd_config.d/*.conf
+      before any other setting.
+    quiet: true
+  vars:
+    sshd_required: >-
+      {{ ['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no']
+         + (['persourcepenalties no'] if has_cloudflare_tunnel | default(false) | bool else []) }}

@@ -63,9 +63,9 @@ pub async fn deploy_new_keys<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
-    if server.managed_username.is_none() {
+    if !server.has_admin_access() {
         return Err(ServerError::Validation(
-            "server is not provisioned; nothing to rotate".to_string(),
+            "the admin user does not open this server; nothing to rotate".to_string(),
         ));
     }
 

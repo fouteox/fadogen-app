@@ -56,6 +56,7 @@ pub(crate) async fn setup() -> (SqlitePool, String, String, String) {
                 agent_public_key: None,
                 tunnel: None,
             },
+            22,
         )
         .await
         .unwrap();

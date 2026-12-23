@@ -138,3 +138,70 @@ async fn servers_needing_rotation_includes_only_materialized_unprovisioned() {
         "only the unprovisioned materialized-tunnel server is listed"
     );
 }
+
+/// The Cloudflare integration of a tunnel is a linked integration: the deletion dialog
+/// lists the server, and the deletion is refused, since nothing else could rotate the
+/// tunnel, withdraw its sites or remove it. A tunnel still to be created counts too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_integration_that_manages_a_tunnel_is_kept_until_its_server_goes() {
+    use crate::domain::integrations::model::ServerStrategy;
+    use crate::domain::integrations::service::IntegrationService;
+    use crate::domain::teams::model::Integration;
+
+    for materialized in [true, false] {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = || TeamService::with_key(pool.clone(), secret.clone());
+        team()
+            .mutate_as_admin(&team_id, |payload, _| {
+                payload.integrations.push(Integration {
+                    id: "int-cf".into(),
+                    provider: IntegrationType::Cloudflare,
+                    credentials: r#"{"type":"bearer_token","token":"cf-token"}"#.into(),
+                    created_at: "2025-01-01T00:00:00Z".into(),
+                    rotated_generation: 0,
+                    rotation: None,
+                });
+                payload
+                    .servers
+                    .push(tunneled_server("web", materialized, 0, materialized));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let servers = ServerService::new(team());
+        let integrations = IntegrationService::new(team());
+
+        let linked = servers
+            .get_servers_for_integration(&team_id, "int-cf")
+            .await
+            .unwrap();
+        let linked: Vec<_> = linked.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(linked, ["web"]);
+        for strategy in [
+            ServerStrategy::None,
+            ServerStrategy::Detach,
+            ServerStrategy::Delete,
+        ] {
+            let refused = integrations
+                .delete_integration(&team_id, "int-cf", strategy)
+                .await;
+            assert!(refused.is_err_and(|e| e.to_string().contains("tunnel of this integration")));
+        }
+        servers
+            .cloudflare_creds_for_tunnel(&team_id, "web")
+            .await
+            .expect("the tunnel is still manageable");
+
+        team()
+            .mutate_as_admin(&team_id, |payload, _| {
+                payload.servers.clear();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        integrations
+            .delete_integration(&team_id, "int-cf", ServerStrategy::None)
+            .await
+            .expect("no server depends on it any more");
+    }
+}

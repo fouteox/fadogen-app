@@ -10,12 +10,16 @@ pub mod assets;
 pub mod bootstrap;
 pub mod bootstrap_rotation;
 pub mod dns01_token;
+mod key_removal;
 pub mod key_rotation;
 pub mod known_hosts;
 pub mod model;
 pub mod output;
 pub mod post_provision;
+pub mod rotation_attempts;
 pub mod runner;
 pub mod service;
 pub mod transfer;
 pub mod tunnel_rotation;
+
+pub(crate) use key_removal::{retire_deployed_keys, revoke_bootstrap_key};

@@ -36,7 +36,8 @@ impl ServerService {
             .map_err(ServerError::from)
     }
 
-    /// Returns servers linked to a specific integration.
+    /// Returns servers linked to a specific integration: created by it, or reached
+    /// through a tunnel it manages.
     pub async fn get_servers_for_integration(
         &self,
         team_id: &str,
@@ -51,7 +52,10 @@ impl ServerService {
             .payload
             .servers
             .into_iter()
-            .filter(|s| s.integration_id.as_deref() == Some(integration_id))
+            .filter(|s| {
+                s.integration_id.as_deref() == Some(integration_id)
+                    || s.tunnel_belongs_to(integration_id)
+            })
             .map(Server::strip_sensitive)
             .collect())
     }

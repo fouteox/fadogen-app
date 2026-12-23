@@ -35,6 +35,9 @@ for user in deploy admin; do
 done
 install -d -m 700 -o deploy -g deploy /home/deploy/.config /home/deploy/.config/containers /home/deploy/.config/containers/systemd /home/deploy/qualification /home/deploy/qualification/containers
 loginctl enable-linger deploy
+# A provider that hands out a password has cloud-init turn password logins on, in a file sshd reads
+# before the settings of sshd_config: the hardening must win over it.
+printf 'PasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/50-cloud-init.conf
 touch /etc/fadogen-qualification-vm
 '''
 
@@ -138,6 +141,11 @@ def main():
                     run('cargo', 'test', '--manifest-path', str(REPO / 'src-tauri/Cargo.toml'),
                         test, '--', *extra, '--nocapture', env=environment,
                         stdout=log, stderr=subprocess.STDOUT)
+            # The server names the methods it still offers when it refuses a login that brings none.
+            offered = subprocess.run(['ssh', *options, '-o', 'PreferredAuthentications=none', target, 'true'],
+                                     text=True, capture_output=True, timeout=60).stderr
+            if '(publickey)' not in offered:
+                raise RuntimeError('The hardened server offers more than its keys: ' + offered)
             print('Rebooting the VM with the ACME authority stopped', flush=True)
             before, after = disposable_vm.power_cycle(name)
             if before == after:

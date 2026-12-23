@@ -919,6 +919,7 @@
   "Testing": "Testing",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other",
+  "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.": "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.",
   "The admin accepted my code": "The admin accepted my code",
   "The application server is listening.": "The application server is listening.",
   "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.": "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.",

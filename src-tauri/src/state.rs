@@ -261,6 +261,10 @@ pub struct AppState {
     /// `.await`), so a sync lock is the right tool and lets the RAII run guard
     /// free the slot on drop without spawning a task.
     pub provisioning: ProvisioningRuns,
+    /// The rotations this launch already tried, which their own blob writes never
+    /// start again.
+    pub rotation_attempts:
+        crate::domain::servers::provisioning::rotation_attempts::RotationAttempts,
     pub sync: Arc<RwLock<Option<SyncState>>>,
     /// The team received from an inviter, until the user confirms who sent it.
     pub(crate) join_offers: crate::domain::teams::invite::JoinOffers,
@@ -464,6 +468,7 @@ impl AppState {
             },
             tunnels: Arc::new(RwLock::new(HashMap::new())),
             provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            rotation_attempts: Default::default(),
             sync: Arc::new(RwLock::new(None)),
             join_offers: Default::default(),
             initial_minimize_pending: AtomicBool::new(false),

@@ -1,22 +1,25 @@
 use super::*;
 use crate::domain::servers::model::TunnelConfigParams;
-use crate::domain::teams::model::ServerTunnel;
+use crate::domain::teams::model::{DEFAULT_SSH_PORT, ServerTunnel};
 use crate::infra::ssh::generate_ed25519_keypair;
 
 mod cloud;
 
 impl ServerService {
-    /// Adds a custom SSH server (no cloud provider).
+    /// Adds a custom SSH server (no cloud provider), whose sshd listens on
+    /// `sshd_port`.
     pub async fn add_custom_server(
         &self,
         team_id: &str,
         params: AddCustomServerParams,
+        sshd_port: u16,
     ) -> Result<(Server, BlobUpdate)> {
         let mut server = new_server(params.name)?;
         server.tunnel = params.tunnel.map(Into::into);
         server.ip = params.ip;
         server.username = params.username.or(server.username);
         server.port = params.port.or(server.port);
+        server.sshd_port = sshd_port;
         server.password = params.password;
         server.sudo_password = params.sudo_password;
         server.initial_agent_public_key = params.agent_public_key;
@@ -120,11 +123,13 @@ fn new_server(name: String) -> Result<Server> {
         provisioning_integration_id: None,
         provider_ssh_key_id: None,
         username: Some("root".into()),
-        port: Some(22),
+        port: Some(DEFAULT_SSH_PORT),
+        sshd_port: DEFAULT_SSH_PORT,
         password: None,
         sudo_password: None,
         initial_private_key: None,
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: None,
         managed_private_key: Some(managed.private_openssh),
         managed_public_key: Some(managed.public_openssh),

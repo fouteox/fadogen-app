@@ -172,3 +172,42 @@ where
     }
     Ok(())
 }
+
+/// Removes the managed and admin keys that a provisioning cut before its end left on
+/// the host, over the initial credentials, then has fresh ones take their place in the
+/// blob. The blob keeps the old ones until they are gone, so an interrupted removal is
+/// done again whole.
+pub(super) async fn retire_keys_phase<F>(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    on_event: &mut F,
+) -> std::result::Result<(), ServerError>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    let server = service.get_server(team_id, server_id).await?;
+    provisioning::retire_deployed_keys(&state.db, &server, on_event).await?;
+    let blob_update = service.replace_retired_keys(team_id, server_id).await?;
+    log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
+    Ok(())
+}
+
+/// Removes the bootstrap key from a host that `admin` opens, then from the blob.
+pub(super) async fn revoke_bootstrap_phase<F>(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    on_event: &mut F,
+) -> std::result::Result<(), ServerError>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    let server = service.get_server(team_id, server_id).await?;
+    provisioning::revoke_bootstrap_key(&state.db, &server, on_event).await?;
+    let blob_update = service.forget_bootstrap_key(team_id, server_id).await?;
+    log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
+    Ok(())
+}

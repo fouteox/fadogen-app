@@ -34,7 +34,15 @@ pub(super) async fn rotate_server_inner(
             secret_key.to_string(),
             server_id.to_string(),
         );
-        move || spawn_rotation(&app, team_id, secret_key, server_id)
+        move || {
+            spawn_rotation(
+                &app,
+                team_id,
+                secret_key,
+                server_id,
+                RotationTrigger::Request,
+            );
+        }
     };
     let Some((_run_guard, cancel)) =
         ProvisioningGuard::register_rotation(&state.provisioning, server_id, restart)
@@ -42,6 +50,7 @@ pub(super) async fn rotate_server_inner(
         log::info!("[Rotation] Server {server_id} is busy; skipped or waiting for its run");
         return None;
     };
+    state.rotation_attempts.record(server_id, target_generation);
 
     let service = ServerService::new(TeamService::with_key(
         state.db.clone(),
@@ -56,19 +65,20 @@ pub(super) async fn rotate_server_inner(
         }
     };
     // A settled server needs nothing. Otherwise it is rotated over the network
-    // when it is provisioned (SSH keys, plus the tunnel connector token if
-    // tunneled) or when an unprovisioned server still has a secret live on a
-    // host/edge: a materialized tunnel (its connector token must be torn down) or
-    // a cloud bootstrap key (root's authorized_keys must be rotated). An
-    // unprovisioned server with nothing deployed is regenerated in-blob at
-    // removal/merge.
+    // when `admin` opens it (SSH keys, plus the tunnel connector token if
+    // tunneled) or when it still has a secret live on a host/edge before that: the
+    // keys a run cut on the way deployed (they must be removed), a materialized
+    // tunnel (its connector token must be torn down) or a cloud bootstrap key
+    // (root's authorized_keys must be rotated). A server with nothing deployed is
+    // regenerated in-blob at removal/merge.
     if !server.is_exposed(target_generation) {
         return Some(target_generation);
     }
-    let provisioned = server.is_provisioned();
+    let admin_access = server.has_admin_access();
+    let has_deployed_keys = server.has_deployed_keys();
     let has_materialized_tunnel = server.has_materialized_tunnel();
     let has_exposed_bootstrap = server.has_exposed_bootstrap();
-    if !provisioned && !has_materialized_tunnel && !has_exposed_bootstrap {
+    if !has_deployed_keys && !has_materialized_tunnel && !has_exposed_bootstrap {
         return Some(target_generation);
     }
 
@@ -102,8 +112,9 @@ pub(super) async fn rotate_server_inner(
         ),
     };
 
-    // Unprovisioned server: the rotation depends on which secret is live where.
-    if !provisioned {
+    // Only the initial credentials open the host: the rotation depends on which
+    // secret is live where.
+    if !admin_access {
         // Custom server with only a materialized tunnel (no bootstrap key): there
         // is no host to redeploy a connector on, so tear the exposed tunnel down at
         // Cloudflare. `dematerialize_tunnel` settles the server atomically (to the
@@ -112,7 +123,7 @@ pub(super) async fn rotate_server_inner(
         // afterwards it is a plain unprovisioned, tunnel-less server that the
         // in-blob regeneration path owns. The next provisioning re-materializes a
         // fresh tunnel born at the current generation.
-        if has_materialized_tunnel && !has_exposed_bootstrap {
+        if has_materialized_tunnel && !has_exposed_bootstrap && !has_deployed_keys {
             on_event(ProvisioningEvent::Progress(
                 "Tearing down the exposed Cloudflare tunnel…".to_string(),
             ));
@@ -132,15 +143,15 @@ pub(super) async fn rotate_server_inner(
             return Some(target_generation);
         }
 
-        // Cloud server created but not yet provisioned (has_exposed_bootstrap):
-        // root is still reachable directly on port 22 (the host isn't hardened
-        // until provisioning completes). If a half-finished provisioning also
+        // The initial credentials still open the host directly (it isn't hardened
+        // until `admin` was proven to open it). If a half-finished provisioning also
         // materialized a tunnel, tear that down first (without settling, the
         // bootstrap and tunnel settle together below, with the same re-run
         // semantics, so a removal advancing the generation mid-rotation re-runs the
         // whole thing instead of marking the server settled while a just-removed
-        // member still holds the freshly deployed root key). Then rotate the
-        // exposed bootstrap key and settle.
+        // member still holds the freshly deployed root key). Then remove the keys
+        // that provisioning deployed, rotate a cloud server's exposed bootstrap key
+        // and settle.
         if has_materialized_tunnel {
             on_event(ProvisioningEvent::Progress(
                 "Tearing down the exposed Cloudflare tunnel…".to_string(),
@@ -159,6 +170,19 @@ pub(super) async fn rotate_server_inner(
                     return Some(target_generation);
                 }
             }
+        }
+
+        if has_deployed_keys
+            && let Err(e) =
+                retire_keys_phase(&state, &service, team_id, server_id, &mut on_event).await
+        {
+            log::warn!("[Rotation] Server {server_id} key removal failed: {e}");
+            mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
+            return Some(target_generation);
+        }
+        // Without a bootstrap key, the removal above settled the server.
+        if !has_exposed_bootstrap {
+            return Some(target_generation);
         }
 
         if let Err(e) =
@@ -222,6 +246,15 @@ pub(super) async fn rotate_server_inner(
             }
             other => other,
         }
+    };
+
+    // A server cut before the end of its first run may still let the bootstrap key
+    // in as root. `admin` opens the host from now on, so that key only leaves.
+    let outcome = match outcome {
+        Ok(()) if has_exposed_bootstrap => {
+            revoke_bootstrap_phase(&state, &service, team_id, server_id, &mut on_event).await
+        }
+        other => other,
     };
 
     if let Err(e) = outcome {
