@@ -44,6 +44,9 @@ const PROJECT_OCTANE: &str = "FADOGEN_LINUX_BENCH_OCTANE";
 const NATIVES: &str = "FADOGEN_LINUX_BENCH_NATIVES";
 /// The file whose appearance releases the test that holds the natives.
 const RELEASE_FILE: &str = "FADOGEN_LINUX_BENCH_RELEASE";
+/// How long a first build of a compiled project may take in its pod,
+/// dependencies downloaded included.
+const COMPILED_START_BOUND: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Refuses any host but the marked VM, then builds the application state
 /// over the shared app data directory.
@@ -182,6 +185,31 @@ async fn linux_bench_enters_the_container_mode() {
     );
     print_mode_status(&state).await;
     outcome.expect("the project enters the Container mode");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_waits_for_the_compiled_server() {
+    // The readiness the project page polls for a Laravel Rust or Go pod: the
+    // gesture returns once the pod runs, and the compiler is still at work
+    // in the member then.
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    println!("[bench] server {:?}", project.server);
+    assert!(project.server.is_compiled());
+    let started = Instant::now();
+    let mut ready = Some(false);
+    while ready == Some(false) && started.elapsed() < COMPILED_START_BOUND {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        ready = projects::compiled_server_ready(&state.podman, &project)
+            .await
+            .expect("the readiness of the compiled server");
+    }
+    println!(
+        "[bench] compiled server ready {ready:?} after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(ready, Some(true));
 }
 
 #[tokio::test]
