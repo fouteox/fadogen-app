@@ -77,11 +77,11 @@
     },
     {
       "ecosystem": "go",
-      "package": "github.com/chungthuang/quic-go",
+      "package": "github.com/cloudflare/quic-go",
       "path": "assets/LICENSE.md",
       "sha256": "2c8d4ff4244edf09d99dcd428d278e47a059d24f0030b38c1ab38e93b1c8030c",
       "omit": true,
-      "reason": "The fork of quic-go that cloudflared links carries the same brand asset policy as quic-go, for the images under assets/ that no program links."
+      "reason": "Cloudflare's fork of quic-go, which cloudflared links, carries the same brand asset policy as quic-go, for the images under assets/ that no program links."
     },
     {
       "ecosystem": "go",
