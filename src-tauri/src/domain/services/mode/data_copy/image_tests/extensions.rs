@@ -79,6 +79,8 @@ async fn a_postgresql_source_is_probed_for_superuser_extensions(major: &str) {
         major,
         port,
         database,
+        username: &db.username,
+        password: &db.password,
         administrator_password: &administrator_password,
     };
     let backups = dir.path().join("data-backups");

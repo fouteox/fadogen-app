@@ -107,6 +107,45 @@ impl Admin<'_> {
     }
 }
 
+/// Runs `sql` in the project's database as one login, the way a project on
+/// the host connects: over TCP on the loopback of the server's container,
+/// with the password it holds.
+async fn as_login(
+    container: &str,
+    database: &ProjectDatabase,
+    password: &str,
+    sql: &str,
+) -> CommandOutput {
+    let mut script = Script::new();
+    script
+        .var("PORT", database.port.to_string())
+        .unwrap()
+        .var("LOGIN", &database.username)
+        .unwrap()
+        .var("PASSWORD", password)
+        .unwrap()
+        .var("DATABASE", &database.database)
+        .unwrap()
+        .var("SQL", sql)
+        .unwrap();
+    if database.engine == DatabaseEngine::PostgreSql {
+        script.line(
+            "printf '%s' \"$SQL\" | PGPASSWORD=$PASSWORD PGDATABASE=$DATABASE psql -X -q \
+             --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p \"$PORT\" -U \"$LOGIN\"",
+        );
+    } else {
+        script
+            .var("CLIENT", MysqlClient::Shell.binary(database.engine))
+            .unwrap()
+            .line(
+                "printf '%s' \"$SQL\" | MYSQL_PWD=$PASSWORD \"$CLIENT\" --protocol=tcp \
+                 -h127.0.0.1 -P\"$PORT\" -u\"$LOGIN\" --database=\"$DATABASE\" --batch \
+                 --skip-column-names",
+            );
+    }
+    exec_in(container, &script).await
+}
+
 /// The bench's network and the names its two servers take.
 fn start_bench(slug: &str, suffix: &str) -> CopyBench {
     CopyBench::start(

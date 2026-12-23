@@ -81,6 +81,8 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
         major,
         port,
         database,
+        username: &db.username,
+        password: &db.password,
         administrator_password: &administrator_password,
     };
     let backups = dir.path().join("data-backups");
@@ -119,6 +121,16 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
             .await
             .success()
     );
+    // A view belongs to the account that creates it, and answers nothing
+    // on a server that does not know that account.
+    let view = as_login(
+        &bench.member,
+        &db,
+        &db.password,
+        "CREATE VIEW `labels` AS SELECT `label` FROM `durable`;",
+    )
+    .await;
+    assert!(view.success(), "the login creates a view: {}", view.stderr);
     let member_fingerprint = member_admin.fingerprint(database, "durable").await;
     assert_ne!(member_fingerprint, native_fingerprint);
     copy_database(
@@ -144,20 +156,72 @@ async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) 
 
     // The identity the reconciliation created survives the copy: the
     // project's own login still reaches its database.
-    let mut login = Script::new();
-    login
-        .var("CLIENT", MysqlClient::Shell.binary(engine))
-        .unwrap()
-        .var("PORT", port.to_string())
-        .unwrap()
-        .var("DATABASE", database)
-        .unwrap()
-        .line(
-            "printf 'SELECT COUNT(*) FROM `durable`;\\n' | MYSQL_PWD=secret \"$CLIENT\" \
-                 --protocol=tcp -h127.0.0.1 -P\"$PORT\" -uapp --database=\"$DATABASE\" \
-                 --batch --skip-column-names",
-        );
-    let probe = exec_in(&bench.member, &login).await;
+    let count = "SELECT COUNT(*) FROM `durable`;";
+    let probe = as_login(&bench.member, &db, &db.password, count).await;
     assert!(probe.success(), "the project's own login: {}", probe.stderr);
     assert_eq!(probe.stdout.trim(), "3");
+
+    // The native instance never knew that login: the way back created it,
+    // and it reads, writes and migrates there as it did in its pod
+    // (issue #762).
+    let migration = as_login(
+        &bench.native,
+        &db,
+        &db.password,
+        "ALTER TABLE `durable` ADD COLUMN `note` TEXT; CREATE TABLE `at_home` (id INT PRIMARY \
+             KEY); INSERT INTO `durable` VALUES (4, 'written natively', NULL); SELECT COUNT(*) \
+             FROM `labels`;",
+    )
+    .await;
+    assert!(
+        migration.success(),
+        "the login of the `.env` works natively: {}",
+        migration.stderr
+    );
+    assert_eq!(migration.stdout.trim(), "4");
+    let elsewhere = as_login(
+        &bench.native,
+        &db,
+        &db.password,
+        "CREATE DATABASE `elsewhere`;",
+    )
+    .await;
+    assert!(
+        !elsewhere.success(),
+        "the login gains nothing beyond its own database"
+    );
+
+    // A login that is already there, under whichever host, keeps its hosts
+    // and its password, and still gets the database.
+    assert!(
+        native_admin
+            .run(
+                None,
+                "DROP USER 'app'@'127.0.0.1', 'app'@'localhost'; CREATE USER 'app'@'%' \
+                     IDENTIFIED BY 'its own';",
+            )
+            .await
+            .success()
+    );
+    copy_database(
+        &bench,
+        &DataCopy {
+            direction: CopyDirection::ToNative,
+            ..into_container
+        },
+        &silent_emitter(),
+    )
+    .await
+    .expect("the data crosses back to an existing login");
+    let again = as_login(&bench.native, &db, "its own", count).await;
+    assert!(again.success(), "the existing login: {}", again.stderr);
+    assert_eq!(again.stdout.trim(), "3");
+    assert_eq!(
+        native_admin
+            .run(None, "SELECT host FROM mysql.user WHERE user = 'app';")
+            .await
+            .stdout
+            .trim(),
+        "%"
+    );
 }

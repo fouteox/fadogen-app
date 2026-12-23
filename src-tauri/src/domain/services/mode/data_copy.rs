@@ -55,6 +55,8 @@ use {execution::decode_base64, postgres::POSTGRES_SQL_PREAMBLE, project::Project
 /// is initialized with a passwordless superuser, which is what a project's
 /// `.env` is given at creation
 /// ([`ServiceType::default_credentials`](crate::domain::services::datastore::model::ServiceType::default_credentials)).
+/// A project written elsewhere may name another login, which the way back
+/// gives access to the database it reloads.
 const NATIVE_ADMINISTRATOR: &str = "root";
 
 /// Which way a project's data travels at its switch.
@@ -94,6 +96,11 @@ pub struct DatabaseMember<'a> {
     pub major: &'a str,
     pub port: u16,
     pub database: &'a str,
+    /// The login the project's `.env` connects as, on both sides. The
+    /// identity reconciliation gives the member its own; the way back gives
+    /// it access to the native instance (issue #762).
+    pub username: &'a str,
+    pub password: &'a str,
     /// The volume-scoped administrator the image bootstrapped, the only
     /// account that reaches the member's data whatever the project's `.env`
     /// says.
@@ -138,6 +145,8 @@ impl<'a> DataCopy<'a> {
             major: catalog::image_major(&database.image.tag),
             port: database.port,
             database: &database.database,
+            username: &database.username,
+            password: &database.password,
             administrator_password: &database.administrator_password,
         };
         native_instance(
@@ -171,6 +180,8 @@ pub struct NativeReturnCopy {
     major: String,
     port: u16,
     database: String,
+    username: String,
+    password: String,
     administrator_password: String,
     project_id: String,
 }
@@ -228,6 +239,8 @@ impl NativeReturnCopy {
             major,
             port: derived.port,
             database: derived.database.clone(),
+            username: derived.username.clone(),
+            password: derived.password.clone(),
             project_id: inputs.project_id.clone(),
         }))
     }
@@ -243,6 +256,8 @@ impl NativeReturnCopy {
                 major: &self.major,
                 port: self.port,
                 database: &self.database,
+                username: &self.username,
+                password: &self.password,
                 administrator_password: &self.administrator_password,
             },
             gateway: self.gateway,

@@ -75,6 +75,8 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
         major,
         port,
         database,
+        username: &db.username,
+        password: &db.password,
         administrator_password: &administrator_password,
     };
     let backups = dir.path().join("data-backups");
@@ -169,4 +171,62 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
         "1",
         "the table the migration created crossed with the rows"
     );
+
+    // The native instance never knew the login of the `.env`: the way back
+    // created it, and it owns what came back, so it migrates its own schema
+    // there as it did in its pod (issue #762).
+    let migration = as_login(
+        &bench.native,
+        &db,
+        &db.password,
+        "ALTER TABLE durable DROP COLUMN note;\nCREATE TABLE at_home (id int PRIMARY KEY);\n\
+             INSERT INTO durable VALUES (4, 'written natively');\nSELECT count(*) FROM durable;",
+    )
+    .await;
+    assert!(
+        migration.success(),
+        "the login of the `.env` works natively: {}",
+        migration.stderr
+    );
+    assert_eq!(migration.stdout.trim(), "4");
+    assert_eq!(
+        native_admin
+            .run(
+                None,
+                "SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = 'app';",
+            )
+            .await
+            .stdout
+            .trim(),
+        "f|f|f",
+        "the login gains nothing beyond its own database"
+    );
+
+    // A login that is already there is left as it is, and still gets the
+    // database back.
+    assert!(
+        native_admin
+            .run(None, "ALTER ROLE app CREATEDB;")
+            .await
+            .success()
+    );
+    copy_database(
+        &bench,
+        &DataCopy {
+            direction: CopyDirection::ToNative,
+            ..into_container
+        },
+        &silent_emitter(),
+    )
+    .await
+    .expect("the data crosses back to an existing login");
+    let again = as_login(
+        &bench.native,
+        &db,
+        &db.password,
+        "SELECT rolcreatedb FROM pg_roles WHERE rolname = current_user;\nSELECT count(*) FROM \
+             durable;",
+    )
+    .await;
+    assert_eq!(again.stdout.trim(), "t\n3", "{}", again.stderr);
 }

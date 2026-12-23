@@ -87,7 +87,10 @@ impl FakeClients {
 /// channels kept apart, with every call a client received. A phase that
 /// does not run at all is a failure of its own: these scripts are
 /// written for the `/bin/sh` of the images.
-async fn run_phase_with_calls(copy: &DataCopy<'_>, phase: Phase) -> (String, String, Vec<String>) {
+pub(super) async fn run_phase_with_calls(
+    copy: &DataCopy<'_>,
+    phase: Phase,
+) -> (String, String, Vec<String>) {
     let script = engine_script(copy, phase, Some(EMPTY_BACKUP)).unwrap();
     let clients = FakeClients::new();
     let output = clients
