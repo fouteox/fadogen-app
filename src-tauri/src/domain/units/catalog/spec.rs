@@ -54,6 +54,9 @@ pub struct ProjectDatabase {
     /// keep the reader's spelling, Doctrine has no mariadb:// scheme, it
     /// writes mysql:// plus a serverVersion discriminator.
     pub url_scheme: Option<String>,
+    /// Whether the `.env` connects through a URL that does not reach the
+    /// member as written: a foreign host, or a Unix socket.
+    pub foreign_url: bool,
 }
 
 /// The project's cache as its `.env` describes it, with the engine and the

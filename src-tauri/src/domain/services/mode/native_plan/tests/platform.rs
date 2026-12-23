@@ -89,6 +89,8 @@ fn the_project_that_warns_three_times_on_windows_says_nothing_on_macos() {
         build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            listening: const { &std::collections::BTreeSet::new() },
+            neighbours: &[],
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
             copy_due: CopyDue::default(),

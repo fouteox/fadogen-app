@@ -34,7 +34,38 @@ pub async fn native_plan_inputs(
             .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
         deposited_database: deposited_database_member(reference_dir, &slug)?,
         deposited_cache: deposited_cache_member(reference_dir, &slug)?,
+        neighbours: neighbour_databases(pool, project_id).await?,
     })
+}
+
+/// The databases every other native project's `.env` names. A project whose
+/// tree or `.env` cannot be read names none: it is not serving anything.
+async fn neighbour_databases(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Vec<NeighbourDatabase>> {
+    let projects = SqliteProjectRepository::new(pool.clone())
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    Ok(projects
+        .into_iter()
+        .filter(|project| project.id != project_id && project.mode == DevMode::Native)
+        .filter_map(|project| {
+            let database = project_services(&project)
+                .inspect_err(|e| {
+                    log::warn!("[Mode] Database of {} not read: {e}", project.name);
+                })
+                .ok()?
+                .database?;
+            Some(NeighbourDatabase {
+                project: project.name,
+                engine: database.engine,
+                port: database.port,
+                database: database.database,
+            })
+        })
+        .collect())
 }
 
 /// Writes the token of every shared member the pod of a newborn project is

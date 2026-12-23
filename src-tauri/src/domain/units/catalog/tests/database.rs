@@ -189,6 +189,7 @@ fn mysql_container_renders_as_expected() {
         password: "s3cret".into(),
         options: Vec::new(),
         url_scheme: None,
+        foreign_url: false,
     };
     spec.database = Some(&database);
     let (_, unit) = project_database(&spec).expect("database requested");
@@ -233,6 +234,7 @@ fn postgresql_container_renders_as_expected() {
         password: String::new(),
         options: Vec::new(),
         url_scheme: None,
+        foreign_url: false,
     };
     spec.database = Some(&database);
     let (_, unit) = project_database(&spec).expect("database requested");

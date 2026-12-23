@@ -24,6 +24,7 @@ MAIL_MAILER=smtp
             password: String::new(),
             options: Vec::new(),
             url_scheme: None,
+            foreign_url: false,
             port_key: PortKey::Split("DB_PORT"),
             schema_connection: Some("mariadb".into()),
         })

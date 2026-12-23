@@ -21,7 +21,7 @@ use crate::shared::shell::{Script, shell_quote};
 
 use super::cache_copy;
 use super::copy_due::CopyMember;
-use super::data_copy;
+use super::data_copy::{self, CopyOccasion, OwedCopies};
 use super::database;
 use super::manager::ModeHandles;
 use super::member_wait::{self, Settled, Unsettled};
@@ -34,7 +34,8 @@ use super::units;
 /// are still owed (issue #363). A copy that failed at a gesture, a VM
 /// killed under it, left its tokens standing, and nothing else would replay
 /// it before the next gesture: the site would serve empty members until
-/// then. The schema dump follows at every pass, as at the launch's
+/// then. A copy never replaces tables the pod has written since it failed:
+/// it is held, and the project's page asks. The schema dump follows at every pass, as at the launch's
 /// reconciliation boundary.
 ///
 /// A pod whose service does not run is left alone: stopped by hand, it
@@ -66,12 +67,14 @@ pub async fn settle_at_launch(
         }
     }
     verify(podman, pod).await?;
-    data_copy::copy_into_member(handles, pod, handles.unit_paths, false).await?;
+    let owed =
+        data_copy::copy_into_member(handles, pod, handles.unit_paths, CopyOccasion::Settling)
+            .await?;
     // Every pass, not only the one whose copy landed: the load keeps a
     // database that has a table, and a load that failed after its copy
     // consumed the token is owed until a pass completes it.
     schema_dump::load_into_member(podman, pod).await?;
-    Ok(true)
+    Ok(owed == OwedCopies::Settled)
 }
 
 fn not_running(service: &str, state: &str) -> ServiceError {
@@ -281,6 +284,7 @@ mod tests {
                 administrator_password: "admin-secret".into(),
                 options: vec![],
                 url_scheme: None,
+                foreign_url: false,
             }),
             schema_connection: None,
             cache: cache.then(|| ProjectCache {

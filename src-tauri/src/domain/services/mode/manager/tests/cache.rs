@@ -228,8 +228,7 @@ async fn a_member_whose_copy_landed_is_never_copied_over_by_the_retry_of_the_oth
         }
     );
     assert!(
-        std::fs::read_dir(&unit_paths.data_backup_dir)
-            .is_ok_and(|mut entries| entries.next().is_none()),
+        standing_backups(&unit_paths).is_empty(),
         "no backup stands: the token alone remembers the cache"
     );
 

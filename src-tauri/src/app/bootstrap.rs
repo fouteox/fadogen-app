@@ -136,29 +136,19 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
             let state = app_handle.state::<AppState>();
             state.vp.ensure_watcher(state.emitter.clone()).await;
 
-            let (cleaned_dirs, cleaned_projects) = tokio::join!(
-                project_service.cleanup_missing_watched_directories(),
-                project_service.cleanup_missing_projects(),
-            );
-            let (cleaned_dirs, mut removed) = cleaned_dirs.unwrap_or_else(|e| {
-                log::warn!("[App] Failed to clean watched directories: {}", e);
-                (0, Vec::new())
-            });
-            let cleaned_projects = cleaned_projects.unwrap_or_else(|e| {
-                log::warn!("[App] Failed to clean missing projects: {}", e);
-                Vec::new()
-            });
-            if cleaned_dirs > 0 || !cleaned_projects.is_empty() {
-                log::info!(
-                    "[App] Cleanup: {} watched directories, {} projects removed",
-                    cleaned_dirs,
-                    cleaned_projects.len()
-                );
+            let removed = project_service
+                .cleanup_missing_projects()
+                .await
+                .unwrap_or_else(|e| {
+                    log::warn!("[App] Failed to clean missing projects: {}", e);
+                    Vec::new()
+                });
+            if !removed.is_empty() {
+                log::info!("[App] Cleanup: {} projects removed", removed.len());
             }
             // A native Octane server an app killed without its shutdown left
             // for a project now removed still holds its pair: the rows going
             // now are the last record of those ports (ADR 0028).
-            removed.extend(cleaned_projects);
             {
                 let state = app_handle.state::<AppState>();
                 let _mode_guard = state.mode_switch_lock.lock().await;

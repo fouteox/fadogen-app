@@ -178,6 +178,7 @@ fn bench_database(
         password: fresh_password(),
         options: vec![],
         url_scheme: None,
+        foreign_url: false,
     }
 }
 

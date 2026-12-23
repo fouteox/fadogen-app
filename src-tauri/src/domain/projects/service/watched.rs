@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::projects::discovery::{confirmed_missing, discovered};
+use crate::domain::projects::discovery::{confirmed_missing, deleted_while_away, discovered};
 use crate::domain::projects::model::WatchedDirectory;
 use std::path::Path;
 
@@ -138,15 +138,18 @@ impl ProjectService {
         Ok(available)
     }
 
-    /// Removes projects whose path no longer exists on the filesystem, and
-    /// returns them.
+    /// Removes the projects whose directory was deleted while the app was
+    /// closed, and returns them. A watched directory is never removed here,
+    /// nor anything under one that is not there: a disk that is not mounted
+    /// says nothing of its projects, and only the user removes what they
+    /// asked to watch.
     pub async fn cleanup_missing_projects(&self) -> Result<Vec<Project>> {
         let projects = self.project_repo.get_all().await?;
         let mut removed = Vec::new();
 
         for project in projects
             .into_iter()
-            .filter(|p| confirmed_missing(Path::new(&p.path)))
+            .filter(|p| deleted_while_away(Path::new(&p.path)))
         {
             log::info!(
                 "[Projects] Removing missing project '{}': {}",
@@ -163,36 +166,5 @@ impl ProjectService {
         }
 
         Ok(removed)
-    }
-
-    /// Removes watched directories whose path no longer exists on the
-    /// filesystem, and returns the count of directories and the projects
-    /// removed with them.
-    pub async fn cleanup_missing_watched_directories(&self) -> Result<(usize, Vec<Project>)> {
-        let dirs = self.watched_dir_repo.get_all().await?;
-        let mut removed = 0;
-        let mut projects = Vec::new();
-
-        for dir in dirs
-            .into_iter()
-            .filter(|d| confirmed_missing(Path::new(&d.path)))
-        {
-            log::info!(
-                "[Projects] Removing missing watched directory: {}",
-                dir.path
-            );
-            match self.delete_watched_directory(&dir.id).await {
-                Ok(deleted) => {
-                    removed += 1;
-                    projects.extend(deleted);
-                }
-                Err(e) => warn!(
-                    "[Projects] Failed to delete watched directory '{}': {}",
-                    dir.path, e
-                ),
-            }
-        }
-
-        Ok((removed, projects))
     }
 }

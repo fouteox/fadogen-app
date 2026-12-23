@@ -6,7 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { UnitLogsViewer } from "@/components/unit-logs-viewer";
-import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
+import {
+  usePolledModeStatus,
+  useProjectContainerState,
+  type PodGesture,
+} from "@/hooks/queries/use-mode";
 import { StatusIndicator } from "@/components/status-indicator";
 import { membersOwedTheirData } from "@/lib/copy-due";
 import {
@@ -33,7 +37,7 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
   // Polled: no event fires when the pod dies or restarts, only the poll
   // keeps these indicators honest while the page stays open.
   const modeStatus = usePolledModeStatus();
-  const { stateQuery, mutation } = useProjectContainerState(projectId);
+  const { stateQuery, mutation, busy } = useProjectContainerState(projectId);
   const [openLogsService, setOpenLogsService] = useState<string | null>(null);
 
   // The pod belongs to a container project alone (ADR 0025).
@@ -57,13 +61,12 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
   const toggleLogs = (service: string) =>
     setOpenLogsService((open) => toggleOpenService(open, service));
 
-  const handleSwitch = (checked: boolean) => {
-    mutation.mutate(checked, {
-      onSuccess: () =>
-        toast.success(checked ? t("Project switched on") : t("Project switched off")),
+  const ask = (gesture: PodGesture, done: string) =>
+    mutation.mutate(gesture, {
+      onSuccess: () => toast.success(done),
       onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the project"))),
     });
-  };
+  const switchOn = () => ask("switchOn", t("Project switched on"));
 
   return (
     <div>
@@ -81,13 +84,15 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
               openService={openLogsService}
               onToggle={toggleLogs}
             />
-            {mutation.isPending && <Loader2 className="size-3 animate-spin" />}
+            {busy && <Loader2 className="size-3 animate-spin" />}
             <Switch
               aria-label={t("Pod")}
               size="sm"
               checked={switchedOn}
-              disabled={mutation.isPending || stateQuery.isPending || stateQuery.isError}
-              onCheckedChange={handleSwitch}
+              disabled={busy || stateQuery.isPending || stateQuery.isError}
+              onCheckedChange={(checked) =>
+                checked ? switchOn() : ask("switchOff", t("Project switched off"))
+              }
             />
           </div>
         </div>
@@ -119,8 +124,8 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
             <Button
               size="sm"
               variant="outline"
-              disabled={mutation.isPending || stateQuery.isError}
-              onClick={() => handleSwitch(true)}
+              disabled={busy || stateQuery.isError}
+              onClick={switchOn}
             >
               {t("Rebuild and restart")}
             </Button>
@@ -130,20 +135,30 @@ export function ProjectContainerSection({ projectId, mode }: { projectId: string
           <div className="flex items-center justify-between gap-3 py-2.5">
             <p className="text-xs text-destructive">
               {t(
-                "Not copied into the pod yet: {{members}}. The native side still holds this data, and coming back to the Native mode now leaves it as it is.",
+                "Not copied into the pod yet: {{members}}. The native side still holds this data, and coming back to the Native mode now leaves it as it is. Copying replaces what the pod wrote since, and Fadogen keeps a backup of it.",
                 { members: owed.map((role) => unitRoleLabel(t, role)).join(", ") },
               )}
             </p>
-            {/* Switching the pod on is the gesture that copies what is owed,
-                whether the pod already runs or not. */}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={mutation.isPending}
-              onClick={() => handleSwitch(true)}
-            >
-              {t("Copy now")}
-            </Button>
+            {/* Which side holds the data the project goes on with is the
+                developer's to say: both may have been written since. */}
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => ask("copy", t("Data copied into the pod"))}
+              >
+                {t("Copy now")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => ask("keep", t("The pod keeps its own data"))}
+              >
+                {t("Keep the pod's data")}
+              </Button>
+            </div>
           </div>
         )}
         {/* Fadogen loads the dump into an empty database at each gesture

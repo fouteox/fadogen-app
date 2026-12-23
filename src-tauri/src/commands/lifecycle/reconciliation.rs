@@ -192,10 +192,32 @@ from the dashboard"
         }
     }
 
-    let resolved = match images::refresh(state, &unit_paths, &batch).await {
+    let mut resolved = match images::refresh(state, &unit_paths, &batch).await {
         Ok(pods) => pods,
         Err(e) => return Some(e),
     };
+    // A project whose data is being copied out of its pod is left to the
+    // gesture that copies it: a redeposit or a restart would stop the member
+    // under the copy. Tried and never waited for, the gates being entered
+    // before the lock this pass holds. The others stay ours to the end.
+    let mut entered = Vec::with_capacity(resolved.len());
+    let candidates = resolved.len();
+    resolved.retain(
+        |pod| match state.projects.gates.try_enter(&pod.project_id) {
+            Some(gate) => {
+                entered.push(gate);
+                true
+            }
+            None => {
+                info!(
+                    "[Startup] Pod {} left to the gesture on its project",
+                    pod.slug
+                );
+                false
+            }
+        },
+    );
+    let every_project_free = resolved.len() == candidates;
     let mut rollout_failure = None;
     let inventory = match inventory::observe(
         state,
@@ -217,6 +239,7 @@ from the dashboard"
         &unit_paths,
         &resolved,
         inventory.remote_listing.as_ref(),
+        every_project_free,
         &mut rollout_failure,
     )
     .await;
@@ -263,10 +286,11 @@ from the dashboard"
     // idempotent gestures at the next launch, where a
     // consumed one would strand a pod the failure left down
     // (issue #67). The clear failure is only logged for the
-    // same reason: the survivor is benign.
+    // same reason: the survivor is benign. A pod left to another gesture
+    // was not looked at, so its boot may still be owed.
     if let Err(e) = mode::markers::settle_machine_tokens(
         &unit_paths.reference_dir,
-        rollout_failure.is_none(),
+        rollout_failure.is_none() && every_project_free,
         driver == ReconcileDriver::Gesture,
     ) {
         rollout_failure = Some(ServiceError::InitFailed(format!(

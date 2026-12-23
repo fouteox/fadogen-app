@@ -6,6 +6,7 @@
 pub mod container_port;
 mod discovery;
 pub mod error;
+mod gates;
 pub mod generation;
 pub mod listing;
 pub mod manual;
@@ -20,6 +21,7 @@ pub mod trusted_proxy;
 pub mod versions_file;
 pub mod watcher;
 
+pub use gates::ProjectGates;
 pub use model::{DevMode, Project};
 pub use service::ProjectService;
 pub use watcher::{WatcherHandle, restore_watchers_on_startup};

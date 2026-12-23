@@ -8,6 +8,7 @@ fn laravel_go_uses_the_embedded_connection_instead_of_a_named_postgres_entry() {
         port: 5432,
         username: "postgres".into(),
         url_scheme: Some("postgres".into()),
+        foreign_url: false,
         ..mariadb()
     };
     let spec = ProjectPodSpec {

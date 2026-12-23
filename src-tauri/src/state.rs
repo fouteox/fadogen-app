@@ -351,6 +351,8 @@ pub struct ProjectsState {
     /// Native mode (ADR 0028), keyed by project id.
     pub native_octane: php::native_octane::NativeOctaneServers,
     pub processes: crate::domain::projects::processes::Supervisor,
+    /// What a gesture on one project waits at, before the mode switch lock.
+    pub gates: projects::ProjectGates,
 }
 
 pub struct VpState {
@@ -433,6 +435,7 @@ impl AppState {
                 octane_watchers: Arc::new(RwLock::new(HashMap::new())),
                 native_octane: Default::default(),
                 processes: Default::default(),
+                gates: Default::default(),
             },
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),

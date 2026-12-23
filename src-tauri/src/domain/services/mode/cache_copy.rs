@@ -138,11 +138,12 @@ impl<'a> CacheCopy<'a> {
 /// Where the target's backup file lives: one per member, keyed like its
 /// volume, so two projects, or one project's two engines, never collide.
 fn backup_path(copy: &CacheCopy<'_>) -> PathBuf {
-    copy.backup_dir.join(format!(
-        "{}.{}.rdb.gz",
-        copy.member.slug,
-        copy.direction.in_backup_name()
-    ))
+    backup_file(copy.backup_dir, copy.member.slug, copy.direction)
+}
+
+/// The backup of the cache member of the project named `slug`.
+pub(super) fn backup_file(backup_dir: &Path, slug: &str, direction: CopyDirection) -> PathBuf {
+    backup_dir.join(format!("{slug}.{}.rdb.gz", direction.in_backup_name()))
 }
 
 /// What a return to the Native mode needs of the project's cache, read on
@@ -152,6 +153,7 @@ pub struct NativeReturnCache {
     gateway: &'static str,
     slug: String,
     engine: CacheEngine,
+    major: String,
     port: u16,
     username: String,
     password: String,
@@ -185,12 +187,18 @@ impl NativeReturnCache {
             gateway,
             slug: inputs.slug.clone(),
             engine: *engine,
+            major: major.clone(),
             port: derived.port,
             username: derived.username.clone(),
             password: derived.password.clone(),
             prefixes: prefixes.clone(),
             project_id: inputs.project_id.clone(),
         })
+    }
+
+    /// The native instance this return writes to, by its service id.
+    pub(super) fn target_instance(&self) -> String {
+        ServiceVersion::make_id(native_link::cache_service_type(self.engine), &self.major)
     }
 
     /// This return as the copy takes it.

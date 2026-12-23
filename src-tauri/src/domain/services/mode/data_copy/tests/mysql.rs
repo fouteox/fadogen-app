@@ -15,6 +15,7 @@ async fn a_mysql_dump_leaves_the_source_servers_own_transaction_history_behind()
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         };
         let program = MysqlClient::Dump.binary(copy.member.engine);
@@ -51,6 +52,7 @@ async fn each_engine_of_the_mysql_family_is_addressed_by_its_own_binaries() {
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         };
         // The load reaches both sides: each is probed, the target is

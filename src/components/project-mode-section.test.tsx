@@ -5,6 +5,7 @@ import { mockCommands } from "@/bindings";
 import type { NativeSwitchPlan } from "@/types";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
+import { useDataCopyStore } from "@/stores/data-copy";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { projectFixture } from "@/test/project";
 import { SETTINGS } from "@/test/settings";
@@ -59,6 +60,21 @@ describe("what a project's page says of the Container mode", () => {
     expect(screen.getByText("Served from the PHP-FPM of its version")).toBeTruthy();
     expect(screen.queryByText(NOTE.en)).toBeNull();
   });
+});
+
+test("the mode cannot change again while the project's data is travelling", async () => {
+  // The page may have been reopened since the gesture: the copy itself says
+  // it is still running.
+  await renderSection(DEV_MODE.CONTAINER);
+  const mode = () => screen.getByRole("combobox", { name: "Local mode" });
+  expect(mode().hasAttribute("disabled")).toBe(false);
+
+  const projectId = projectFixture(DEV_MODE.CONTAINER).id;
+  act(() => useDataCopyStore.getState().setPhase(projectId, "copying"));
+  expect(mode().hasAttribute("disabled")).toBe(true);
+
+  act(() => useDataCopyStore.getState().clearProject(projectId));
+  expect(mode().hasAttribute("disabled")).toBe(false);
 });
 
 describe("what entering the Container mode announces", () => {

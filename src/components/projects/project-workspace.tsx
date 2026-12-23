@@ -201,7 +201,7 @@ function ContainerWorkspace(props: WorkspaceProps) {
   const { project } = props;
   const { t } = useTranslation();
   const status = usePolledModeStatus();
-  const { stateQuery, mutation } = useProjectContainerState(project.id);
+  const { stateQuery, mutation, busy } = useProjectContainerState(project.id);
   const [selected, select] = useState<string>();
   const [offsets] = useState(() => new Map<string, number>());
   const [showDetails, setDetails] = useState(false);
@@ -235,13 +235,13 @@ function ContainerWorkspace(props: WorkspaceProps) {
       {...props}
       state={state === "failed" ? "exited" : state === "served" ? "running" : state}
       ready={state === "running"}
-      busy={mutation.isPending || !stateQuery.isSuccess}
+      busy={busy || !stateQuery.isSuccess}
       start={
         !recorded?.switchedOn
-          ? () => (owed.length ? setDetails(true) : mutation.mutate(true))
+          ? () => (owed.length ? setDetails(true) : mutation.mutate("switchOn"))
           : undefined
       }
-      stop={recorded?.switchedOn ? () => mutation.mutate(false) : undefined}
+      stop={recorded?.switchedOn ? () => mutation.mutate("switchOff") : undefined}
     >
       {(stateQuery.error || mutation.error) && (
         <p role="alert" className="px-6 py-2 text-sm text-destructive">

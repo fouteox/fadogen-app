@@ -5,6 +5,7 @@ pub(super) async fn apply<'a>(
     unit_paths: &UnitPaths,
     resolved: &'a [ProjectPod],
     remote_listing: Option<&HashSet<String>>,
+    every_project_free: bool,
     rollout_failure: &mut Option<ServiceError>,
 ) -> Deposit<'a> {
     // What a past release deposited and this one no longer
@@ -194,8 +195,10 @@ pub(super) async fn apply<'a>(
     // whatever requires it. A pass that blocked a pod
     // leaves the network alone: a start would bring that
     // pod back against the guard that blocked it. A host
-    // whose pods join no shared network reconciles none.
+    // whose pods join no shared network reconciles none. Nor does a pass
+    // that left a pod to another gesture, which the stop would interrupt.
     if shared_network.is_some()
+        && every_project_free
         && shared_network_deposited
         && ghost_blocked.is_empty()
         && stale_blocked.is_empty()

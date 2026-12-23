@@ -83,6 +83,7 @@ fn into_the_container(dir: &Path) -> DataCopy<'_> {
         gateway: "host.containers.internal",
         backup_dir: dir,
         member_start_timeout: MEMBER_START_TIMEOUT,
+        spares_a_filled_target: false,
         project_id: "ab123456",
     }
 }
@@ -134,6 +135,7 @@ fn engine_inputs(
         deposited_database: Some((engine, major.into())),
         deposited_cache: None,
         copy_due: Default::default(),
+        neighbours: vec![],
     }
 }
 
@@ -169,6 +171,7 @@ mod absent_source;
 mod clients;
 use clients::*;
 mod extensions;
+mod filled_target;
 mod member_start;
 mod mysql;
 mod native_login;

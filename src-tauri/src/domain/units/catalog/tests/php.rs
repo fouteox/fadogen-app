@@ -137,15 +137,12 @@ fn classic_php_member_keeps_the_image_cmd() {
 }
 
 #[test]
-fn php_member_pins_the_derived_connection_over_the_env() {
+fn php_member_pins_the_address_of_its_members_over_the_env() {
     // The .env may point at a Unix socket (DB_HOST=localhost with the
-    // mysql driver), a foreign hostname (db, redis) or a URL carrying
-    // its own host, while the members only listen on the pod loopback.
-    // Real environment variables outrank the .env (phpdotenv's
-    // immutable writer, the MAIL_HOST mechanism): the PHP member pins
-    // the derived connection wholesale, hosts normalized to 127.0.0.1
-    // and the URL/socket forms neutralized (an empty DB_URL is falsy
-    // for the ConfigurationUrlParser).
+    // mysql driver) or a foreign hostname (db, redis), while the members
+    // only listen on the pod loopback. Real environment variables outrank
+    // the .env (phpdotenv's immutable writer, the MAIL_HOST mechanism):
+    // the PHP member pins where each member is and the login it knows.
     let mut spec = spec();
     let database = mariadb();
     let cache = ProjectCache {
@@ -163,12 +160,8 @@ fn php_member_pins_the_derived_connection_over_the_env() {
     let unit = project_php(&spec);
     let rendered = unit.render();
     for line in [
-        "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp\n",
-        "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp\n",
-        "Environment=DB_CONNECTION=mariadb\n",
         "Environment=DB_HOST=127.0.0.1\n",
         "Environment=DB_PORT=3307\n",
-        "Environment=DB_DATABASE=myapp\n",
         "Environment=DB_USERNAME=root\n",
         "Environment=DB_PASSWORD=\n",
         "Environment=DB_SOCKET=\n",
@@ -189,6 +182,53 @@ fn php_member_pins_the_derived_connection_over_the_env() {
 }
 
 #[test]
+fn php_member_leaves_the_choice_of_the_database_to_a_test_suite() {
+    // PHPUnit keeps a variable the environment already holds: Laravel's
+    // phpunit.xml asks for SQLite in memory through these four, and a member
+    // that pinned one of them sent RefreshDatabase to the development
+    // database.
+    for (scheme, options) in [
+        (None, Vec::new()),
+        (
+            Some("mysql".to_string()),
+            vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())],
+        ),
+    ] {
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.url_scheme = scheme;
+        database.options = options;
+        spec.database = Some(&database);
+        let unit = project_php(&spec);
+        for name in ["DB_CONNECTION", "DB_DATABASE", "DB_URL", "DATABASE_URL"] {
+            assert!(
+                unit.environment.iter().all(|variable| variable.key != name),
+                "{name} is pinned"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_url_that_does_not_reach_the_member_is_pinned_and_the_terminal_drops_it() {
+    // A `.env` whose URL names a host of its own leaves the server no other
+    // address, so the URL alone is pinned. The shim removes exactly those
+    // variables from what a terminal runs, a test suite included.
+    let mut spec = spec();
+    let mut database = mariadb();
+    database.foreign_url = true;
+    spec.database = Some(&database);
+    let unit = project_php(&spec);
+    let pinned: Vec<&str> = unit
+        .environment
+        .iter()
+        .map(|variable| variable.key.as_str())
+        .filter(|name| ["DB_CONNECTION", "DB_DATABASE", "DB_URL", "DATABASE_URL"].contains(name))
+        .collect();
+    assert_eq!(pinned, fadogen_shim::projects::POD_SERVER_VARIABLES);
+}
+
+#[test]
 fn php_member_rebuilds_urls_carrying_residual_options() {
     // The pinned URLs are rebuilt on the pod loopback and the derived
     // identity, residual options and Redis' logical database preserved
@@ -196,6 +236,7 @@ fn php_member_rebuilds_urls_carrying_residual_options() {
     // with the derivation).
     let mut spec = spec();
     let mut database = mariadb();
+    database.foreign_url = true;
     database.options = vec![("charset".to_string(), "latin1".to_string())];
     let cache = ProjectCache {
         engine: CacheEngine::Redis,
@@ -228,6 +269,7 @@ fn php_member_rebuilds_urls_carrying_residual_options() {
     // rebuild: Doctrine rejects a mariadb:// URL, the preserved
     // serverVersion option is its discriminator.
     let mut doctrine = mariadb();
+    doctrine.foreign_url = true;
     doctrine.url_scheme = Some("mysql".to_string());
     doctrine.options = vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())];
     spec.database = Some(&doctrine);

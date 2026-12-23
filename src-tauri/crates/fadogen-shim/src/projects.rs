@@ -219,10 +219,16 @@ pub fn running_args(connection: Option<&str>, container: &str) -> Vec<OsString> 
     args
 }
 
+/// The variables the PHP member may carry for its server alone: they name the
+/// project's development database, and a test suite run from the terminal
+/// would inherit them over the database it chose, then empty the wrong one.
+pub const POD_SERVER_VARIABLES: [&str; 2] = ["DB_URL", "DATABASE_URL"];
+
 /// The arguments of `podman` that run `program` with `args` in the PHP
 /// member of `run`, in its working directory, as the user the member runs
 /// as. Standard input is always attached, so a script can be piped in; a
-/// terminal is allocated when the run has one.
+/// terminal is allocated when the run has one. [`POD_SERVER_VARIABLES`] are
+/// removed by `env`, `podman exec` having no option that unsets a variable.
 pub fn exec_args(
     connection: Option<&str>,
     run: &PodRun<'_>,
@@ -239,8 +245,12 @@ pub fn exec_args(
         OsString::from("--workdir"),
         OsString::from(&run.workdir),
         OsString::from(run.container),
-        OsString::from(program),
+        OsString::from("env"),
     ]);
+    for name in POD_SERVER_VARIABLES {
+        argv.extend(["-u", name].map(OsString::from));
+    }
+    argv.push(program.into());
     argv.extend(args.iter().cloned());
     argv
 }
@@ -454,6 +464,11 @@ mod tests {
                 "--workdir",
                 "/Users/dev/blog",
                 "fadogen-blog-php",
+                "env",
+                "-u",
+                "DB_URL",
+                "-u",
+                "DATABASE_URL",
                 "php",
                 "artisan",
                 "migrate",
@@ -468,6 +483,11 @@ mod tests {
                 "--workdir",
                 "/Users/dev/blog",
                 "fadogen-blog-php",
+                "env",
+                "-u",
+                "DB_URL",
+                "-u",
+                "DATABASE_URL",
                 "composer",
             ]
             .map(OsString::from)

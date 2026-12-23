@@ -130,3 +130,116 @@ async fn a_php_version_change_waits_for_a_native_gesture_in_progress(pool: Sqlit
         .expect("the change lands once the gesture is done");
     assert_eq!(changed.php_version, "8.5");
 }
+
+/// A project in its pod on the default PHP line, which every launch installs,
+/// its `.env` holding `env`: the plan of its way back needs no network.
+async fn podded_project(
+    pool: SqlitePool,
+    tree: &std::path::Path,
+    env: &str,
+) -> (AppState, crate::domain::projects::Project) {
+    if paths::app_data_dir().is_err() {
+        paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+    }
+    std::fs::write(tree.join(".env"), env).expect("write .env");
+    let state = test_state(pool);
+    *state.datastore.service.metadata_cache().write().await = Some(ServicesMetadata::default());
+    let project = SqliteProjectRepository::new(state.db.clone())
+        .create(
+            CreateProjectRequest {
+                name: "podded".into(),
+                path: tree.display().to_string(),
+                watched_directory_id: None,
+                mode: DevMode::Container,
+                container_born_on: false,
+                octane: false,
+            },
+            "https://podded.dev.localhost",
+            VERSION_DEFAULT,
+        )
+        .await
+        .expect("create project");
+    (state, project)
+}
+
+#[sqlx::test]
+async fn an_instance_fadogen_cannot_run_refuses_the_way_back_before_anything_moves(
+    pool: SqlitePool,
+) {
+    // Installed on paper and gone from the disk, or its port held by a
+    // server that is not ours: what answers there, if anything does, is
+    // never the instance the project's data belongs in.
+    const ENV: &str = "DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=app\n";
+    let tree = tempfile::tempdir().expect("project tree");
+    let (state, project) = podded_project(pool, tree.path(), ENV).await;
+    let major = catalog::highest_database_major(catalog::DatabaseEngine::MariaDb);
+    *state.datastore.service.metadata_cache().write().await = Some(HashMap::from([(
+        "mariadb".to_string(),
+        HashMap::from([(
+            major.to_string(),
+            crate::domain::services::datastore::model::ServiceVersionMeta {
+                latest: "0.0.0".into(),
+                sha256: "sha".into(),
+                filename: "mariadb.tar.gz".into(),
+                deprecation_date: None,
+                disable_date: None,
+            },
+        )]),
+    )]));
+    crate::domain::services::datastore::repository::register_service(
+        &state.db,
+        &crate::domain::services::datastore::model::ServiceVersion::new(
+            crate::domain::services::datastore::model::ServiceType::MariaDB,
+            major,
+            "0.0.0",
+            "sha",
+            3999,
+        ),
+    )
+    .await
+    .expect("register the instance");
+
+    let refused = set_mode(&state, &project.id, DevMode::Native, true).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(crate::error::AppError::Service(ServiceError::NotFound(_)))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.path().join(".env")).unwrap(),
+        ENV,
+        "the plan moves the `.env` to 3999 only once the instance runs"
+    );
+    let after = state.projects.service.get_project(&project.id).await;
+    assert_eq!(after.expect("read project").mode, DevMode::Container);
+}
+
+#[sqlx::test]
+async fn the_way_back_keeps_every_other_gesture_out_of_its_project(pool: SqlitePool) {
+    // A pod switched off, or a second way back, while the data is being
+    // copied out of it would leave the native database emptied.
+    let tree = tempfile::tempdir().expect("project tree");
+    let (state, project) = podded_project(pool, tree.path(), "").await;
+    let other = state.projects.gates.enter(&project.id).await;
+    let mut back = std::pin::pin!(native::apply_native_plan(&state, &project.id, true));
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), &mut back).await;
+    assert!(
+        waiting.is_err(),
+        "the way back moved during another gesture"
+    );
+    drop(other);
+
+    let held = back.await.expect("a project with no service comes back");
+    assert!(
+        state.projects.gates.try_enter(&project.id).is_none(),
+        "the gate stays held until the mode is written"
+    );
+    assert!(
+        state.mode_switch_lock.try_lock().is_ok(),
+        "the copy leaves the other projects free to switch"
+    );
+    drop(held);
+}

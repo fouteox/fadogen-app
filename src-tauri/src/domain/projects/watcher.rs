@@ -3,7 +3,7 @@
 
 mod signs;
 
-use super::discovery::{confirmed_missing, discovered};
+use super::discovery::{deleted_from_its_parent, deleted_while_away, discovered};
 use super::error::ProjectError;
 use super::model::{Project, WatchedDirectory};
 use super::server::{ProjectServer, detect};
@@ -17,9 +17,8 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
 use log::{debug, error, info, warn};
-use notify::{
-    Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind,
-};
+use notify::event::{ModifyKind, RemoveKind};
+use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use signs::Change;
 use sqlx::SqlitePool;
@@ -324,6 +323,9 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
     use notify::EventKind;
     let (discover, remove) = match event.kind {
         EventKind::Create(_) => (true, false),
+        // A disk that goes away under a watcher is reported as a removal of
+        // what it held, marked by the backend. It deletes nothing.
+        EventKind::Remove(RemoveKind::Other) if is_unmount(&event) => return,
         EventKind::Remove(_) => (false, true),
         EventKind::Modify(ModifyKind::Name(_)) => (true, true),
         _ => return,
@@ -333,7 +335,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
         let Some(key) = path.to_str() else { continue };
         match wiring.service.get_project_by_path(key).await {
             Ok(Some(project)) if remove => {
-                if delete_missing(wiring, &project).await {
+                if delete_missing(wiring, &project, deleted_from_its_parent).await {
                     (wiring.deleted_cleanup)().await;
                 }
             }
@@ -342,6 +344,12 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
             Err(e) => warn!("[Watcher] Failed to look up project by path '{key}': {e}"),
         }
     }
+}
+
+/// Whether the backend marked this removal as a file system unmounted: Linux
+/// says `unmount`, macOS says `mount` of both ends of a mount.
+fn is_unmount(event: &Event) -> bool {
+    matches!(event.info(), Some("unmount" | "mount"))
 }
 
 async fn register_directory(wiring: &WatcherWiring, watched_dir_id: &str, path: &Path) {
@@ -366,8 +374,14 @@ async fn register_directory(wiring: &WatcherWiring, watched_dir_id: &str, path: 
     }
 }
 
-async fn delete_missing(wiring: &WatcherWiring, project: &Project) -> bool {
-    if !confirmed_missing(Path::new(&project.path)) {
+/// Deletes a project `deleted` says is gone from the disk, and answers
+/// whether it did.
+async fn delete_missing(
+    wiring: &WatcherWiring,
+    project: &Project,
+    deleted: fn(&Path) -> bool,
+) -> bool {
+    if !deleted(Path::new(&project.path)) {
         return false;
     }
     match wiring.service.delete_project(&project.id).await {
@@ -443,18 +457,18 @@ async fn catch_up_entries(wiring: &WatcherWiring, id: &str, path: &Path) {
             return;
         }
     };
-    // A directory on a disk that is not mounted says nothing of its projects.
-    if !path.exists() {
-        return;
-    }
     let mut deleted = false;
     for project in projects {
-        deleted |= delete_missing(wiring, &project).await;
+        deleted |= delete_missing(wiring, &project, deleted_while_away).await;
     }
     if deleted {
         (wiring.deleted_cleanup)().await;
     }
 
+    // Nothing to discover on a disk that is not mounted.
+    if !path.exists() {
+        return;
+    }
     match wiring.service.scan_directory_for_projects(id, path).await {
         Ok(projects) if !projects.is_empty() => {
             info!("[Watcher] Found {} new projects", projects.len());

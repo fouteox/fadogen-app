@@ -69,6 +69,7 @@ async fn a_postgresql_source_is_probed_for_superuser_extensions(major: &str) {
         gateway: &bench.native,
         backup_dir: &backups,
         member_start_timeout: MEMBER_START_TIMEOUT,
+        spares_a_filled_target: false,
         project_id: "test",
     };
     let crossing = copy_database(&bench, &into_container, &silent_emitter())

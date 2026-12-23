@@ -120,7 +120,7 @@ function PhpToolsRow(props: RowProps) {
 
 function PodRow(props: ProjectRowProps) {
   const status = usePolledModeStatus();
-  const { stateQuery, mutation } = useProjectContainerState(props.project.id);
+  const { stateQuery, mutation, busy } = useProjectContainerState(props.project.id);
   const recorded = stateQuery.data;
   // A start may copy outstanding data. Keep that gesture with its notice in the project.
   const canStart = canStartPod(recorded);
@@ -128,10 +128,10 @@ function PodRow(props: ProjectRowProps) {
     <Row
       {...props}
       state={podRowState(status?.units ?? null, recorded?.identity, recorded?.applicationReady)}
-      pending={mutation.isPending}
+      pending={busy}
       error={mutation.error}
-      start={canStart ? () => mutation.mutate(true) : undefined}
-      stop={recorded?.switchedOn ? () => mutation.mutate(false) : undefined}
+      start={canStart ? () => mutation.mutate("switchOn") : undefined}
+      stop={recorded?.switchedOn ? () => mutation.mutate("switchOff") : undefined}
     />
   );
 }

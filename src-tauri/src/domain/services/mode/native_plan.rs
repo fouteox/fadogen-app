@@ -22,7 +22,7 @@ use crate::domain::services::datastore::model::{ServiceType, ServiceVersion, Ser
 use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::copy_due::CopyDue;
-use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
+use crate::domain::services::mode::env_services::{DerivedDatabase, DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
 use crate::domain::services::php::model::{PhpVersionMeta, serves_install};
 use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
@@ -40,6 +40,12 @@ pub struct NativePlanInputs<'a> {
     pub derived: &'a DerivedServices,
     /// Every installed native service, one row per engine and major.
     pub installed: &'a [ServiceVersion],
+    /// The ports a process of this machine listens on, Fadogen's or not:
+    /// an instance is never installed where it could not start, nor where a
+    /// copy would reach another server.
+    pub listening: &'a std::collections::BTreeSet<u16>,
+    /// The databases the other native projects address.
+    pub neighbours: &'a [NeighbourDatabase],
     /// The engine and major the project's deposited database member records
     /// (ADR 0017). That member holds the data, so it, not an instance that
     /// happens to listen on the `.env` port, is the major the project comes
@@ -62,6 +68,17 @@ pub struct NativePlanInputs<'a> {
     pub garage_available: bool,
     /// The project's PHP line against the native builds.
     pub php: PhpLine<'a>,
+}
+
+/// The database another project running natively names in its `.env`. A
+/// native instance is shared and nothing but the name tells two projects'
+/// databases apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeighbourDatabase {
+    pub project: String,
+    pub engine: DatabaseEngine,
+    pub port: u16,
+    pub database: String,
 }
 
 /// The project's PHP line, as the plan reads it. The project renders to the
@@ -187,6 +204,14 @@ pub enum NativePlanWarning {
     /// a copy of this member. What the pod may have written into the empty
     /// member meanwhile stays in its volume (ADR 0025).
     MemberNeverFilled { service: ServiceType },
+    /// Other native projects address the very database this one comes back
+    /// to: the copy replaces it for them too, what they wrote in it since
+    /// this project left only surviving in the backup.
+    SharedDatabase {
+        service: ServiceType,
+        database: String,
+        projects: Vec<String>,
+    },
     /// The member comes back on a port the `.env` cannot be moved to: a
     /// Messenger transport DSN carries it, and rebuilding that DSN would
     /// drop the stream name and the transport options this app does not
@@ -281,6 +306,11 @@ pub struct NativeSwitchPlan {
     pub env_writes: Vec<EnvWrite>,
     pub warnings: Vec<NativePlanWarning>,
     pub blocked: Option<NativePlanBlock>,
+    /// The native instances the project comes back to, by service id: each
+    /// has to run before the `.env` names it and before its data is copied.
+    /// Not the developer's business, a stopped one is simply started.
+    #[serde(skip)]
+    pub instances: Vec<String>,
 }
 
 impl NativeSwitchPlan {

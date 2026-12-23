@@ -86,6 +86,8 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
         gateway: &bench.native,
         backup_dir: &backups,
         member_start_timeout: MEMBER_START_TIMEOUT,
+        // A replay, on a member that has no table yet.
+        spares_a_filled_target: true,
         project_id: "test",
     };
     copy_database(&bench, &into_container, &silent_emitter())
@@ -100,7 +102,16 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
         !backups
             .join(backup_of(&slug, engine, major, "to-container"))
             .exists(),
-        "a successful copy leaves no backup behind"
+        "the copy that landed is no longer due"
+    );
+    assert!(
+        backups
+            .join(format!(
+                "replaced.{}",
+                backup_of(&slug, engine, major, "to-container")
+            ))
+            .exists(),
+        "what it replaced is kept"
     );
 
     // What the copy loaded belongs to the owner role, so the login the
@@ -142,6 +153,18 @@ async fn a_postgresql_project_carries_its_data_across_both_switches() {
     // exactly the member's rows.
     let member_fingerprint = member_admin.fingerprint(database, "durable").await;
     assert_ne!(member_fingerprint, native_fingerprint);
+    // Replayed now, the same copy leaves the member what it wrote since.
+    assert_eq!(
+        copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect("a copy held is no failure"),
+        Crossing::Held
+    );
+    assert_eq!(
+        member_admin.fingerprint(database, "durable").await,
+        member_fingerprint,
+        "a held copy replaces nothing"
+    );
     copy_database(
         &bench,
         &DataCopy {

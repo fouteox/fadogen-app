@@ -99,6 +99,10 @@ export const getProjectContainerState = (projectId: string) =>
   commands.getProjectContainerState(projectId).then(unwrap);
 export const setProjectContainerState = (projectId: string, enabled: boolean) =>
   commands.setProjectContainerState(projectId, enabled).then(unwrap);
+export const copyProjectDataIntoPod = (projectId: string) =>
+  commands.copyProjectDataIntoPod(projectId).then(unwrap);
+export const keepProjectPodData = (projectId: string) =>
+  commands.keepProjectPodData(projectId).then(unwrap);
 
 // Mailpit
 export const getMailpitStatus = () => commands.getMailpitStatus().then(unwrap);

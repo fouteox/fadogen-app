@@ -89,6 +89,7 @@ fn mariadb() -> ProjectDatabase {
         password: String::new(),
         options: Vec::new(),
         url_scheme: None,
+        foreign_url: false,
     }
 }
 

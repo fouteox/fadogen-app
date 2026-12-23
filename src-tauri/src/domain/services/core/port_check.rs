@@ -65,6 +65,25 @@ pub async fn check_port_async(port: u16) -> Result<Option<PortUser>> {
         .map_err(|e| ServiceError::ConfigGeneration(format!("Port-check task panicked: {e}")))?
 }
 
+/// Every TCP port a process of this machine listens on, over either address
+/// family.
+pub fn listening_ports() -> Result<std::collections::BTreeSet<u16>> {
+    let sockets = get_sockets_info(
+        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
+        ProtocolFlags::TCP,
+    )
+    .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to get socket info: {}", e)))?;
+    Ok(sockets
+        .into_iter()
+        .filter_map(|socket| match socket.protocol_socket_info {
+            ProtocolSocketInfo::Tcp(tcp_info) if tcp_info.state == TcpState::Listen => {
+                Some(tcp_info.local_port)
+            }
+            _ => None,
+        })
+        .collect())
+}
+
 /// Returns the PIDs holding a LISTEN socket on `port`, or `None` if nothing is
 /// listening there yet.
 ///
@@ -380,6 +399,16 @@ mod tests {
                 .contains("netsh http show servicestate view=requestq"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_listening_ports_are_those_of_every_process_while_they_listen() {
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(listening_ports().expect("query sockets").contains(&port));
+        drop(listener);
+        assert!(!listening_ports().expect("query sockets").contains(&port));
     }
 
     #[tokio::test]

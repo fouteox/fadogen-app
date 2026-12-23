@@ -1251,6 +1251,7 @@ test("container dashboard and project logs follow their selected unit and a nati
       getModeStatus: () => status,
       getProjectContainerState: () => pod,
       setProjectContainerState: () => null,
+      copyProjectDataIntoPod: () => null,
       planNativeSwitch: () => ({ ...EMPTY_NATIVE_PLAN, phpInstall: "8.4" }),
       getUnitLogs: ({ service }) => ["sample unit", service],
       reconcileContainers: () => null,
@@ -1289,13 +1290,12 @@ test("container dashboard and project logs follow their selected unit and a nati
   expect(screen.queryByText("fadogen-app-pod.service") === null).toBe(true);
   fireEvent.click(button("Pod"));
   fireEvent.click(button("Copy now"));
-  await waitFor(() => expect(sent(calls, "setProjectContainerState")).toHaveLength(1));
+  await waitFor(() => expect(sent(calls, "copyProjectDataIntoPod")).toHaveLength(1));
   const toggle = screen.getByRole("switch", { name: "Pod" });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   fireEvent.click(toggle);
   await waitFor(() =>
     expect(sent(calls, "setProjectContainerState")).toEqual([
-      { projectId: project.id, enabled: true },
       { projectId: project.id, enabled: false },
     ]),
   );

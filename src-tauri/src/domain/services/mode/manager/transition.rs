@@ -6,7 +6,7 @@ pub(super) async fn enter_container(
     target: ProjectTarget,
     steps: &mut impl ProjectSwitchSteps,
     pod: &projects::ProjectPod,
-) -> Result<bool> {
+) -> Result<CopyOccasion> {
     let pool = handles.pool;
     let unit_paths = handles.unit_paths;
     // Every refusal is behind us, the Engine, the Machine, the pre-pull and
@@ -19,7 +19,7 @@ pub(super) async fn enter_container(
     // carries its data across (ADR 0025). A redeposit, or a switch-on of a
     // project already in that mode, must never overwrite the member's
     // volume with what the native instance holds.
-    let entering_container = if target.is_container() && target.is_explicit() {
+    let entering = if target.is_container() && target.is_explicit() {
         let entering = project_mode(pool, project_id).await? == DevMode::Native;
         // A tree the Machine names otherwise holds caches the host side
         // compiled with its own paths, the generation of a birth included:
@@ -55,7 +55,11 @@ pub(super) async fn enter_container(
         false
     };
 
-    Ok(entering_container)
+    Ok(match target {
+        _ if entering => CopyOccasion::Entering,
+        ProjectTarget::ContainerWithItsData => CopyOccasion::Requested,
+        _ => CopyOccasion::Settling,
+    })
 }
 
 /// Writes the copy-due token of every member the resolved pod carries the

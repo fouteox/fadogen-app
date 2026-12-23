@@ -176,14 +176,17 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
 
-      # The MariaDB builds binaries.fadogen.app publishes for Windows, each
-      # initialized and started as the app does and asked for its greeting.
-      # On Arm64 they are x64 builds under emulation, which start without TLS;
-      # the x64 leg is the native reference, where they start with TLS.
-      - name: Start the published MariaDB builds
+      # The datastore builds binaries.fadogen.app publishes for Windows, every
+      # MariaDB and the highest major of each other engine, initialized and
+      # started as the app does, then asked to stop as the app asks: Windows
+      # has no SIGTERM, and a cache ended by its process loses its last writes.
+      # On Arm64 the MariaDB ones are x64 builds under emulation, which start
+      # without TLS; the x64 leg is the native reference, where they start
+      # with TLS.
+      - name: Start and stop the published datastore builds
         if: ${{ !cancelled() && steps.resources.outcome == 'success' && runner.os == 'Windows' }}
         timeout-minutes: 20
         working-directory: src-tauri
         env:
           FADOGEN_SERVICE_FIXTURES: "1"
-        run: cargo test --locked --lib published_mariadb_tests -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked --lib published_datastore_tests -- --ignored --nocapture --test-threads=1

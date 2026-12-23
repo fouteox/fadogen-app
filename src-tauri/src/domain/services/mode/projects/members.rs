@@ -108,6 +108,7 @@ pub(super) async fn resolve_database(
         password: derived.password,
         options: derived.options,
         url_scheme: derived.url_scheme,
+        foreign_url: derived.foreign_url,
     };
     crate::domain::services::mode::database::validate(&database)?;
     Ok(database)

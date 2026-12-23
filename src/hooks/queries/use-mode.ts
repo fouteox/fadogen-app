@@ -8,6 +8,7 @@ import { caddyKeys, modeKeys, phpKeys, projectKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { isTransientMachineState } from "@/lib/podman";
+import { useDataCopyStore } from "@/stores/data-copy";
 import { mergeDisplayedProgress, useImagePullStore } from "@/stores/image-pull";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import type { DevMode, ImagePullProgress, MachineState, ModeStatus } from "@/types";
@@ -82,9 +83,19 @@ export function useImagePullProgress(): ImagePullProgress | null {
   return mergeDisplayedProgress({ batches, closed }, data?.imagePullProgress ?? null);
 }
 
+/** What the project's page asks of a pod: `copy` and `keep` answer the data it is still owed. */
+export type PodGesture = "switchOn" | "switchOff" | "copy" | "keep";
+
+const POD_GESTURES: Record<PodGesture, (projectId: string) => Promise<unknown>> = {
+  switchOn: (projectId) => api.setProjectContainerState(projectId, true),
+  switchOff: (projectId) => api.setProjectContainerState(projectId, false),
+  copy: api.copyProjectDataIntoPod,
+  keep: api.keepProjectPodData,
+};
+
 /**
  * The per-project container switch (ADR 0017): the desired state read from
- * the deposited pod file, and the gesture that flips it. The observed pod
+ * the deposited pod file, and the gestures that act on it. The observed pod
  * state comes from the polled mode status instead (`useModeStatus`).
  */
 export function useProjectContainerState(projectId: string) {
@@ -101,7 +112,7 @@ export function useProjectContainerState(projectId: string) {
   // in which case Tauri reports the failure and the user can retry.
   const mutation = useMutation({
     networkMode: "always",
-    mutationFn: (enabled: boolean) => api.setProjectContainerState(projectId, enabled),
+    mutationFn: (gesture: PodGesture) => POD_GESTURES[gesture](projectId),
     // Even a failed gesture can have moved state (a deposit that landed
     // before its start failed): refetch the desired state and the observed
     // units either way.
@@ -109,7 +120,10 @@ export function useProjectContainerState(projectId: string) {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
   });
-  return { stateQuery, mutation };
+  // A copy outlives the page that asked for it, and a launch runs its own:
+  // a gesture on the pod waits until the data has settled.
+  const copying = useDataCopyStore((state) => state.phases[projectId] !== undefined);
+  return { stateQuery, mutation, busy: mutation.isPending || copying };
 }
 
 /**

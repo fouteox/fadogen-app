@@ -29,7 +29,14 @@ issue #452, once `bench86` runs in its pod the bench removes the native 8.6,
 checks the project keeps its line, and fails unless the plan of its way back
 installs 8.6 again. Since issue #463, in between, it runs `php` through the shim
 from `app/` in `bench86`, the host holding no 8.6 at that point, and fails
-unless the PHP member of the pod answers, on 8.6 and in that same directory. The driver fails when a read from a pod does not come from the PHP line of its
+unless the PHP member of the pod answers, on 8.6 and in that same directory.
+Every project of the round trip also runs a test with `RefreshDatabase` through
+the shim, once its pod has written a row. The bench fails unless that test runs
+on the SQLite in memory a stock `phpunit.xml` names, and unless the rows of the
+development database are all there after it. The way back is the app's own
+gesture, which only writes to instances its own process runs and starts the ones
+it needs: `return-to-native.sh` has the holder give the native services up
+before it, and hold them again for the reads that follow. The driver fails when a read from a pod does not come from the PHP line of its
 project, or does not report OPcache on, `opcache.validate_timestamps` at 1 and
 `opcache.revalidate_freq` at 0 as issue #481 renders them. The read
 through the Proxy local sends a forged `CF-Connecting-IP` and

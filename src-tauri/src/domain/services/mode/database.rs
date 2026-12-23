@@ -22,6 +22,12 @@ use super::projects::{self, ProjectPod};
 pub(super) const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
 pub(super) const POSTGRES_OWNER: &str = "_fadogen_owner";
 
+/// How many tables a project's PostgreSQL database holds, partitioned and
+/// foreign ones included, whatever schema they are in.
+pub(super) const POSTGRES_TABLES_COUNT: &str = "SELECT count(*) FROM pg_catalog.pg_class c JOIN \
+     pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND \
+     n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_';";
+
 mod credentials;
 pub use credentials::{administrator_password, recorded_administrator_password};
 mod scripts;

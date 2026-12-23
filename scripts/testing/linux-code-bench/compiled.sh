@@ -91,7 +91,7 @@ echo "$read" | cut -c1-400
 [ "$(jq -c .rows <<<"$read")" = "$expected" ] || bench_failed "the rows of $name after a restart"
 
 say "return"
-bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | bench_cut 600
+bash ~/return-to-native.sh | grep '\[bench\] \(plan\|return\|instances\|log\)\|test result' | bench_cut 600
 grep '^DATABASE_URL=\|^REDIS_URL=' "$tree/.env"
 rows=$(native_psql -U root -d "$database" -c 'SELECT json_agg(label ORDER BY id) FROM bench_rows' | tr -d ' ')
 echo "native rows: $rows"

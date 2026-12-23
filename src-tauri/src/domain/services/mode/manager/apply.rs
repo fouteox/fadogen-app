@@ -13,8 +13,7 @@ pub(super) async fn commit(
         pool,
         ..
     } = handles;
-    let entering_container =
-        transition::enter_container(handles, project_id, target, steps, pod).await?;
+    let occasion = transition::enter_container(handles, project_id, target, steps, pod).await?;
     // A reference copy pinned to another project's identity under this
     // slug is the ghost of a failed orphan cleanup: depositing over it
     // would adopt its still-running workload, the copy then identifies
@@ -162,7 +161,7 @@ pub(super) async fn commit(
             // while every later launch keeps restarting the healthy pod
             // against the same silent failure (review of PR #63).
             if fully_deposited && !stale_removal_failed {
-                reconcile::members(handles, pod, entering_container, &mut first_failure).await;
+                reconcile::members(handles, pod, occasion, &mut first_failure).await;
             }
         }
         Err(failure) => {

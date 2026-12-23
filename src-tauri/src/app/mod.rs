@@ -73,6 +73,8 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::mode::get_unit_logs,
             crate::commands::services::mode::get_project_container_state,
             crate::commands::services::mode::set_project_container_state,
+            crate::commands::services::mode::copy_project_data_into_pod,
+            crate::commands::services::mode::keep_project_pod_data,
             // Mailpit commands
             crate::commands::services::mailpit::get_mailpit_status,
             crate::commands::services::mailpit::get_mailpit_logs,

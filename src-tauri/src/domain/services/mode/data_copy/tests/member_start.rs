@@ -99,6 +99,7 @@ async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_da
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
             member_start_timeout: MEMBER_START_TIMEOUT,
+            spares_a_filled_target: false,
             project_id: "ab123456",
         },
         &silent_emitter(),
@@ -131,7 +132,11 @@ async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_da
         "{read:?}"
     );
     assert!(
-        std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
-        "a successful copy leaves no backup behind"
+        std::fs::read_dir(dir.path()).unwrap().all(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("replaced.")),
+        "a copy that landed is no longer due"
     );
 }
