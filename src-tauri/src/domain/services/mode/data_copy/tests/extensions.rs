@@ -21,8 +21,12 @@ async fn the_extension_probe_asks_the_native_catalog_what_only_a_superuser_creat
     assert!(output.status.success(), "{output:?}");
     let calls = clients.calls();
     let catalog = named(calls.clone(), "psql");
-    assert_eq!(catalog.len(), 1, "{calls:?}");
-    let client = &catalog[0];
+    assert_eq!(catalog.len(), 2, "{calls:?}");
+    assert!(
+        catalog[0].ends_with("-d postgres -h host.containers.internal -p 5432 -U root"),
+        "the maintenance database says whether the project's own exists: {catalog:?}"
+    );
+    let client = &catalog[1];
     assert!(
         client.ends_with("-h host.containers.internal -p 5432 -U root"),
         "the source is the native instance, joined as the copy joins it: {client}"
@@ -148,13 +152,13 @@ async fn a_source_with_no_superuser_extension_copies_as_before() {
 
 #[tokio::test]
 async fn a_probe_that_cannot_run_refuses_the_copy_before_any_backup() {
-    // A source out of reach, or a database it does not hold: the probe
+    // A source out of reach is no source without the database: the probe
     // fails, and what it printed stays out of the error.
     let dir = tempfile::tempdir().unwrap();
     let podman = member_running().ssh_output(CommandOutput {
         code: Some(2),
         stdout: String::new(),
-        stderr: "FATAL:  database \"app\" does not exist".into(),
+        stderr: "FATAL:  the database system is shutting down".into(),
     });
 
     let failure = copy_database(

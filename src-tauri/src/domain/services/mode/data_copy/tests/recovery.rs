@@ -66,6 +66,7 @@ async fn a_copy_that_fails_reloads_the_target_from_its_backup() {
     // surfaces (ADR 0025).
     let dir = tempfile::tempdir().unwrap();
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(21, ""))
         .ssh_output(output(0, ""));
@@ -89,8 +90,9 @@ async fn a_copy_that_fails_reloads_the_target_from_its_backup() {
         "the copy's own failure surfaces, not the restore's success: {failure}"
     );
 
-    // The read of the member comes first, the phases follow it.
-    let calls = &podman.calls()[1..];
+    // The read of the member and the probe of the source come first,
+    // the phases follow them.
+    let calls = &podman.calls()[2..];
     assert_eq!(calls.len(), 3);
     let restore = script(&calls[2]);
     assert!(
@@ -114,6 +116,7 @@ async fn a_restore_that_fails_too_surfaces_over_the_copy() {
     // the failure the developer has to see.
     let dir = tempfile::tempdir().unwrap();
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(21, ""))
         .ssh_output(output(1, ""));
@@ -152,6 +155,7 @@ async fn a_backup_left_by_a_failed_copy_is_what_makes_the_retry_copy_again() {
     assert!(!copy.member_copy().is_due());
 
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(21, ""))
         .ssh_output(output(0, ""));
@@ -170,6 +174,7 @@ async fn a_backup_left_by_a_failed_copy_is_what_makes_the_retry_copy_again() {
     assert!(!back.member_copy().is_due() || backup_path(&back) != backup_path(&copy));
 
     let podman = member_running()
+        .ssh_output(output(0, "1\n")) // the native instance holds the database
         .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
         .ssh_output(output(0, ""));
     copy_database(&podman, &copy, &silent_emitter())

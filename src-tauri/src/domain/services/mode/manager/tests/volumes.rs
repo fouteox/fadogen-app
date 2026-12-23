@@ -49,6 +49,7 @@ async fn a_volume_recreated_since_its_copy_never_comes_back_over_the_native_data
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "recreated", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(saved()) // the member is saved
         .ssh_output(ok_ssh()); // the native data is loaded into it
     gesture(

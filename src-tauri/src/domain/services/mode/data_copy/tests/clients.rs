@@ -46,6 +46,15 @@ impl FakeClients {
         Self { dir }
     }
 
+    /// Has `program` run `body` in place of what it does by default.
+    pub(super) fn replace(&self, program: &str, body: &str) {
+        crate::shared::test_exec::write_executable(
+            &self.dir.path().join("bin").join(program),
+            &format!("#!/bin/sh\n{body}\n"),
+            0o755,
+        );
+    }
+
     /// Runs `script`, as rendered, by a real shell from the fakes' own
     /// directory.
     pub(super) async fn run(&self, script: &str) -> std::process::Output {

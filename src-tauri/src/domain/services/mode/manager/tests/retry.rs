@@ -90,6 +90,7 @@ async fn the_gesture_after_a_failed_copy_copies_again(pool: SqlitePool) {
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "retried", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(crate::infra::podman::CommandOutput {
             code: Some(0),
             stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -116,7 +117,7 @@ async fn the_gesture_after_a_failed_copy_copies_again(pool: SqlitePool) {
     .await
     .expect("the retry succeeds");
 
-    assert_eq!(podman.calls().len(), 11);
+    assert_eq!(podman.calls().len(), 12);
     assert!(
         std::fs::read_dir(&unit_paths.data_backup_dir)
             .is_ok_and(|mut entries| entries.next().is_none()),
@@ -148,6 +149,7 @@ async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces(
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&project.id, "broken", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(crate::infra::podman::CommandOutput {
             code: Some(0),
             stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -183,7 +185,7 @@ async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces(
     .expect_err("the copy's failure surfaces");
     assert!(failure.to_string().contains("copied"), "{failure}");
 
-    assert_eq!(podman.calls().len(), 12);
+    assert_eq!(podman.calls().len(), 13);
     assert_eq!(
         project_mode(&pool, &project.id).await.unwrap(),
         DevMode::Container
@@ -191,5 +193,5 @@ async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces(
     // Save, empty, reload, THEN render: the proxy follows a gesture
     // whose copy is settled, failure included (ADR 0025).
     assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
-    assert_eq!(steps.calls_before_the_proxy, Some(12));
+    assert_eq!(steps.calls_before_the_proxy, Some(13));
 }

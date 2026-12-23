@@ -117,6 +117,7 @@ pub(super) async fn copy_scripts_of_entering(
         .ssh_output(ok_ssh()) // the identity SQL
         .ssh_output(volumes_created(&alpha.id, "copied", &["mariadb12"])) // the volume the copy will land in is witnessed
         .ssh_output(active()) // the copy reads the member it runs in
+        .ssh_output(ok_ssh()) // the native instance holds the database
         .ssh_output(crate::infra::podman::CommandOutput {
             code: Some(0),
             stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -144,9 +145,10 @@ pub(super) async fn copy_scripts_of_entering(
     .expect("the gesture succeeds");
 
     let calls = podman.calls();
-    // The read of the member the copy runs in precedes its scripts.
-    assert_eq!(calls.len(), 11, "{calls:?}");
-    calls[9..]
+    // The read of the member the copy runs in and the probe of the native
+    // instance precede its phases.
+    assert_eq!(calls.len(), 12, "{calls:?}");
+    calls[10..]
         .iter()
         .map(|call| match call {
             PodmanCall::Ssh {

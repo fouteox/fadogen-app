@@ -218,7 +218,7 @@ pub async fn copy_cache(
     podman: &impl PodmanPort,
     copy: &CacheCopy<'_>,
     emitter: &EventEmitter,
-) -> Result<()> {
+) -> Result<data_copy::Crossing> {
     // A cache has nothing to probe before its copy: every key crosses.
     data_copy::run_member_copy(
         podman,

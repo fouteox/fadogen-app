@@ -42,19 +42,9 @@ source_dump() { dump_options source_side \"$MYSQLDUMP\"; }"
     }
 }
 
-/// One phase of the mysql family. Every SQL payload is a variable, handed
-/// whole to the client by `printf`: the database name comes from the
-/// project's `.env`, which the developer does not always write themselves,
-/// and the member reaches the shared native instance as a passwordless
-/// superuser, so a name read as code would reach every other project's
-/// data.
-pub(super) fn mysql_script(
-    copy: &DataCopy<'_>,
-    phase: Phase,
-    backup: Option<&str>,
-) -> Result<Script> {
+/// The variables and functions every script of the mysql family starts with.
+fn mysql_frame(copy: &DataCopy<'_>) -> Result<Script> {
     let engine = copy.member.engine;
-    let quoted = mysql_identifier(copy.member.database);
     let mut script = copy_variables(copy)?;
     script
         .var("DB_ADMIN_PASSWORD", copy.member.administrator_password)?
@@ -67,6 +57,45 @@ pub(super) fn mysql_script(
         .line(sides(copy.direction))
         .line(mysql_dumps(engine))
         .line("target_load() { target_side \"$MYSQL\"; }");
+    Ok(script)
+}
+
+/// The probe a copy into the container runs before it saves the target:
+/// whether the native instance holds the project's database. The name is a
+/// literal whatever it carries, the session reading no backslash as an
+/// escape.
+pub(super) fn mysql_database_probe(copy: &DataCopy<'_>) -> Result<Script> {
+    let mut script = mysql_frame(copy)?;
+    script
+        .var(
+            "HOLDS_SQL",
+            format!(
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';\nSELECT 1 FROM \
+                 information_schema.schemata WHERE schema_name = {};\n",
+                database::literal(copy.member.database)
+            ),
+        )?
+        .line(
+            "source_holds() { printf '%s' \"$HOLDS_SQL\" | source_side \"$MYSQL\" --batch --skip-column-names; }",
+        )
+        .line("wait_for source_ready")
+        .line(SOURCE_PRESENCE);
+    Ok(script)
+}
+
+/// One phase of the mysql family. Every SQL payload is a variable, handed
+/// whole to the client by `printf`: the database name comes from the
+/// project's `.env`, which the developer does not always write themselves,
+/// and the member reaches the shared native instance as a passwordless
+/// superuser, so a name read as code would reach every other project's
+/// data.
+pub(super) fn mysql_script(
+    copy: &DataCopy<'_>,
+    phase: Phase,
+    backup: Option<&str>,
+) -> Result<Script> {
+    let quoted = mysql_identifier(copy.member.database);
+    let mut script = mysql_frame(copy)?;
     match phase {
         // A target with no database yet, a freshly installed native
         // instance, is saved as an empty one rather than refusing the
