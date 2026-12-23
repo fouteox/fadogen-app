@@ -1,3 +1,5 @@
 # Provisioning VPS par Ansible exécuté sur la cible
 
 Ansible n'a pas de control node natif sur Windows (dépend de `fork()` POSIX) : le modèle « control node local » du Fadogen Swift, qui embarquait Python et Ansible dans le `.app`, est abandonné. Depuis Rust, l'app SSH dans la cible (russh, une seule connexion multi-canaux), y installe `uv` puis `ansible-core`, pousse les playbooks en SFTP et lance `ansible-playbook -i 'localhost,' -c local`. Même chemin de code sur les trois OS, bundle allégé d'environ 150 Mo, robuste aux coupures réseau, et plus aucun aller-retour réseau par tâche. Le prix accepté : la cible doit avoir accès à internet (installeur uv, PyPI, Galaxy, apt) et un runtime Python s'installe sur chaque serveur provisionné.
+
+La coupure couverte est aussi celle du run lui-même. Le blob enregistre l'identité qui ouvre l'hôte avant l'étape qui la change, et un run repris après la preuve de l'accès `admin` passe par cette identité : l'accès initial peut avoir été fermé par le durcissement.

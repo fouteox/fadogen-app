@@ -86,7 +86,10 @@ impl IntegrationService {
             .map_err(error::from_team_error)
     }
 
-    /// Deletes an integration and handles linked servers atomically in a single blob mutation.
+    /// Deletes an integration and handles linked servers atomically in a single blob
+    /// mutation. Refused while a server is reached through a tunnel of the
+    /// integration: nothing else could rotate that tunnel, withdraw its sites or
+    /// remove it at Cloudflare.
     pub async fn delete_integration(
         &self,
         team_id: &str,
@@ -104,6 +107,13 @@ impl IntegrationService {
         let ((), blob_update) = self
             .team_service
             .mutate_as_admin(team_id, move |payload, _| {
+                if payload.servers.iter().any(|s| s.tunnel_belongs_to(&iid)) {
+                    return Err(TeamError::InvalidInput(
+                        "Delete the servers reached through a tunnel of this integration first"
+                            .to_string(),
+                    ));
+                }
+
                 // Handle linked servers
                 match server_strategy {
                     ServerStrategy::Delete => {

@@ -2,7 +2,7 @@ use super::*;
 use crate::domain::identity::service::derive_public_key;
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::teams::crypto;
-use crate::domain::teams::model::{Server, ServerTunnel};
+use crate::domain::teams::model::{HostAccess, Server, ServerTunnel};
 use sqlx::sqlite::SqlitePoolOptions;
 
 /// Spins up a fresh on-disk SQLite team, returning the temp dir (kept alive so
@@ -57,10 +57,12 @@ fn tunneled_server(
         provider_ssh_key_id: None,
         username: Some("root".to_string()),
         port: Some(22),
+        sshd_port: 22,
         password: None,
         sudo_password: None,
         initial_private_key: None,
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: provisioned.then(|| "deploy".to_string()),
         managed_private_key: Some("PRIV".to_string()),
         managed_public_key: Some("PUB".to_string()),
@@ -125,10 +127,12 @@ fn cloud_server(id: &str, rotated_generation: u64, ip: &str) -> Server {
         provider_ssh_key_id: Some("key-1".to_string()),
         username: Some("root".to_string()),
         port: Some(22),
+        sshd_port: 22,
         password: None,
         sudo_password: None,
         initial_private_key: Some(format!("BOOTSTRAP-{id}")),
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: None,
         managed_private_key: Some("PRIV".to_string()),
         managed_public_key: Some("PUB".to_string()),

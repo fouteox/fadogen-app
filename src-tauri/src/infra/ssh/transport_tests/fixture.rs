@@ -11,30 +11,30 @@ use tokio::net::TcpListener;
 use super::generate_ed25519_keypair;
 
 /// Files written through the test server's SFTP subsystem, keyed by path.
-pub(super) type SftpFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+pub(crate) type SftpFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
 /// Behavior of the in-process test server, shared across its connections.
 #[derive(Clone, Default)]
-pub(super) struct Behavior {
+pub(crate) struct Behavior {
     /// Password that authenticates; any other (or `None`) is rejected.
-    pub(super) accept_password: Option<String>,
+    pub(crate) accept_password: Option<String>,
     /// OpenSSH public key that authenticates (matched by SHA-256 fingerprint).
-    pub(super) accept_public_key: Option<String>,
+    pub(crate) accept_public_key: Option<String>,
     /// Bytes streamed to the channel in response to any exec request.
-    pub(super) exec_stdout: Vec<u8>,
+    pub(crate) exec_stdout: Vec<u8>,
     /// Exit status reported for any exec request.
-    pub(super) exec_exit_status: u32,
-    pub(super) exec_without_status: bool,
+    pub(crate) exec_exit_status: u32,
+    pub(crate) exec_without_status: bool,
     /// When set, the exec is terminated by this signal instead of exiting
     /// with `exec_exit_status` (mirrors a remote process killed by a signal).
-    pub(super) exec_exit_signal: Option<russh::Sig>,
+    pub(crate) exec_exit_signal: Option<russh::Sig>,
     /// In-memory filesystem backing the `sftp` subsystem.
-    pub(super) sftp_files: SftpFiles,
+    pub(crate) sftp_files: SftpFiles,
     /// When set, the server runs each exec for real, as a server whose
     /// login shell is `sh` would: `sh -c <command>`, fed the bytes the
     /// client sent once it sends EOF. The fields above that shape an
     /// answer are then ignored.
-    pub(super) run_locally: bool,
+    pub(crate) run_locally: bool,
 }
 
 struct TestHandler {
@@ -253,12 +253,12 @@ impl russh_sftp::server::Handler for MemoryFs {
     }
 }
 
-pub(super) async fn start_server(behavior: Behavior) -> u16 {
+pub(crate) async fn start_server(behavior: Behavior) -> u16 {
     start_server_pinned_host(behavior).await.0
 }
 
 /// Give each server a single host identity across all connections.
-pub(super) async fn start_server_pinned_host(behavior: Behavior) -> (u16, String) {
+pub(crate) async fn start_server_pinned_host(behavior: Behavior) -> (u16, String) {
     let host = generate_ed25519_keypair().expect("host key");
     let fingerprint = PublicKey::from_openssh(&host.public_openssh)
         .expect("parse host public key")

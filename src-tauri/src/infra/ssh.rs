@@ -374,4 +374,4 @@ mod tests {
 /// and rejection, exec exit-code propagation, and SFTP uploads, without any
 /// external host.
 #[cfg(test)]
-mod transport_tests;
+pub(crate) mod transport_tests;

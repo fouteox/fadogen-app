@@ -56,6 +56,10 @@ application SSH client; no SSH or HTTPS verification is disabled. The controller
 runs its guest commands as `admin`, whose password-less sudo reaches `root` and
 `deploy`.
 
+The bootstrap also turns password logins on, in the `sshd_config.d` file where
+cloud-init does it. Once the re-provisioning tests are over, the runner reads the
+methods sshd still offers and fails unless `publickey` is the only one.
+
 ## Scenarios
 
 - Real loopback QUIC/gossip replicates encrypted, signed team blobs between two
@@ -93,7 +97,7 @@ runs its guest commands as `admin`, whose password-less sudo reaches `root` and
   The other site continues serving. A deliberately wrong SSH pin is rejected.
 - The server is re-provisioned twice through the app's real admin runner. The
   first pass converges the hand-prepared VM. The second may change no task of
-  the `podman`, `rootless_network` and `firewall` roles, nor the task that
+  the `podman`, `rootless_network`, `firewall` and `sshd` roles, nor the task that
   protects deploy's home, which must end `deploy:deploy` in mode `0700`. Every
   task either pass changed is logged. The server has no tunnel, so the
   connector's own second pass is not covered.

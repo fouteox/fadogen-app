@@ -156,7 +156,7 @@ where
 
 /// The username to connect as for the bootstrap rotation: the server's initial
 /// username (always `root` for a cloud server, where the bootstrap key lives).
-fn root_username(server: &Server) -> String {
+pub(super) fn root_username(server: &Server) -> String {
     server
         .username
         .clone()
@@ -209,7 +209,7 @@ async fn verify_root_key(
 
 /// Extracts an OpenSSH public key's blob (the base64 field, e.g. `AAAA…`), the
 /// part that authenticates regardless of any trailing comment.
-fn key_blob(public_openssh: &str) -> Result<String> {
+pub(super) fn key_blob(public_openssh: &str) -> Result<String> {
     public_openssh
         .split_whitespace()
         .nth(1)

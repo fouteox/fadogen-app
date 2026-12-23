@@ -43,7 +43,7 @@ pub struct SecretFile {
 /// Connects to an already-provisioned `server` as the `admin` user, directly by
 /// key, or through the Cloudflare tunnel (`cloudflared access ssh`) when the
 /// public SSH port has been closed.
-async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
+pub(super) async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
     let admin_private = server
         .admin_private_key
         .as_deref()

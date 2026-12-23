@@ -922,6 +922,7 @@
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one": "L'intégration {{name}} a {{count}} serveur lié. Que souhaitez-vous faire ?",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_many": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
+  "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.": "L'intégration {{name}} gère le tunnel par lequel ces serveurs sont joints. Supprimez-les d'abord.",
   "The admin accepted my code": "L'admin a accepté mon code",
   "The application server is listening.": "Le serveur de l’application est à l’écoute.",
   "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.": "Le bucket que nomme AWS_BUCKET doit exister : créez-le avec le bouton Créer un bucket de cette page, pendant que Garage tourne.",

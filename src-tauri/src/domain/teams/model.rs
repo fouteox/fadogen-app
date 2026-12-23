@@ -364,6 +364,29 @@ impl ServerTunnel {
     }
 }
 
+/// The access the app holds on a host whose provisioning has not completed, which
+/// decides the identity a new run or a key rotation connects with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum HostAccess {
+    /// No key of the app is on the host: only the initial credentials open it.
+    #[default]
+    Initial,
+    /// A run may have authorized the managed and admin keys. The initial
+    /// credentials still open the host, which is not hardened.
+    KeysDeployed,
+    /// The `admin` identity was proven to open the host, through the tunnel when
+    /// there is one. Hardening may have closed the initial access since.
+    Admin,
+}
+
+/// The port a host's sshd listens on unless told otherwise.
+pub const DEFAULT_SSH_PORT: u16 = 22;
+
+fn default_ssh_port() -> u16 {
+    DEFAULT_SSH_PORT
+}
+
 /// A deployed server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -392,8 +415,13 @@ pub struct Server {
     // --- Initial access (the FIRST connection only; bootstrap of provisioning) ---
     /// Username for the initial connection (root for cloud, user-chosen for manual).
     pub username: Option<String>,
-    /// SSH port.
+    /// SSH port this app connects to. A router in front of the host may forward it
+    /// to another one, [`Self::sshd_port`].
     pub port: Option<u16>,
+    /// Port sshd listens on, on the host itself: the one hardening keeps, the
+    /// firewall opens and the tunnel targets.
+    #[serde(default = "default_ssh_port")]
+    pub sshd_port: u16,
     /// Password for the initial connection (BLOB ONLY; cleared once provisioned).
     pub password: Option<String>,
     /// Sudo password (BLOB ONLY).
@@ -405,6 +433,9 @@ pub struct Server {
     /// initial connection of a manual server. Selects which agent key signs;
     /// the private key stays in the agent. Cleared once provisioned.
     pub initial_agent_public_key: Option<String>,
+    /// The access held on the host until provisioning completes.
+    #[serde(default)]
+    pub host_access: HostAccess,
     // --- Managed access (ALL connections after provisioning; app-owned) ---
     /// User the app manages post-provisioning (the created `deploy` user, or the
     /// existing non-root user). `Some` exactly when provisioning has completed.
@@ -489,10 +520,30 @@ impl Server {
         self.managed_username.is_some()
     }
 
+    /// Whether the `admin` identity opens the host: what a run or a rotation
+    /// connects with, the initial access being possibly closed.
+    pub fn has_admin_access(&self) -> bool {
+        self.is_provisioned() || self.host_access == HostAccess::Admin
+    }
+
+    /// Whether the managed and admin keys may be authorized on the host, so that
+    /// replacing them in the blob alone would leave the old ones working.
+    pub fn has_deployed_keys(&self) -> bool {
+        self.is_provisioned() || self.host_access != HostAccess::Initial
+    }
+
     /// Whether this server's SSH keys are still exposed at team generation
     /// `team_gen` (a removed member could hold keys not yet rotated past it).
     pub fn is_exposed(&self, team_gen: u64) -> bool {
         self.rotated_generation < team_gen
+    }
+
+    /// Whether the credentials of the integration `integration_id` manage the tunnel
+    /// this server is reached through, created or still to be.
+    pub fn tunnel_belongs_to(&self, integration_id: &str) -> bool {
+        self.tunnel
+            .as_ref()
+            .is_some_and(|tunnel| tunnel.integration_id == integration_id)
     }
 
     /// Whether a Cloudflare tunnel has been materialized (its connector token
@@ -629,10 +680,12 @@ mod tests {
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),
+            sshd_port: 22,
             password: None,
             sudo_password: None,
             initial_private_key: None,
             initial_agent_public_key: None,
+            host_access: HostAccess::Initial,
             managed_username: provisioned.then(|| "deploy".to_string()),
             managed_private_key: Some("PRIV".to_string()),
             managed_public_key: Some("PUB".to_string()),

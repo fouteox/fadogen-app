@@ -121,7 +121,7 @@ pub async fn link_http_site(
             .tunneled_site_hostnames(&team_id, &server_id)
             .await?;
         site.validate()?;
-        cloudflare::route_site(&creds, tunnel, &site.domain, &others).await?;
+        cloudflare::route_site(&creds, tunnel, server.sshd_port, &site.domain, &others).await?;
     }
     let (site, update) = sites(&state)?
         .link(&team_id, &server_id, site, environment, project.name, dns01)
@@ -206,7 +206,14 @@ pub async fn remove_http_site(
             let others = servers
                 .tunneled_site_hostnames(&team_id, &server_id)
                 .await?;
-            cloudflare::unroute_site(&creds, tunnel, &site.configuration.domain, &others).await?;
+            cloudflare::unroute_site(
+                &creds,
+                tunnel,
+                server.sshd_port,
+                &site.configuration.domain,
+                &others,
+            )
+            .await?;
         }
         let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
         return requested.and(broadcast_and_notify(&state, &team_id, Some(update)).await);

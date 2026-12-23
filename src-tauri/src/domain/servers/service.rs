@@ -10,7 +10,7 @@ use crate::domain::integrations::providers::cloudflare::{self, CloudflareZone};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::provisioning::key_rotation::RotatedKeys;
 use crate::domain::teams::envelope::TeamPayload;
-use crate::domain::teams::model::{Server, ServerStatus};
+use crate::domain::teams::model::{HostAccess, Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
 mod creation;

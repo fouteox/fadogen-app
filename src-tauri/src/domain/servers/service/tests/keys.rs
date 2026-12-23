@@ -170,3 +170,68 @@ async fn persist_rotated_keys_anchors_old_keys_then_settle_clears_them() {
         "the admin purge anchor is cleared on settle"
     );
 }
+
+/// A server cut on the way is listed until its host is rid of the keys. Fresh ones
+/// then take their place, and settle a server nothing else of which is live: a cloud
+/// server still has its bootstrap key to rotate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_keys_of_an_unfinished_host_are_replaced_once_they_left_it() {
+    let (_dir, pool, team_id, secret) = setup().await;
+    let team = TeamService::with_key(pool.clone(), secret.clone());
+    let service = ServerService::new(TeamService::with_key(pool, secret));
+    team.mutate_as_admin(&team_id, |p, _| {
+        let mut custom = cloud_server("custom", 0, "203.0.113.5");
+        custom.initial_private_key = None;
+        p.servers = vec![custom, cloud_server("cloud", 0, "203.0.113.6")];
+        for server in &mut p.servers {
+            server.host_access = HostAccess::KeysDeployed;
+        }
+        p.rotation_generation = 1;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let mut listed = service.servers_needing_rotation(&team_id).await.unwrap();
+    listed.sort();
+    assert_eq!(listed, ["cloud", "custom"]);
+
+    for (id, settled) in [("custom", true), ("cloud", false)] {
+        service.replace_retired_keys(&team_id, id).await.unwrap();
+        let server = service.get_server(&team_id, id).await.unwrap();
+        assert_eq!(server.host_access, HostAccess::Initial);
+        assert_ne!(server.admin_public_key.as_deref(), Some("ADMINPUB"));
+        assert_ne!(server.managed_public_key.as_deref(), Some("PUB"));
+        assert_eq!(server.is_exposed(1), !settled, "{id}");
+    }
+    assert_eq!(
+        service.servers_needing_rotation(&team_id).await.unwrap(),
+        ["cloud"]
+    );
+}
+
+/// `admin` opens the server whatever cut its first run, so its bootstrap key goes
+/// for good once the host refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_bootstrap_key_leaves_the_blob_with_its_purge_anchor() {
+    let (_dir, pool, team_id, secret) = setup().await;
+    let team = TeamService::with_key(pool.clone(), secret.clone());
+    let service = ServerService::new(TeamService::with_key(pool, secret));
+    team.mutate_as_admin(&team_id, |p, _| {
+        let mut cloud = cloud_server("cloud", 0, "203.0.113.6");
+        cloud.host_access = HostAccess::Admin;
+        cloud.previous_initial_public = Some("ssh-ed25519 OLD".to_string());
+        p.servers.push(cloud);
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    service
+        .forget_bootstrap_key(&team_id, "cloud")
+        .await
+        .unwrap();
+
+    let server = service.get_server(&team_id, "cloud").await.unwrap();
+    assert!(!server.has_exposed_bootstrap() && server.previous_initial_public.is_none());
+    assert!(server.has_admin_access());
+}

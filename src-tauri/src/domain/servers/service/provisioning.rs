@@ -86,6 +86,19 @@ impl ServerService {
         .await
     }
 
+    /// Records the access the app holds on the host of a server being provisioned.
+    pub async fn set_host_access(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        access: HostAccess,
+    ) -> Result<BlobUpdate> {
+        self.update_server(team_id, server_id, move |server| {
+            server.host_access = access;
+        })
+        .await
+    }
+
     /// Records that a DNS-01 token for `credential` is deposited on the
     /// server, once: registering it again after a token replacement leaves the
     /// list as is.

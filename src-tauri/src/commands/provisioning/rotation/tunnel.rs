@@ -142,6 +142,7 @@ where
                         &server.name,
                         target_generation,
                         &ssh_hostname,
+                        server.sshd_port,
                         &site_hostnames,
                     )
                     .await?,

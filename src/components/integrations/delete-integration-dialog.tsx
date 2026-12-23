@@ -64,6 +64,7 @@ export function DeleteIntegrationDialog({
 
   const linkedServers = servers.data ?? [];
   const hasServers = linkedServers.length > 0;
+  const tunneled = linkedServers.some((server) => server.tunnel?.integrationId === integrationId);
   const ready = servers.isSuccess && !checking;
 
   return (
@@ -76,14 +77,19 @@ export function DeleteIntegrationDialog({
               ? t("Checking for linked servers...")
               : servers.isError
                 ? integrationName
-                : hasServers
+                : tunneled
                   ? t(
-                      "The {{name}} integration has {{count}} linked server(s). What would you like to do?",
-                      { name: integrationName, count: linkedServers.length },
+                      "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.",
+                      { name: integrationName },
                     )
-                  : t("Are you sure you want to remove the {{name}} integration?", {
-                      name: integrationName,
-                    })}
+                  : hasServers
+                    ? t(
+                        "The {{name}} integration has {{count}} linked server(s). What would you like to do?",
+                        { name: integrationName, count: linkedServers.length },
+                      )
+                    : t("Are you sure you want to remove the {{name}} integration?", {
+                        name: integrationName,
+                      })}
           </DialogDescription>
         </DialogHeader>
 
@@ -104,7 +110,7 @@ export function DeleteIntegrationDialog({
           {servers.isError && !checking && (
             <Button onClick={() => void servers.refetch()}>{t("Retry")}</Button>
           )}
-          {ready && hasServers && (
+          {ready && hasServers && !tunneled && (
             <Button
               className="h-auto min-h-9 whitespace-normal"
               variant="outline"
@@ -116,7 +122,7 @@ export function DeleteIntegrationDialog({
                 : t("Delete integration, keep servers")}
             </Button>
           )}
-          {ready && (
+          {ready && !tunneled && (
             <Button
               className="h-auto min-h-9 whitespace-normal"
               variant="destructive"

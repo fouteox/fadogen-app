@@ -229,7 +229,7 @@ pub async fn list_zones(creds: &IntegrationCredentials) -> Result<Vec<Cloudflare
 
 /// Sets up a Cloudflare tunnel for SSH access to a server plus a proxied CNAME
 /// pointing at it, returning the ids/token to persist. Creates the tunnel,
-/// points its ingress at the host sshd (see [`SSH_INGRESS_SERVICE`]), fetches
+/// points its ingress at the host sshd (see [`ssh_ingress_service`]), fetches
 /// the connector token, then creates the DNS record, rolling the tunnel back
 /// if any step after creation fails, so a retry starts clean.
 pub async fn setup_tunnel_for_server(
@@ -238,6 +238,7 @@ pub async fn setup_tunnel_for_server(
     zone_id: &str,
     zone_name: &str,
     ssh_subdomain: &str,
+    sshd_port: u16,
 ) -> Result<TunnelSetup> {
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
@@ -248,7 +249,15 @@ pub async fn setup_tunnel_for_server(
 
     let ssh_hostname = format!("{ssh_subdomain}.{zone_name}");
     let result = async {
-        configure_ingress(&client, &account_id, &tunnel_id, &ssh_hostname, token).await?;
+        configure_ingress(
+            &client,
+            &account_id,
+            &tunnel_id,
+            &ssh_hostname,
+            sshd_port,
+            token,
+        )
+        .await?;
         let tunnel_token = get_tunnel_token(&client, &account_id, &tunnel_id, token).await?;
         ensure_no_dns_conflict(&client, zone_id, &ssh_hostname, token).await?;
         let cname_target = format!("{tunnel_id}.cfargotunnel.com");
@@ -288,6 +297,7 @@ pub async fn create_replacement_tunnel(
     server_name: &str,
     generation: u64,
     ssh_hostname: &str,
+    sshd_port: u16,
     site_hostnames: &[String],
 ) -> Result<ReplacementTunnel> {
     let token = creds.as_bearer_token()?;
@@ -306,8 +316,9 @@ pub async fn create_replacement_tunnel(
 
     let result = async {
         let ingress = merge_ingress(
-            &ssh_ingress_config(ssh_hostname),
+            &ssh_ingress_config(ssh_hostname, sshd_port),
             ssh_hostname,
+            sshd_port,
             site_hostnames,
         );
         put_ingress(&client, &account_id, &tunnel_id, &ingress, token).await?;
@@ -422,15 +433,17 @@ async fn create_tunnel(
 /// container itself, `host.containers.internal` reaches the host's sshd through
 /// pasta (the default since Podman 5.3, with sshd listening on all interfaces,
 /// as Debian ships it). Proven end to end by spike #15.
-const SSH_INGRESS_SERVICE: &str = "ssh://host.containers.internal:22";
+fn ssh_ingress_service(sshd_port: u16) -> String {
+    format!("ssh://host.containers.internal:{sshd_port}")
+}
 
 /// Builds the tunnel ingress configuration: the SSH hostname routed to the host
 /// sshd, closed by the mandatory catch-all 404 rule.
-fn ssh_ingress_config(ssh_hostname: &str) -> serde_json::Value {
+fn ssh_ingress_config(ssh_hostname: &str, sshd_port: u16) -> serde_json::Value {
     serde_json::json!({
         "config": {
             "ingress": [
-                { "hostname": ssh_hostname, "service": SSH_INGRESS_SERVICE },
+                { "hostname": ssh_hostname, "service": ssh_ingress_service(sshd_port) },
                 { "service": "http_status:404" }
             ]
         }
@@ -442,13 +455,14 @@ async fn configure_ingress(
     account_id: &str,
     tunnel_id: &str,
     ssh_hostname: &str,
+    sshd_port: u16,
     token: &str,
 ) -> Result<()> {
     put_ingress(
         client,
         account_id,
         tunnel_id,
-        &ssh_ingress_config(ssh_hostname),
+        &ssh_ingress_config(ssh_hostname, sshd_port),
         token,
     )
     .await
@@ -501,10 +515,12 @@ const SITE_INGRESS_SERVICE: &str = "http://host.containers.internal:10080";
 fn merge_ingress(
     current: &serde_json::Value,
     ssh_hostname: &str,
+    sshd_port: u16,
     sites: &[String],
 ) -> serde_json::Value {
-    let mut rules =
-        vec![serde_json::json!({ "hostname": ssh_hostname, "service": SSH_INGRESS_SERVICE })];
+    let mut rules = vec![
+        serde_json::json!({ "hostname": ssh_hostname, "service": ssh_ingress_service(sshd_port) }),
+    ];
     let kept = current["config"]["ingress"]
         .as_array()
         .into_iter()
@@ -535,6 +551,7 @@ fn merge_ingress(
 pub async fn route_site(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
+    sshd_port: u16,
     hostname: &str,
     others: &[String],
 ) -> Result<()> {
@@ -545,7 +562,7 @@ pub async fn route_site(
         .cloned()
         .collect();
     sites.push(hostname.to_string());
-    write_site_ingress(creds, tunnel, &sites).await?;
+    write_site_ingress(creds, tunnel, sshd_port, &sites).await?;
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
     let tunnel_id = materialized(tunnel)?;
@@ -570,6 +587,7 @@ pub async fn route_site(
 pub async fn unroute_site(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
+    sshd_port: u16,
     hostname: &str,
     others: &[String],
 ) -> Result<()> {
@@ -579,7 +597,7 @@ pub async fn unroute_site(
         .filter(|site| *site != hostname)
         .cloned()
         .collect();
-    write_site_ingress(creds, tunnel, &sites).await?;
+    write_site_ingress(creds, tunnel, sshd_port, &sites).await?;
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
     let target = format!("{}.cfargotunnel.com", materialized(tunnel)?);
@@ -623,6 +641,7 @@ pub async fn repoint_site_dns(
 async fn write_site_ingress(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
+    sshd_port: u16,
     sites: &[String],
 ) -> Result<()> {
     let token = creds.as_bearer_token()?;
@@ -630,7 +649,7 @@ async fn write_site_ingress(
     let account_id = first_account_id(&client, token).await?;
     let tunnel_id = materialized(tunnel)?;
     let current = get_ingress(&client, &account_id, tunnel_id, token).await?;
-    let merged = merge_ingress(&current, &tunnel.ssh_hostname(), sites);
+    let merged = merge_ingress(&current, &tunnel.ssh_hostname(), sshd_port, sites);
     put_ingress(&client, &account_id, tunnel_id, &merged, token).await
 }
 
@@ -859,16 +878,19 @@ fn tunnel_name_for_rotation(server_name: &str, generation: u64) -> String {
 mod tests {
     use super::*;
 
+    const SSH_SERVICE: &str = "ssh://host.containers.internal:2222";
+
     #[test]
     fn ingress_targets_the_host_sshd_through_the_container_boundary() {
         // The connector runs as a rootless container Unit on the server, where
         // `localhost` is the container itself, the ingress must aim at the host
-        // sshd via `host.containers.internal` (pasta's host alias, spike #15).
-        let config = ssh_ingress_config("ssh.example.com");
+        // sshd via `host.containers.internal` (pasta's host alias, spike #15), on
+        // the port it listens on.
+        let config = ssh_ingress_config("ssh.example.com", 2222);
         let rules = config["config"]["ingress"].as_array().unwrap();
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0]["hostname"], "ssh.example.com");
-        assert_eq!(rules[0]["service"], "ssh://host.containers.internal:22");
+        assert_eq!(rules[0]["service"], SSH_SERVICE);
         // The catch-all 404 must close the ingress list.
         assert_eq!(rules[1]["service"], "http_status:404");
         assert!(rules[1].get("hostname").is_none());
@@ -890,20 +912,26 @@ mod tests {
     #[test]
     fn a_site_route_keeps_ssh_first_and_the_catch_all_last() {
         let routed = merge_ingress(
-            &ssh_ingress_config("ssh.example.com"),
+            &ssh_ingress_config("ssh.example.com", 2222),
             "ssh.example.com",
+            2222,
             &sites(&["app.example.com"]),
         );
         assert_eq!(
             rules(&routed),
             [
-                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("ssh.example.com"), SSH_SERVICE),
                 (Some("app.example.com"), SITE_INGRESS_SERVICE),
                 (None, "http_status:404"),
             ]
         );
         // Writing the same sites again changes nothing.
-        let again = merge_ingress(&routed, "ssh.example.com", &sites(&["app.example.com"]));
+        let again = merge_ingress(
+            &routed,
+            "ssh.example.com",
+            2222,
+            &sites(&["app.example.com"]),
+        );
         assert_eq!(again, routed);
     }
 
@@ -919,9 +947,9 @@ mod tests {
                 { "service": "http_status:404" },
             ] } }),
         ] {
-            let merged = merge_ingress(&current, "ssh.example.com", &[]);
+            let merged = merge_ingress(&current, "ssh.example.com", 2222, &[]);
             let rules = rules(&merged);
-            assert_eq!(rules[0], (Some("ssh.example.com"), SSH_INGRESS_SERVICE));
+            assert_eq!(rules[0], (Some("ssh.example.com"), SSH_SERVICE));
             assert_eq!(*rules.last().unwrap(), (None, "http_status:404"));
             assert_eq!(
                 rules
@@ -936,14 +964,15 @@ mod tests {
     #[test]
     fn a_site_never_takes_the_ssh_hostname() {
         let merged = merge_ingress(
-            &ssh_ingress_config("ssh.example.com"),
+            &ssh_ingress_config("ssh.example.com", 2222),
             "ssh.example.com",
+            2222,
             &sites(&["ssh.example.com"]),
         );
         assert_eq!(
             rules(&merged),
             [
-                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("ssh.example.com"), SSH_SERVICE),
                 (None, "http_status:404"),
             ]
         );
@@ -968,7 +997,7 @@ mod tests {
         // holds restores it, withdraws a removed site, and keeps a rule this
         // app did not write.
         let current = serde_json::json!({ "config": { "ingress": [
-            { "hostname": "ssh.example.com", "service": SSH_INGRESS_SERVICE },
+            { "hostname": "ssh.example.com", "service": SSH_SERVICE },
             { "hostname": "gone.example.com", "service": SITE_INGRESS_SERVICE },
             { "hostname": "manual.example.com", "service": "http://localhost:3000" },
             { "hostname": "one.example.com", "service": SITE_INGRESS_SERVICE },
@@ -977,12 +1006,13 @@ mod tests {
         let merged = merge_ingress(
             &current,
             "ssh.example.com",
+            2222,
             &sites(&["one.example.com", "two.example.com"]),
         );
         assert_eq!(
             rules(&merged),
             [
-                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("ssh.example.com"), SSH_SERVICE),
                 (Some("manual.example.com"), "http://localhost:3000"),
                 (Some("one.example.com"), SITE_INGRESS_SERVICE),
                 (Some("two.example.com"), SITE_INGRESS_SERVICE),

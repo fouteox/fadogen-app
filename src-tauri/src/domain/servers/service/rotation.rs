@@ -1,9 +1,11 @@
 use super::*;
 use crate::domain::servers::providers::ServerCreator;
+use crate::infra::ssh::generate_ed25519_keypair;
 
 impl ServerService {
     /// Ids of servers still exposed at the current generation that a background
-    /// rotation task must (re)run for: every **provisioned** server (SSH keys +,
+    /// rotation task must (re)run for: every server whose host may hold the app's
+    /// keys, provisioned or cut on the way (SSH keys +,
     /// if tunneled, the connector token rotate over the network), an
     /// **unprovisioned server whose tunnel is materialized** (its live connector
     /// token must be torn down), and an **unprovisioned cloud server whose
@@ -26,7 +28,7 @@ impl ServerService {
             .filter(|s| {
                 s.is_exposed(generation)
                     && s.status != ServerStatus::Provisioning
-                    && (s.is_provisioned()
+                    && (s.has_deployed_keys()
                         || s.has_materialized_tunnel()
                         || (s.has_exposed_bootstrap() && !s.ip.is_empty()))
             })
@@ -131,6 +133,40 @@ impl ServerService {
             server.initial_private_key = Some(new_private_key);
             server.rotation_in_progress = true;
             server.rotation_error = None;
+        })
+        .await
+    }
+
+    /// Records that the managed and admin keys left a host the initial credentials
+    /// still open: fresh keypairs, which no host holds, take their place, and the
+    /// next provisioning deploys them. Settles the server when nothing else of it is
+    /// live, to the generation read under the same lock: no removed member saw the
+    /// fresh keys.
+    pub async fn replace_retired_keys(&self, team_id: &str, server_id: &str) -> Result<BlobUpdate> {
+        let managed = generate_ed25519_keypair()?;
+        let admin = generate_ed25519_keypair()?;
+        self.mutate_server(team_id, server_id, move |server, generation| {
+            server.managed_private_key = Some(managed.private_openssh);
+            server.managed_public_key = Some(managed.public_openssh);
+            server.admin_private_key = Some(admin.private_openssh);
+            server.admin_public_key = Some(admin.public_openssh);
+            server.host_access = HostAccess::Initial;
+            if !server.has_materialized_tunnel() && !server.has_exposed_bootstrap() {
+                server.rotated_generation = server.rotated_generation.max(generation);
+                server.rotation_in_progress = false;
+                server.rotation_error = None;
+            }
+        })
+        .await
+        .map(|(_, update)| update)
+    }
+
+    /// Drops the bootstrap key of a server that `admin` opens, once the host no
+    /// longer authorizes it.
+    pub async fn forget_bootstrap_key(&self, team_id: &str, server_id: &str) -> Result<BlobUpdate> {
+        self.update_server(team_id, server_id, |server| {
+            server.initial_private_key = None;
+            server.previous_initial_public = None;
         })
         .await
     }

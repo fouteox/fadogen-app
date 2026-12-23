@@ -5,7 +5,7 @@ mod merge;
 mod records;
 mod sites;
 use crate::domain::integrations::model::IntegrationType;
-use crate::domain::teams::model::{ServerStatus, TeamRole};
+use crate::domain::teams::model::{HostAccess, ServerStatus, TeamRole};
 
 fn member(pk: &str, role: TeamRole) -> TeamMember {
     TeamMember {
@@ -30,10 +30,12 @@ fn server(id: &str, name: &str) -> Server {
         provider_ssh_key_id: None,
         username: Some("root".to_string()),
         port: Some(22),
+        sshd_port: 22,
         password: None,
         sudo_password: Some("s3cret".to_string()),
         initial_private_key: None,
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: Some("deploy".to_string()),
         managed_private_key: Some("PRIV".to_string()),
         managed_public_key: Some("PUB".to_string()),

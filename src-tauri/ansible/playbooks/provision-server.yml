@@ -13,8 +13,9 @@
     # installed anymore (the Docker SDK left with the Docker stack).
     pip_install_packages: []
 
-    # geerlingguy.security configuration
-    security_ssh_port: 22
+    # geerlingguy.security configuration. The port is the one sshd listens on
+    # already: the app reached it there, through a forwarding router or not.
+    security_ssh_port: "{{ fadogen_sshd_port }}"
     security_ssh_password_authentication: "no"
     # Root SSH fully disabled (CIS-strict). The deploy account's only
     # capabilities are rootless Podman and its own systemd user instance, no
@@ -58,6 +59,7 @@
   roles:
     - role: geerlingguy.pip
     - role: geerlingguy.security
+    - role: sshd
     - role: geerlingguy.ntp
     - role: firewall
     - role: podman

@@ -48,6 +48,7 @@ fn unprovisioned_server(id: &str) -> crate::domain::teams::model::Server {
         provider_ssh_key_id: None,
         username: Some("root".to_string()),
         port: Some(22),
+        sshd_port: 22,
         // A manual server (no provider): agent/password auth, never a stored
         // bootstrap key, so the merge-time reconcile regenerates its in-blob
         // keypairs AND settles it (nothing is deployed on a host to rotate over
@@ -56,6 +57,7 @@ fn unprovisioned_server(id: &str) -> crate::domain::teams::model::Server {
         sudo_password: None,
         initial_private_key: None,
         initial_agent_public_key: None,
+        host_access: HostAccess::Initial,
         managed_username: None,
         managed_private_key: Some("MPRIV".to_string()),
         managed_public_key: Some("MPUB".to_string()),

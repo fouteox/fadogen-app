@@ -941,6 +941,7 @@ export default interface Resources {
     "The zone {{zone}} is served by unrecognized nameservers: {{nameservers}}": "The zone {{zone}} is served by unrecognized nameservers: {{nameservers}}",
     "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one",
     "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other",
+    "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.": "The {{name}} integration manages the tunnel these servers are reached through. Delete them first.",
     "These servers' SSH keys and Cloudflare tunnel tokens are rotated automatically in the background.": "These servers' SSH keys and Cloudflare tunnel tokens are rotated automatically in the background.",
     "This deployment path requires a provisioned server.": "This deployment path requires a provisioned server.",
     "This domain is already linked on this server.": "This domain is already linked on this server.",

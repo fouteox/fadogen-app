@@ -20,11 +20,11 @@ where
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
-        match known_hosts::connect_with_tofu(pool, &server.id, initial_config(server)?).await {
+        match connect_initial(pool, server).await {
             Ok(ssh) => return Ok(ssh),
             Err(e) => {
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(e.into());
+                    return Err(e);
                 }
                 on_event(ProvisioningEvent::Progress(format!(
                     "Server not ready yet, retrying SSH connection (attempt {attempt})…"
@@ -41,6 +41,16 @@ where
             }
         }
     }
+}
+
+/// Opens one connection with the server's initial credentials.
+pub(in crate::domain::servers::provisioning) async fn connect_initial(
+    pool: &SqlitePool,
+    server: &Server,
+) -> Result<SshClient> {
+    known_hosts::connect_with_tofu(pool, &server.id, initial_config(server)?)
+        .await
+        .map_err(ServerError::from)
 }
 
 /// Writes `password` to the 0600 become-password file over SFTP (no argv
@@ -208,8 +218,9 @@ pub(super) fn select_auth(
 /// Validates that a custom server is usable **before** it is persisted:
 /// reachable over SSH, the initial credentials authenticate, and root access is
 /// available. Mirrors the legacy app's connection test at add time so a server
-/// with bad credentials never lands in the UI.
-pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> {
+/// with bad credentials never lands in the UI. Returns the port sshd listens on
+/// there, which a router in front of the host may make differ from the given one.
+pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<u16> {
     let auth = select_auth(
         params.agent_public_key.as_deref(),
         None,
@@ -232,9 +243,29 @@ pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> 
     };
 
     let ssh = SshClient::connect(config).await?;
-    let result = verify_root_access(&ssh, params.sudo_password.as_deref()).await;
+    let result = async {
+        verify_root_access(&ssh, params.sudo_password.as_deref()).await?;
+        listening_port(&ssh).await
+    }
+    .await;
     let _ = ssh.disconnect().await;
     result
+}
+
+/// The port of the host that this session reached: the last field of the
+/// `SSH_CONNECTION` sshd gives every session, client address and port first.
+pub(super) async fn listening_port(ssh: &SshClient) -> Result<u16> {
+    let output = ssh
+        .exec(&Script::from_code("printf '%s\\n' \"$SSH_CONNECTION\""))
+        .await?;
+    output
+        .stdout
+        .split_whitespace()
+        .nth(3)
+        .and_then(|port| port.parse().ok())
+        .ok_or_else(|| {
+            InfraError::Ssh("could not read the port sshd listens on".to_string()).into()
+        })
 }
 
 /// Confirms root is reachable: directly, via passwordless sudo, or via the

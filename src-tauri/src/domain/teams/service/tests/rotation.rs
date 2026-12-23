@@ -36,6 +36,31 @@ fn removal_advances_generation_and_handles_servers() {
     );
 }
 
+/// A run that was cut on the way may have authorized the keys on the host. The
+/// blob keeps them, and the server stays exposed, until they are removed there:
+/// replacing them in the blob alone would forget which ones a removed member holds.
+#[test]
+fn removal_keeps_the_keys_a_host_may_hold_until_they_leave_it() {
+    for access in [HostAccess::KeysDeployed, HostAccess::Admin] {
+        let mut custom = server("custom", false, 0);
+        custom.password = Some("pw".to_string());
+        let mut cloud = server("cloud", false, 0);
+        cloud.initial_private_key = Some("BOOTSTRAP".to_string());
+        let mut p = payload(vec![]);
+        p.servers = vec![custom, cloud];
+        for server in &mut p.servers {
+            server.status = ServerStatus::Failed;
+            server.host_access = access;
+        }
+        let before = p.servers.clone();
+
+        TeamService::record_member_removal(&mut p).unwrap();
+
+        assert_eq!(p.servers, before, "{access:?}");
+        assert!(p.servers.iter().all(|s| s.is_exposed(1)), "{access:?}");
+    }
+}
+
 /// A NEW removal re-exposes an already-settled credential: the generation only
 /// ever grows, so a freshly-rotated (`Done`) credential a removed member may
 /// have synced is rotated again, there is no LWW "re-flag" that can no-op.

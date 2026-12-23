@@ -31,6 +31,7 @@ impl ServerService {
             &tunnel.zone_id,
             &tunnel.zone_name,
             &tunnel.ssh_subdomain,
+            server.sshd_port,
         )
         .await?;
 

@@ -1,4 +1,6 @@
 use super::*;
+use crate::infra::ssh::transport_tests::fixture::{Behavior, start_server};
+use crate::infra::ssh::{generate_ed25519_keypair, public_key_from_private};
 
 #[test]
 fn select_auth_prefers_agent() {
@@ -63,9 +65,11 @@ fn first_run_steps_without_tunnel_validate_users_then_harden() {
     assert_eq!(
         first_run_steps(false),
         vec![
+            FirstRunStep::RecordDeployedKeys,
             FirstRunStep::RunPrepare,
             FirstRunStep::ValidateDeploy,
             FirstRunStep::ValidateAdmin,
+            FirstRunStep::RecordAdminAccess,
             FirstRunStep::Harden,
         ]
     );
@@ -76,11 +80,13 @@ fn first_run_steps_with_tunnel_insert_install_and_verify_before_harden() {
     assert_eq!(
         first_run_steps(true),
         vec![
+            FirstRunStep::RecordDeployedKeys,
             FirstRunStep::RunPrepare,
             FirstRunStep::ValidateDeploy,
             FirstRunStep::ValidateAdmin,
             FirstRunStep::InstallTunnelConnector,
             FirstRunStep::VerifyTunnel,
+            FirstRunStep::RecordAdminAccess,
             FirstRunStep::Harden,
         ]
     );
@@ -114,6 +120,10 @@ fn first_run_hardening_is_always_last_so_a_failed_check_never_locks_out() {
             position(&steps, FirstRunStep::ValidateAdmin) < harden,
             "admin reachability is verified before hardening"
         );
+
+        // A cut during a playbook finds its effect already announced.
+        assert_eq!(steps[0], FirstRunStep::RecordDeployedKeys);
+        assert_eq!(steps[harden - 1], FirstRunStep::RecordAdminAccess);
 
         if has_tunnel {
             let install = position(&steps, FirstRunStep::InstallTunnelConnector);
@@ -174,11 +184,12 @@ fn cloudflared_image_tag_is_pinned() {
 
 #[test]
 fn provisioning_vars_sets_users_and_keys_with_no_tunnel_by_default() {
-    let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", None);
+    let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", 2222, None);
     assert_eq!(vars.get("fadogen_target_user").unwrap(), MANAGED_USER);
     assert_eq!(vars.get("fadogen_admin_user").unwrap(), ADMIN_USER);
     assert_eq!(vars.get("fadogen_ssh_public_key").unwrap(), "MANAGED_PUB");
     assert_eq!(vars.get("fadogen_admin_public_key").unwrap(), "ADMIN_PUB");
+    assert_eq!(vars.get("fadogen_sshd_port").unwrap(), "2222");
     assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "false");
     // No tunnel → no connector variables. The Docker-era variables must
     // never come back: no playbook consumes them anymore.
@@ -199,7 +210,7 @@ fn provisioning_vars_sets_users_and_keys_with_no_tunnel_by_default() {
 #[test]
 fn provisioning_vars_exposes_connector_variables_when_tunnel_present() {
     let tunnel = sample_tunnel();
-    let vars = provisioning_vars("MP", "AP", Some(&tunnel));
+    let vars = provisioning_vars("MP", "AP", 22, Some(&tunnel));
     assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "true");
     assert_eq!(vars.get("tunnel_id").unwrap(), "tid");
     assert_eq!(vars.get("tunnel_token").unwrap(), "ttok");
@@ -213,4 +224,103 @@ fn provisioning_vars_exposes_connector_variables_when_tunnel_present() {
     // The synchronous start path is the default: the deferred-restart flag is
     // a re-provisioning concern, added by `reprovision` alone.
     assert!(!vars.contains_key("cloudflared_deferred_restart"));
+}
+
+/// A server cut before the end of its first run, listening on `port`.
+fn unfinished_server(host_access: HostAccess) -> Server {
+    let [bootstrap, managed, admin] = std::array::from_fn(|_| generate_ed25519_keypair().unwrap());
+    let mut server: Server = serde_json::from_value(serde_json::json!({
+        "id": "web",
+        "name": "web",
+        "ip": "127.0.0.1",
+        "status": "failed",
+        "username": "root",
+        "createdAt": "2025-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    server.host_access = host_access;
+    server.initial_private_key = Some(bootstrap.private_openssh);
+    server.managed_private_key = Some(managed.private_openssh);
+    server.managed_public_key = Some(managed.public_openssh);
+    server.admin_private_key = Some(admin.private_openssh);
+    server.admin_public_key = Some(admin.public_openssh);
+    server
+}
+
+/// Hardening may have closed the initial access of a server `admin` opens, and has
+/// not touched that of the others: a run only ever tries the identity that is sure to
+/// open the host. Every remote command of the test host fails, so each run ends
+/// right after it got in, with nothing recorded.
+#[sqlx::test]
+async fn a_run_connects_as_the_identity_that_opens_the_host(pool: SqlitePool) {
+    for (access, entry) in [
+        (
+            HostAccess::Initial,
+            "failed to create the bundle directories",
+        ),
+        (
+            HostAccess::KeysDeployed,
+            "failed to create the bundle directories",
+        ),
+        (
+            HostAccess::Admin,
+            "could not resolve the admin home directory",
+        ),
+    ] {
+        let mut server = unfinished_server(access);
+        // The host key is pinned by server id, and each host has its own.
+        server.id = format!("{access:?}");
+        let accepted = if access == HostAccess::Admin {
+            server.admin_public_key.clone()
+        } else {
+            public_key_from_private(server.initial_private_key.as_deref().unwrap()).ok()
+        };
+        server.port = Some(
+            start_server(Behavior {
+                accept_public_key: accepted,
+                exec_exit_status: 1,
+                ..Behavior::default()
+            })
+            .await,
+        );
+        let run = provision(
+            &pool,
+            server,
+            CancellationToken::new(),
+            async |access| panic!("{access:?} recorded before anything changed"),
+            |_| {},
+        );
+        let error = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("no retry with an identity the host refuses")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(entry), "{access:?}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn the_port_sshd_listens_on_is_read_from_the_session() {
+    for (stdout, expected) in [
+        ("203.0.113.9 51234 10.0.0.5 22\n", Some(22)),
+        ("2001:db8::9 51234 2001:db8::5 2222\n", Some(2222)),
+        ("\n", None),
+    ] {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_stdout: stdout.into(),
+            ..Behavior::default()
+        })
+        .await;
+        let ssh = SshClient::connect(SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "root".to_string(),
+            auth: SshAuth::Password("pw".to_string()),
+            expected_host_key: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(connection::listening_port(&ssh).await.ok(), expected);
+    }
 }

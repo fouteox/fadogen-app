@@ -61,7 +61,7 @@ async fn reprovisioning_converges_over_real_ssh() {
     let disruptive: Vec<&String> = changed
         .iter()
         .filter(|task| {
-            ["podman : ", "rootless_network : ", "firewall : "]
+            ["podman : ", "rootless_network : ", "firewall : ", "sshd : "]
                 .iter()
                 .any(|role| task.starts_with(role))
                 || task.as_str() == "Protect the deploy home"
@@ -78,6 +78,6 @@ async fn reprovisioning_converges_over_real_ssh() {
         "deploy deploy 700"
     );
     eprintln!(
-        "QUALIFIED: a second re-provisioning changes neither Podman, the firewall nor deploy's home"
+        "QUALIFIED: a second re-provisioning changes neither Podman, the firewall, sshd nor deploy's home"
     );
 }

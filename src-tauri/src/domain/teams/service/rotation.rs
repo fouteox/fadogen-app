@@ -10,9 +10,8 @@ impl TeamService {
     /// [rotation generation](envelope::TeamPayload::rotation_generation): every
     /// credential whose own `rotated_generation` is now behind it becomes
     /// **exposed** (derived at the IPC boundary), demanding re-rotation,
-    /// provisioned servers over SSH, integration tokens manually. Unprovisioned
-    /// servers, whose minted keypairs are not deployed anywhere yet, are
-    /// regenerated in place here (no SSH).
+    /// servers over SSH, integration tokens manually. Servers whose minted keypairs
+    /// never reached a host are regenerated in place here (no SSH).
     ///
     /// A credential added concurrently by an offline admin, absent from this
     /// view, needs no special handling here: once the blobs merge it is simply
@@ -24,10 +23,11 @@ impl TeamService {
         Self::regenerate_exposed_unprovisioned_servers(payload)
     }
 
-    /// Regenerates the in-blob keypairs of every **unprovisioned, exposed** server
-    /// and advances it to the current generation. Idempotent and safe to run on
-    /// every concurrent merge: a provisioned server (rotated over SSH) is left for
-    /// the background task, and a server currently being provisioned is skipped so
+    /// Regenerates the in-blob keypairs of every exposed server whose host never
+    /// received them, and advances it to the current generation. Idempotent and safe
+    /// to run on every concurrent merge: a server whose host may hold the keys,
+    /// provisioned or cut on the way, is left for the background task, which alone
+    /// can remove them, and a server currently being provisioned is skipped so
     /// the regenerated keys can never diverge from the ones provisioning is
     /// deploying to the host.
     ///
@@ -44,7 +44,7 @@ impl TeamService {
         let generation = payload.rotation_generation;
         for server in &mut payload.servers {
             if server.is_exposed(generation)
-                && server.managed_username.is_none()
+                && !server.has_deployed_keys()
                 && server.status != ServerStatus::Provisioning
             {
                 Self::regenerate_unprovisioned_server_keys(server)?;

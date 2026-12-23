@@ -48,10 +48,10 @@ pub async fn add_custom_server(
 
     // Reachability + auth + sudo are validated before persisting, so a server
     // with bad credentials never lands in the list.
-    provisioning::service::verify_custom_server(&params).await?;
+    let sshd_port = provisioning::service::verify_custom_server(&params).await?;
 
     let (server, blob_update) = server_service(&state)?
-        .add_custom_server(&team_id, params)
+        .add_custom_server(&team_id, params, sshd_port)
         .await?;
 
     maybe_broadcast(&state, &team_id, Some(blob_update)).await?;

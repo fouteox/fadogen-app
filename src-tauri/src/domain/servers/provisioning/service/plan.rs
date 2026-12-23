@@ -5,6 +5,8 @@ use super::*;
 /// safety-critical ordering is unit-testable without any network I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FirstRunStep {
+    /// Record that the app's keys may be on the host, before they are.
+    RecordDeployedKeys,
     /// Create the `deploy` + `admin` users and deploy their keys.
     RunPrepare,
     /// Confirm the `deploy` user is reachable by its managed key.
@@ -15,6 +17,8 @@ pub(super) enum FirstRunStep {
     InstallTunnelConnector,
     /// Confirm admin access works through the tunnel (tunnel only).
     VerifyTunnel,
+    /// Record that `admin` opens the host, so that any later run connects as it.
+    RecordAdminAccess,
     /// Harden the host; with a tunnel this also closes the public SSH port.
     Harden,
 }
@@ -30,7 +34,11 @@ impl FirstRunStep {
             // With a tunnel, hardening also closes the public SSH port. The
             // established session survives, as ESTABLISHED,RELATED is accepted.
             Self::Harden => Some(PROVISION_PLAYBOOK),
-            Self::ValidateDeploy | Self::ValidateAdmin | Self::VerifyTunnel => None,
+            Self::RecordDeployedKeys
+            | Self::ValidateDeploy
+            | Self::ValidateAdmin
+            | Self::VerifyTunnel
+            | Self::RecordAdminAccess => None,
         }
     }
 }
@@ -38,9 +46,12 @@ impl FirstRunStep {
 /// Builds the ordered first-run step sequence. `Harden` is always last, after
 /// both reachability checks and, with a tunnel, after the connector is installed
 /// and verified, so a broken key or tunnel aborts the run before access is ever
-/// restricted, never locking the server out.
+/// restricted, never locking the server out. Each record comes right before the
+/// playbook whose effect it announces, so a run cut at any point leaves the team
+/// blob knowing which identity opens the host.
 pub(super) fn first_run_steps(has_tunnel: bool) -> Vec<FirstRunStep> {
     let mut steps = vec![
+        FirstRunStep::RecordDeployedKeys,
         FirstRunStep::RunPrepare,
         FirstRunStep::ValidateDeploy,
         FirstRunStep::ValidateAdmin,
@@ -49,16 +60,18 @@ pub(super) fn first_run_steps(has_tunnel: bool) -> Vec<FirstRunStep> {
         steps.push(FirstRunStep::InstallTunnelConnector);
         steps.push(FirstRunStep::VerifyTunnel);
     }
+    steps.push(FirstRunStep::RecordAdminAccess);
     steps.push(FirstRunStep::Harden);
     steps
 }
 
 /// Builds the Ansible extra-vars shared by the provisioning playbooks (managed +
-/// admin users/keys, `ansible_user`, tunnel state). Used by both the first-run
+/// admin users/keys, sshd port, tunnel state). Used by both the first-run
 /// [`provision`] and [`reprovision`].
 pub(super) fn provisioning_vars(
     managed_public: &str,
     admin_public: &str,
+    sshd_port: u16,
     tunnel: Option<&ServerTunnel>,
 ) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
@@ -72,6 +85,7 @@ pub(super) fn provisioning_vars(
         "fadogen_admin_public_key".to_string(),
         admin_public.to_string(),
     );
+    vars.insert("fadogen_sshd_port".to_string(), sshd_port.to_string());
     vars.insert(
         "has_cloudflare_tunnel".to_string(),
         tunnel.is_some().to_string(),
