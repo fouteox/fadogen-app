@@ -1,4 +1,6 @@
 use super::*;
+use crate::domain::servers::provisioning::post_provision;
+
 /// A step in the first-run provisioning sequence, ordered so hardening, which
 /// disables root/password login and, with a tunnel, closes the public SSH port,
 /// only runs after every reachability check has passed. Extracted as data so this
@@ -74,7 +76,7 @@ pub(super) fn provisioning_vars(
     sshd_port: u16,
     tunnel: Option<&ServerTunnel>,
 ) -> BTreeMap<String, String> {
-    let mut vars = BTreeMap::new();
+    let mut vars = post_provision::firewall_vars(sshd_port, tunnel.is_some());
     vars.insert("fadogen_target_user".to_string(), MANAGED_USER.to_string());
     vars.insert(
         "fadogen_ssh_public_key".to_string(),
@@ -84,11 +86,6 @@ pub(super) fn provisioning_vars(
     vars.insert(
         "fadogen_admin_public_key".to_string(),
         admin_public.to_string(),
-    );
-    vars.insert("fadogen_sshd_port".to_string(), sshd_port.to_string());
-    vars.insert(
-        "has_cloudflare_tunnel".to_string(),
-        tunnel.is_some().to_string(),
     );
     // Tunnel connector variables (consumed by cloudflare-tunnel.yml; ignored by
     // the other playbooks). Present only when zero-trust SSH is provisioned.

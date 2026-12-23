@@ -26,6 +26,15 @@ use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 use crate::shared::shell::Script;
 
+/// The variables every playbook that renders the `firewall` role needs to keep
+/// the SSH access of the host as it is.
+pub fn firewall_vars(sshd_port: u16, tunneled: bool) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("fadogen_sshd_port".to_string(), sshd_port.to_string()),
+        ("has_cloudflare_tunnel".to_string(), tunneled.to_string()),
+    ])
+}
+
 /// A sensitive value written to a 0600 file on the target, never passed on argv.
 ///
 /// `var_name` is set, in the playbook's extra-vars, to the file's **absolute**

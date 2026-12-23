@@ -21,7 +21,7 @@ table inet fadogen {
 
 {% if not (has_cloudflare_tunnel | default(false) | bool) %}
         # Direct SSH stays reachable on a tunnel-less server.
-        tcp dport {{ security_ssh_port }} accept
+        tcp dport {{ fadogen_sshd_port }} accept
 {% if (firewall_public_proxy | default({})).get('stat', {}).get('exists', false) %}
         # Keep prepared sites reachable across later provisioning runs.
         tcp dport { 80, 443 } accept
