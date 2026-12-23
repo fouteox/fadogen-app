@@ -160,6 +160,9 @@ step 'PHP 8.6' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && BENCH_DROP_NATI
 # Issue #77 and the Octane path of ADR 0018 on the image the catalogue pins:
 # a tree whose path holds a space, served classically, then by Octane.
 step 'a tree with a space, classic and Octane' 'bash ~/spaced.sh benchspaced "bench spaced" && bash ~/spaced.sh benchoctane "bench octane" octane'
+# The compiled starters, which no PHP serves, with a database and a cache.
+step 'Laravel Go' 'bash ~/compiled.sh go benchgo'
+step 'Laravel Rust' 'bash ~/compiled.sh rust benchrust'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
