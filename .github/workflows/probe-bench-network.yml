@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -20,36 +20,10 @@ jobs:
       - run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
       - name: Probe
         run: |
-          cat > /tmp/probe.sh <<'SH'
-          grep -v '^#' /etc/resolv.conf; grep -v ip6 /etc/hosts; ip route
-          for h in api.github.com github.com codeload.github.com repo.packagist.org; do
-            echo "== $h"; getent ahosts $h | grep STREAM
-            command -v curl >/dev/null || { apt-get -qq update; apt-get -qq install -y curl ca-certificates; } >/dev/null 2>&1
-            curl -sv -o /dev/null -m 15 https://$h/ 2>&1 | grep -iE 'trying|connect|resolved|refused|< HTTP/' | head -8
-          done
-          SH
-          echo '@@ host'; bash /tmp/probe.sh
-          sg incus-admin -c 'incus launch images:debian/13/cloud probe' >/dev/null
-          sleep 15
-          sg incus-admin -c 'incus file push /tmp/probe.sh probe/root/probe.sh'
-          echo '@@ config'; sg incus-admin -c 'incus network show incusbr0'
-          cat /run/systemd/resolve/resolv.conf | grep -v '^#'
-          cat > /tmp/guest.sh <<'SH'
-          apt-get -qq update; apt-get -qq install -y curl ca-certificates >/dev/null 2>&1
-          failed=0
-          for h in api.github.com github.com codeload.github.com repo.packagist.org; do
-            getent ahostsv4 $h | head -1
-            curl -s -o /dev/null -m 15 -w "$h %{http_code} %{remote_ip}\n" https://$h/ || failed=1
-          done
-          exit $failed
-          SH
-          sg incus-admin -c 'incus file push /tmp/guest.sh probe/root/guest.sh'
-          echo '@@ guest'; sg incus-admin -c 'incus exec probe -- sh /root/guest.sh'
-      - name: Debug
-        if: always()
-        run: |
-          ps axww | grep [d]nsmasq; sudo cat /var/lib/incus/networks/incusbr0/dnsmasq.raw; echo; sudo ss -ulnp | grep dnsmasq || true
-          gw=$(ip -4 -o addr show incusbr0 | awk '{print $4}' | cut -d/ -f1)
-          up=$(awk '$1=="nameserver"{print $2}' /run/systemd/resolve/resolv.conf | head -1)
-          command -v dig; echo "via bridge"; dig +time=3 +tries=1 @$gw api.github.com || true; echo "direct"; dig +time=3 +tries=1 @$up api.github.com || true
-          sudo dmesg | grep -i apparmor | tail -20; sudo journalctl --no-pager -t dnsmasq -u incus | tail -20; sudo cat /var/log/incus/*dnsmasq* | tail -20 || true
+          bridge() { dig +short +time=5 @"$(ip -4 -o addr show incusbr0 | awk '{print $4}' | cut -d/ -f1)" api.github.com | tail -1; }
+          host=$(getent ahostsv4 api.github.com | awk '{print $1; exit}')
+          with=$(bridge)
+          sg incus-admin -c 'incus network unset incusbr0 raw.dnsmasq'; sleep 3
+          without=$(bridge)
+          echo "@@ host=$host with=$with without=$without"
+          case $with in ''|127.*) exit 1 ;; esac

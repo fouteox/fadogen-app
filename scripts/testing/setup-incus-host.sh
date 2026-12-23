@@ -72,13 +72,12 @@ fi
 # there, which answers api.github.com with a loopback address that only the host
 # serves, and a guest that follows it is refused at once. The bridge therefore
 # forwards to the servers of the network alone.
-dnsmasq=''
-for server in $(cat /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null |
-  awk '$1 == "nameserver" && $2 !~ /^(127\.|::1$)/ && !seen[$2]++ { print $2 }'); do
-  dnsmasq="${dnsmasq:-no-resolv}\nserver=$server"
-done
+dnsmasq=$(cat /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null |
+  awk '$1 == "nameserver" && $2 !~ /^(127\.|::1$)/ && !seen[$2]++ { printf "\\nserver=%s", $2 }') || true
 if [ -z "$dnsmasq" ]; then
   echo 'no DNS server of the network in resolv.conf: the guests use the one of the host' >&2
+else
+  dnsmasq="no-resolv$dnsmasq"
 fi
 # No IPv6 on the bridge: the runners route none, and a guest would try it first.
 incus admin init --preseed <<EOF
