@@ -297,16 +297,6 @@ jobs:
             Stop-Service -InputObject $iis
           }
 
-      # TEMPORARY, removed before the pull request: hold the port the way the
-      # affected runners do, so this run meets the case for sure.
-      - name: Hold 127.0.0.2:443
-        if: runner.os == 'Linux'
-        run: |
-          sudo ss -ltnp 'sport = :443'
-          sudo python3 -c 'import socket,time; s=socket.create_server(("127.0.0.2",443)); time.sleep(3600)' >/dev/null 2>&1 &
-          sleep 2
-          sudo ss -ltnp 'sport = :443' | tee /dev/stderr | grep -q 127.0.0.2:443
-
       # On Linux the suite runs in a session bus of its own with an unlocked
       # Secret Service, as a desktop session provides, and under a virtual X
       # server. On Windows the consent watcher runs beside it, answering the
