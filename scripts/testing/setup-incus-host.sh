@@ -67,6 +67,19 @@ if mountpoint -q /mnt; then
   mkdir -p /mnt/incus-pool
   pool_config='{source: /mnt/incus-pool}'
 fi
+# The guests ask the DNS server of the bridge, which would forward to whatever
+# /etc/resolv.conf names. Some hosted runners put a resolver of their own first
+# there, which answers api.github.com with a loopback address that only the host
+# serves, and a guest that follows it is refused at once. The bridge therefore
+# forwards to the servers of the network alone.
+dnsmasq=''
+for server in $(cat /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null |
+  awk '$1 == "nameserver" && $2 !~ /^(127\.|::1$)/ && !seen[$2]++ { print $2 }'); do
+  dnsmasq="${dnsmasq:-no-resolv}\nserver=$server"
+done
+if [ -z "$dnsmasq" ]; then
+  echo 'no DNS server of the network in resolv.conf: the guests use the one of the host' >&2
+fi
 # No IPv6 on the bridge: the runners route none, and a guest would try it first.
 incus admin init --preseed <<EOF
 networks:
@@ -76,6 +89,7 @@ networks:
     ipv4.address: auto
     ipv4.nat: "true"
     ipv6.address: none
+    raw.dnsmasq: "$dnsmasq"
 storage_pools:
 - name: default
   driver: dir

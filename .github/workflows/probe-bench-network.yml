@@ -32,5 +32,16 @@ jobs:
           sg incus-admin -c 'incus launch images:debian/13/cloud probe' >/dev/null
           sleep 15
           sg incus-admin -c 'incus file push /tmp/probe.sh probe/root/probe.sh'
-          echo '@@ guest'; sg incus-admin -c 'incus exec probe -- sh /root/probe.sh'
-          echo '@@ rules'; sudo nft list ruleset
+          echo '@@ config'; sg incus-admin -c 'incus network show incusbr0'
+          cat /run/systemd/resolve/resolv.conf | grep -v '^#'
+          cat > /tmp/guest.sh <<'SH'
+          apt-get -qq update; apt-get -qq install -y curl ca-certificates >/dev/null 2>&1
+          failed=0
+          for h in api.github.com github.com codeload.github.com repo.packagist.org; do
+            getent ahostsv4 $h | head -1
+            curl -s -o /dev/null -m 15 -w "$h %{http_code} %{remote_ip}\n" https://$h/ || failed=1
+          done
+          exit $failed
+          SH
+          sg incus-admin -c 'incus file push /tmp/guest.sh probe/root/guest.sh'
+          echo '@@ guest'; sg incus-admin -c 'incus exec probe -- sh /root/guest.sh'
