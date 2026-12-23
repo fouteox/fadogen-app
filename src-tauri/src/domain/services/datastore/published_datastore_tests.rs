@@ -112,8 +112,17 @@ fn answer(service_type: ServiceType, port: u16) -> Option<String> {
     }
 }
 
+/// The process of a server, as far as the bench can follow it.
+enum Process {
+    Child(std::process::Child),
+    /// PostgreSQL refuses an administrator, which the user of a hosted
+    /// runner is. `pg_ctl` gives those rights up for the server it starts,
+    /// and is gone by the time it serves: its cluster says how it ended.
+    Cluster,
+}
+
 struct Server {
-    child: std::process::Child,
+    process: Process,
     port: u16,
     answered: String,
 }
@@ -138,36 +147,120 @@ impl Build {
             port,
             emulated,
         );
-        let mut child = silent_cmd(&config.executable)
-            .args(&config.args)
-            .envs(config.env_vars)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&self.log).expect("the server log"))
-            .spawn()
-            .expect("the server must spawn");
+        let mut process = if self.service_type == ServiceType::PostgreSQL {
+            let started = self
+                .cluster_tool("pg_ctl.exe")
+                .args(["start", "-W", "-l"])
+                .arg(&self.log)
+                .args(["-o", &config.args.join(" ")])
+                .status()
+                .expect("pg_ctl must run");
+            assert!(started.success(), "pg_ctl start: {started}");
+            Process::Cluster
+        } else {
+            Process::Child(
+                silent_cmd(&config.executable)
+                    .args(&config.args)
+                    .envs(config.env_vars)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(std::fs::File::create(&self.log).expect("the server log"))
+                    .spawn()
+                    .expect("the server must spawn"),
+            )
+        };
         let started = Instant::now();
         loop {
             if let Some(answered) = answer(self.service_type, port) {
                 return Ok(Server {
-                    child,
+                    process,
                     port,
                     answered,
                 });
             }
-            if child.try_wait().expect("the server status").is_some()
-                || started.elapsed() > START_TIMEOUT
-            {
-                let _ = child.kill();
-                let _ = child.wait();
+            let exited = match &mut process {
+                Process::Child(child) => child.try_wait().expect("the server status").is_some(),
+                Process::Cluster => false,
+            };
+            if exited || started.elapsed() > START_TIMEOUT {
+                self.end(&mut process);
                 return Err(format!("did not answer on {port}:\n{}", self.output()));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 
-    /// Asks the server to stop. One that was ended instead exits on a
-    /// failure, or not at all.
+    /// One of PostgreSQL's own programs, on the cluster of this build.
+    fn cluster_tool(&self, program: &str) -> std::process::Command {
+        let mut command = silent_cmd(self.binary_dir.join("bin").join(program));
+        command
+            .env("LC_ALL", "C")
+            .arg("-D")
+            .arg(&self.data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Whether the cluster records a clean stop, which an ended server
+    /// leaves `in production`.
+    fn cluster_is_shut_down(&self) -> bool {
+        let read = self
+            .cluster_tool("pg_controldata.exe")
+            .stdout(Stdio::piped())
+            .output()
+            .expect("pg_controldata must run");
+        String::from_utf8_lossy(&read.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix("Database cluster state:"))
+            .any(|state| state.trim() == "shut down")
+    }
+
+    /// Ends a server that did not start or stop as asked.
+    fn end(&self, process: &mut Process) {
+        match process {
+            Process::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Process::Cluster => {
+                let _ = self
+                    .cluster_tool("pg_ctl.exe")
+                    .args(["stop", "-m", "immediate"])
+                    .status();
+            }
+        }
+    }
+
+    /// Waits for a server asked to stop, an error saying how it ended.
+    fn stopped(&self, process: &mut Process) -> Result<(), String> {
+        match process {
+            Process::Child(child) => {
+                if !exits_within(child, STOP_TIMEOUT) {
+                    return Err("still runs".into());
+                }
+                let status = child.wait().expect("the exit status");
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("exited on {status}"))
+                }
+            }
+            Process::Cluster => {
+                let deadline = Instant::now() + STOP_TIMEOUT;
+                while !self.cluster_is_shut_down() {
+                    if Instant::now() >= deadline {
+                        return Err("left no clean stop in its cluster".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Asks the server to stop, as the app does.
     fn stop(&self, server: &mut Server) -> Result<(), String> {
         let asked = Instant::now();
         stop_request(
@@ -178,23 +271,19 @@ impl Build {
         )
         .send()
         .map_err(|e| format!("could not be asked to stop: {e}"))?;
-        let exited = exits_within(&mut server.child, STOP_TIMEOUT);
-        if !exited {
-            let _ = server.child.kill();
+        if let Err(how) = self.stopped(&mut server.process) {
+            self.end(&mut server.process);
+            return Err(format!(
+                "did not stop when asked, it {how}:\n{}",
+                self.output()
+            ));
         }
-        let status = server.child.wait().expect("the exit status");
-        if exited && status.success() {
-            println!(
-                "[bench] {:?} stopped in {:?}",
-                self.service_type,
-                asked.elapsed()
-            );
-            return Ok(());
-        }
-        Err(format!(
-            "did not stop when asked, exited by itself {exited} on {status}:\n{}",
-            self.output()
-        ))
+        println!(
+            "[bench] {:?} stopped in {:?}",
+            self.service_type,
+            asked.elapsed()
+        );
+        Ok(())
     }
 
     fn output(&self) -> String {
