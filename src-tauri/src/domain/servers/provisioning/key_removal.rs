@@ -203,15 +203,15 @@ read -r password; [ "$password" = hunter2 ] || exit 1; shift 4; exec "$@""#
 
     #[test]
     fn the_keys_leave_every_account_and_nothing_else_does() {
-        for (uid, sudo_asks, password) in [
-            (0, false, None),
-            (1000, false, None),
-            (1000, true, Some("hunter2")),
+        for (path_to_root, uid, sudo_asks, password) in [
+            ("none needed", 0, false, None),
+            ("open sudo", 1000, false, None),
+            ("sudo that asks", 1000, true, Some("hunter2")),
         ] {
             let host = host(uid, sudo_asks);
             // Twice: a retry after a lost connection finds nothing left to remove.
             for _ in 0..2 {
-                assert!(removed(host.path(), password), "uid {uid}, {password:?}");
+                assert!(removed(host.path(), password), "{path_to_root}");
             }
             for account in ["deploy", "admin"] {
                 assert_eq!(
