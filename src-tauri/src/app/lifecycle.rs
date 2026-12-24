@@ -8,6 +8,27 @@ use tauri::Manager;
 
 pub(crate) static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the user opened the app again while it was stopping its services.
+static LAUNCHED_WHILE_QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Answers a launch that found this instance running: its window comes back,
+/// or the app starts again once it has quit.
+pub fn launched_again(app: &tauri::AppHandle) {
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        LAUNCHED_WHILE_QUITTING.store(true, Ordering::SeqCst);
+        return;
+    }
+    // Asked from another thread, the main one takes it in its event loop, so
+    // after a setup that is still running.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || super::window::show_main_window(&handle)) {
+            log::warn!("[App] Window not shown to a second launch: {e}");
+        }
+    });
+}
+
 async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
@@ -116,7 +137,11 @@ fn quit_confirmed(app: &tauri::AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         shutdown_processes_async(&app_handle).await;
-        app_handle.exit(0);
+        if LAUNCHED_WHILE_QUITTING.load(Ordering::SeqCst) {
+            app_handle.request_restart();
+        } else {
+            app_handle.exit(0);
+        }
     });
 }
 

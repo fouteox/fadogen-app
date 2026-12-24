@@ -384,7 +384,16 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             logger = logger.level_for(target, level);
         }
     }
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The first plugin: a second launch ends here, before it opens a log or a
+    // profile the running instance holds. It lets go of the name once the
+    // services are stopped, right before the process ends or the updater
+    // starts the new version.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        lifecycle::launched_again(app);
+    }));
+    let builder = builder
         .plugin(logger.build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -460,6 +469,13 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
                 log::info!("[App] Shutdown complete");
             }
+            // Opening the app that runs without a window, from the Finder or
+            // Spotlight.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => lifecycle::launched_again(app_handle),
             _ => {}
         });
     Ok(())
