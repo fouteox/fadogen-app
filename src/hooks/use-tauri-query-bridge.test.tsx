@@ -19,7 +19,7 @@ import { vpQueries } from "@/lib/queries/vp";
 import { queryClient } from "@/lib/query-client";
 import { vpKeys } from "@/lib/query-keys";
 import { MARIADB } from "@/test/datastore";
-import type { ServiceVersionInfo } from "@/types";
+import type { AvailableServiceVersion, ServiceVersionInfo } from "@/types";
 import { useTauriQueryBridge } from "./use-tauri-query-bridge";
 
 afterEach(async () => {
@@ -189,6 +189,35 @@ describe("an event that lands during a read", () => {
     await waitFor(() => expect(reads).toHaveLength(2));
     act(() => reads[1].resolve([{ ...MARIADB, status: "running" }]));
     await waitFor(() => expect(result.current.data?.[0]?.status).toBe("running"));
+  });
+
+  test("offers a version again once its install failed", async () => {
+    const offer = {
+      serviceType: MARIADB.serviceType,
+      category: MARIADB.category,
+      displayName: MARIADB.displayName,
+      major: MARIADB.major,
+      latest: MARIADB.minor,
+    };
+    const { reads, read } = holdReads<AvailableServiceVersion[]>();
+    mockCommands({ getAvailableServices: read });
+    const { result } = renderHook(
+      () => {
+        useTauriQueryBridge();
+        return useQuery(datastoreQueries.available());
+      },
+      { wrapper },
+    );
+    await listenersRegistered();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0].resolve([{ ...offer, isInstalled: true }]));
+    await waitFor(() => expect(result.current.data?.[0]?.isInstalled).toBe(true));
+
+    await act(() => emit("service:status-changed", { serviceId: MARIADB.id, status: "error" }));
+
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].resolve([{ ...offer, isInstalled: false }]));
+    await waitFor(() => expect(result.current.data?.[0]?.isInstalled).toBe(false));
   });
 });
 

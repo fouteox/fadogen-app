@@ -46,14 +46,26 @@ fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) 
 type Operations = Arc<parking_lot::Mutex<HashMap<String, ServiceVersion>>>;
 
 /// An install or an update in progress, over once dropped, however it ends.
+/// Its end is told to whoever shows the lists: the one who asked for it may be
+/// a project or a switch of mode, which know nothing of them.
 struct Operation {
     operations: Operations,
+    emitter: EventEmitter,
     id: String,
+    outcome: ServiceStatus,
+}
+
+impl Operation {
+    /// Ends it as a success, which leaves its service in `status`.
+    fn succeed(mut self, status: ServiceStatus) {
+        self.outcome = status;
+    }
 }
 
 impl Drop for Operation {
     fn drop(&mut self) {
         self.operations.lock().remove(&self.id);
+        emit_status(&self.emitter, &self.id, self.outcome);
     }
 }
 
@@ -84,7 +96,7 @@ impl DatastoreService {
 
     /// Starts the install or the update of `service`, or refuses while another
     /// one works on it: both would write the same archive and the same folder.
-    fn begin(&self, service: &ServiceVersion) -> Result<Operation> {
+    fn begin(&self, emitter: &EventEmitter, service: &ServiceVersion) -> Result<Operation> {
         match self.operations.lock().entry(service.id.clone()) {
             Entry::Occupied(_) => Err(ServiceError::InvalidInput(format!(
                 "{} {} is already being installed or updated",
@@ -95,7 +107,9 @@ impl DatastoreService {
                 entry.insert(service.clone());
                 Ok(Operation {
                     operations: Arc::clone(&self.operations),
+                    emitter: emitter.clone(),
                     id: service.id.clone(),
+                    outcome: ServiceStatus::Error,
                 })
             }
         }
@@ -263,7 +277,7 @@ impl DatastoreService {
         );
         service.auto_start = auto_start;
 
-        let operation = self.begin(&service)?;
+        let operation = self.begin(emitter, &service)?;
         if repository::is_service_installed(&self.pool, service_type, major).await? {
             return Err(ServiceError::InvalidInput(format!(
                 "{} {} is already installed",
@@ -304,7 +318,7 @@ impl DatastoreService {
         // running state is settled, so the frontend refetch reads a consistent
         // service. The download pipeline cannot emit this, registration and
         // auto-start happen here, after it returns.
-        drop(operation);
+        operation.succeed(status);
         emit_install_complete(emitter, &id);
 
         Ok(ServiceVersionInfo::from_version(
@@ -373,7 +387,7 @@ impl DatastoreService {
             ));
         }
 
-        let operation = self.begin(&service)?;
+        let operation = self.begin(emitter, &service)?;
         emit_install_phase(emitter, id, InstallPhase::Requested);
 
         if was_running {
@@ -403,7 +417,7 @@ impl DatastoreService {
             .await?;
         }
 
-        drop(operation);
+        operation.succeed(original_status);
         emit_update_complete(emitter, id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
@@ -654,7 +668,20 @@ mod tests {
     /// to its end.
     #[sqlx::test]
     async fn an_install_in_progress_is_listed_and_refuses_another_one(pool: SqlitePool) {
-        let (service, neighbour, emitter) = installed_service(pool).await;
+        let (service, neighbour, _) = installed_service(pool).await;
+        // Each change of status, and whether its service was still being
+        // installed when it was told.
+        let told = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let emitter: EventEmitter = {
+            let (told, operations) = (Arc::clone(&told), Arc::clone(&service.operations));
+            Arc::new(move |event: &str, payload: serde_json::Value| {
+                if event == events::SERVICE_STATUS_CHANGED {
+                    let id = payload["serviceId"].as_str().unwrap().to_string();
+                    let installing = operations.lock().contains_key(&id);
+                    told.lock().push((id, installing));
+                }
+            })
+        };
         let major = format!("install-test-{}", uuid::Uuid::new_v4());
         let wanted = ServiceVersion::new(ServiceType::Redis, &major, "8.0.3", INSTALLED_SHA256, 1);
         let published = metadata(&wanted, "8.0.3", INSTALLED_SHA256);
@@ -708,6 +735,11 @@ mod tests {
             )
             .await;
         assert!(failed.unwrap_err().to_string().contains("no network"));
+        assert_eq!(
+            *told.lock(),
+            [(wanted.id.clone(), false)],
+            "the lists are read again once the failed install has left them"
+        );
         assert_eq!(
             status(&wanted.id).await,
             None,

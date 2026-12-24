@@ -121,12 +121,15 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.serviceInstallComplete.listen(invalidate(datastoreKeys.all)));
     unlisteners.push(events.serviceUpdateComplete.listen(invalidate(datastoreKeys.all)));
     unlisteners.push(
-      // Only the service lists carry per-service status; refetch just those
-      // instead of the whole datastore tree (which would also drop the
-      // available-services and startup-errors queries).
-      events.serviceStatusChanged.listen(
-        invalidate(datastoreKeys.databases(), datastoreKeys.caches()),
-      ),
+      // The service lists carry the status of each service. The versions on
+      // offer only change with a failed install, which frees its version.
+      events.serviceStatusChanged.listen(({ payload }) => {
+        invalidateAfterEvent(queryClient, datastoreKeys.databases());
+        invalidateAfterEvent(queryClient, datastoreKeys.caches());
+        if (payload.status === "error") {
+          invalidateAfterEvent(queryClient, datastoreKeys.available());
+        }
+      }),
     );
 
     // vp installed a version, or lost one, whoever asked for it: the app, a
