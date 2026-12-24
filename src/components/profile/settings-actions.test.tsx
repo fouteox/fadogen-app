@@ -36,6 +36,7 @@ test("the updater recovers, reports download progress, and starts installation o
   let restarts = 0;
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => {
       checks++;
       if (checks === 1) return checking.promise;
@@ -191,6 +192,7 @@ test("an unavailable release manifest shows translated recovery advice and keeps
   const raw = "Could not fetch a valid release JSON from the remote";
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => {
       throw new Error(raw);
     },
@@ -236,6 +238,7 @@ test.each([
   client.setQueryData(appKeys.version(), "1.0.0");
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => RELEASE,
     "plugin:updater|download": () => {
       if (step === "download") throw new Error("local path");
