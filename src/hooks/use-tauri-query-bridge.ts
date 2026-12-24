@@ -20,29 +20,13 @@ import {
   vpKeys,
   tunnelKeys,
 } from "@/lib/query-keys";
-import { isTransientStatus } from "@/lib/service-status";
-import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { invalidateAfterEvent } from "@/lib/invalidate-after-event";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useProvisioningStore } from "@/stores/provisioning";
 import { useImagePullStore } from "@/stores/image-pull";
 import { useDataCopyStore } from "@/stores/data-copy";
-import type { ServiceVersionInfo, TunnelState } from "@/types";
-
-/**
- * Whether a datastore install is mid-flight. While true, refetching the
- * databases/caches lists would drop the optimistic install placeholder (a
- * REQUESTED row not yet persisted in the DB) before its own events resolve.
- */
-function hasInFlightDatastoreInstall(): boolean {
-  if (useServiceOpsStore.getState().operatingServices.size > 0) return true;
-  for (const key of [datastoreKeys.databases(), datastoreKeys.caches()]) {
-    const services = queryClient.getQueryData<ServiceVersionInfo[]>(key);
-    if (services?.some((s) => isTransientStatus(s.status))) return true;
-  }
-  return false;
-}
+import type { TunnelState } from "@/types";
 
 export function useTauriQueryBridge() {
   useEffect(() => {
@@ -137,17 +121,13 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.serviceInstallComplete.listen(invalidate(datastoreKeys.all)));
     unlisteners.push(events.serviceUpdateComplete.listen(invalidate(datastoreKeys.all)));
     unlisteners.push(
+      // The service lists carry the status of each service. The versions on
+      // offer only change with a failed install, which frees its version.
       events.serviceStatusChanged.listen(({ payload }) => {
-        const { serviceId, status } = payload;
-        if (isTransientStatus(status)) {
-          // Direct cache update, service may not be in DB yet (install) or may be Stopped (update)
-          patchServiceInDatastoreCache(queryClient, serviceId, (s) => ({ ...s, status }));
-        } else {
-          // Only the service lists carry per-service status; refetch just those
-          // instead of the whole datastore tree (which would also drop the
-          // available-services and startup-errors queries).
-          invalidateAfterEvent(queryClient, datastoreKeys.databases());
-          invalidateAfterEvent(queryClient, datastoreKeys.caches());
+        invalidateAfterEvent(queryClient, datastoreKeys.databases());
+        invalidateAfterEvent(queryClient, datastoreKeys.caches());
+        if (payload.status === "error") {
+          invalidateAfterEvent(queryClient, datastoreKeys.available());
         }
       }),
     );
@@ -157,20 +137,17 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.vpEnvChanged.listen(invalidate(vpKeys.envList())));
 
     // Metadata loaded (PHP versions updated from remote). The datastore lists
-    // only need refreshing for their update-available flags, so scope the
-    // invalidation to the service lists and skip it entirely while an install
-    // is in flight, refetching would drop the optimistic install placeholder
-    // before its own status events resolve.
+    // only need refreshing for their update-available flags.
     unlisteners.push(
-      events.metadataLoaded.listen(() => {
-        invalidateAfterEvent(queryClient, phpKeys.all);
-        invalidateAfterEvent(queryClient, composerKeys.all);
-        invalidateAfterEvent(queryClient, vpKeys.all);
-        if (!hasInFlightDatastoreInstall()) {
-          invalidateAfterEvent(queryClient, datastoreKeys.databases());
-          invalidateAfterEvent(queryClient, datastoreKeys.caches());
-        }
-      }),
+      events.metadataLoaded.listen(
+        invalidate(
+          phpKeys.all,
+          composerKeys.all,
+          vpKeys.all,
+          datastoreKeys.databases(),
+          datastoreKeys.caches(),
+        ),
+      ),
     );
 
     // Download progress (all services, PHP, Composer, Singletons, Datastores)
@@ -184,6 +161,11 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.serviceInstallPhase.listen(({ payload }) => {
         useServiceOpsStore.getState().setInstallPhase(payload.serviceId, payload.phase);
+        // The backend lists a datastore from the moment its install starts.
+        if (payload.phase === "requested") {
+          invalidateAfterEvent(queryClient, datastoreKeys.databases());
+          invalidateAfterEvent(queryClient, datastoreKeys.caches());
+        }
       }),
     );
 

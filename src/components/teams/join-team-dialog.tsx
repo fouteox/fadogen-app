@@ -231,7 +231,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
           )}
 
           {step === "input" && settings && !userName && (
-            <FormError message={t("A profile name is required to join a team.")} />
+            <FormError
+              message={t("A profile name is required to join a team. Enter yours in Settings.")}
+            />
           )}
           <FormError message={error} />
         </div>

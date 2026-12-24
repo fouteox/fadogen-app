@@ -6,9 +6,12 @@ import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { useUpdateSettings } from "@/hooks/queries/use-settings";
 import { importFromMnemonic, importUserBlobFromFile, pickBlobFile } from "@/lib/api";
+import { UserNameField } from "./user-name-field";
 
 interface FormState {
+  userName: string;
   mnemonic: string;
   blobFilePath: string | null;
   blobFileName: string | null;
@@ -33,7 +36,9 @@ function basename(path: string): string {
 
 export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) {
   const { t } = useTranslation();
+  const updateSettings = useUpdateSettings();
   const [formState, setFormState] = useState<FormState>({
+    userName: "",
     mnemonic: "",
     blobFilePath: null,
     blobFileName: null,
@@ -46,8 +51,11 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
   const locked = imported || formState.isSubmitting || picking;
   const isValidMnemonic = validateMnemonicFormat(formState.mnemonic);
   const hasFile = formState.blobFilePath !== null;
+  const userName = formState.userName.trim();
   const canSubmit =
-    (imported || (isValidMnemonic && hasFile)) && !formState.isSubmitting && !picking;
+    (imported || (userName !== "" && isValidMnemonic && hasFile)) &&
+    !formState.isSubmitting &&
+    !picking;
 
   const handleSelectFile = async () => {
     if (locked) return;
@@ -81,6 +89,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
 
     try {
       if (!imported && formState.blobFilePath) {
+        await updateSettings.mutateAsync({ userName });
         await importFromMnemonic(formState.mnemonic.trim().toLowerCase());
         await importUserBlobFromFile(formState.blobFilePath);
         setFormState((s) => ({ ...s, mnemonic: "" }));
@@ -112,6 +121,12 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         }}
         className="space-y-4"
       >
+        <UserNameField
+          disabled={locked}
+          value={formState.userName}
+          onChange={(userName) => setFormState((s) => ({ ...s, userName }))}
+        />
+
         <div className="space-y-2">
           <Label htmlFor="mnemonic">
             {t("Recovery phrase")} <span className="text-destructive">*</span>
@@ -133,7 +148,6 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
             autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
-            autoFocus
           />
           {formState.mnemonic.trim().length > 0 && !isValidMnemonic && (
             <p id="mnemonic-error" className="text-xs text-destructive">

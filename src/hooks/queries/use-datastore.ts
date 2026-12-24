@@ -38,29 +38,6 @@ function serviceOperationCallbacks<TVariables>(
   };
 }
 
-function createInstallingPlaceholder(
-  service: AvailableServiceVersion,
-  port: number,
-  autoStart: boolean,
-): ServiceVersionInfo {
-  return {
-    id: `${service.serviceType}-${service.major}`,
-    serviceType: service.serviceType,
-    category: service.category,
-    displayName: service.displayName,
-    major: service.major,
-    minor: service.latest,
-    port,
-    autoStart,
-    status: SERVICE_STATUS.REQUESTED,
-    installedAt: new Date().toISOString(),
-    latestMinor: null,
-    updateAvailable: false,
-    // Only a supported major is offered for installation.
-    support: { state: "supported" },
-  };
-}
-
 export function useServiceQueries() {
   const dbQuery = useQuery(datastoreQueries.databases());
   const cacheQuery = useQuery(datastoreQueries.caches());
@@ -159,28 +136,19 @@ export function useDatastore() {
       port: number;
       autoStart: boolean;
     }) => api.installService(service.serviceType, service.major, port, autoStart),
-    onMutate: ({ service, port, autoStart }) => {
-      const serviceId = `${service.serviceType}-${service.major}`;
-      const placeholder = createInstallingPlaceholder(service, port, autoStart);
-      const key =
-        service.category === SERVICE_CATEGORY.DATABASE
-          ? datastoreKeys.databases()
-          : datastoreKeys.caches();
-      queryClient.setQueryData<ServiceVersionInfo[]>(key, (old) =>
-        old ? [...old, placeholder] : [placeholder],
-      );
-      return { serviceId, key };
+    // The backend lists the install from its start to its end, and the events
+    // of the bridge read that list again.
+    onMutate: ({ service }) => {
+      useServiceOpsStore.getState().clearServiceError(`${service.serviceType}-${service.major}`);
     },
-    onError: (err, { service }, context) => {
-      const serviceId = context?.serviceId ?? `${service.serviceType}-${service.major}`;
-      if (context?.key) {
-        queryClient.setQueryData<ServiceVersionInfo[]>(context.key, (old) =>
-          old?.filter((s) => s.id !== serviceId),
-        );
-      }
+    onError: (err, { service }) => {
+      void queryClient.invalidateQueries({ queryKey: datastoreKeys.all });
+      const message = getErrorMessage(err, i18n.t("Failed to install service"));
       useServiceOpsStore
         .getState()
-        .setServiceError(serviceId, getErrorMessage(err, i18n.t("Failed to install service")));
+        .setServiceError(`${service.serviceType}-${service.major}`, message);
+      // The list shows no service error: a failure reads there, as a toast.
+      toast.error(message);
     },
   });
 
