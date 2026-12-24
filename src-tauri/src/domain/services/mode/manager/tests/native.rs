@@ -73,6 +73,72 @@ async fn a_native_gesture_whose_stop_fails_leaves_the_project_in_container_mode(
     );
 }
 
+/// What systemd answers a `stop` of a service it never generated.
+fn not_loaded() -> crate::infra::podman::CommandOutput {
+    crate::infra::podman::CommandOutput {
+        code: Some(5),
+        stderr: "Unit fadogen-alpha-pod.service not loaded.".into(),
+        ..Default::default()
+    }
+}
+
+#[sqlx::test]
+async fn a_pod_systemd_never_generated_does_not_hold_its_project(pool: SqlitePool) {
+    // Quadlet refuses a file without failing the reload: the service of the
+    // pod then does not exist, and nothing runs under its name. The project
+    // returns to Native, whether its spec resolves or its tree is gone.
+    for tree_is_gone in [false, true] {
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let slug = if tree_is_gone { "gone" } else { "alpha" };
+        let alpha = create_project(&pool, slug, "8.5").await;
+        let port = if tree_is_gone { 20778 } else { 20777 };
+        claim_port(&pool, &alpha.id, port).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        projects::write_pod_copy(
+            &unit_paths.reference_dir,
+            slug,
+            &projects::volume_key(&alpha.id).unwrap(),
+            true,
+        );
+        if tree_is_gone {
+            std::fs::remove_dir_all(&alpha.path).unwrap();
+        }
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // deposit without [Install]
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(not_loaded()); // stop
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &alpha.id,
+            ProjectTarget::Native,
+            &mut steps,
+        )
+        .await
+        .unwrap_or_else(|failure| panic!("{slug} stays in its pod: {failure}"));
+
+        let project =
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .get_by_id(&alpha.id)
+                .await
+                .unwrap();
+        assert_eq!(project.mode, DevMode::Native, "{slug}");
+        let pod_file = unit_paths.reference_dir.join(format!("fadogen-{slug}.pod"));
+        let reference = std::fs::read_to_string(pod_file).unwrap();
+        assert!(!reference.contains("[Install]"), "{slug}");
+    }
+}
+
 #[sqlx::test]
 async fn the_return_to_native_touches_no_native_service_but_its_own_fpm(pool: SqlitePool) {
     // No native service stops for a mode (ADR 0025): the way back only

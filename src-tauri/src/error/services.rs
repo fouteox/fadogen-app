@@ -121,6 +121,16 @@ impl ErrorInfo for ServiceError {
                 "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),
+            Self::UserSystemdUnavailable(d) => (
+                "userSystemdUnavailable",
+                "The systemd of your session does not answer: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::QuadletGeneratorMissing => (
+                "quadletGeneratorMissing",
+                "systemd does not find the Quadlet generator of Podman",
+                ErrorArgs::None {},
+            ),
             Self::WslProbeFailed(d) => (
                 "wslProbeFailed",
                 "WSL could not be probed: {{detail}}",

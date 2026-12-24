@@ -136,7 +136,7 @@ async fn drive_network_removal(
     // that lost the file does not know the service, which is no refusal.
     let mut stop_order = stopped.clone();
     stop_order.push(network.service_name());
-    stop_service_names(podman, &stop_order, StopTolerance::AcceptNotLoaded).await?;
+    stop_service_names(podman, &stop_order).await?;
 
     // Never forced: a container of the user's own still attached refuses
     // the removal, and the refusal surfaces.
@@ -170,7 +170,7 @@ async fn remove_deposited(
     if files.is_empty() {
         return Ok(());
     }
-    stop_service_names(podman, services, StopTolerance::AcceptNotLoaded).await?;
+    stop_service_names(podman, services).await?;
 
     let targets: Vec<String> = files
         .iter()
@@ -200,54 +200,24 @@ pub async fn stop_units(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> 
     if units.is_empty() {
         return Ok(());
     }
-    stop_services(podman, units, StopTolerance::Strict).await
-}
-
-/// [`stop_units`] tolerating services systemd does not know (exit 5): the
-/// cold-boot cleanup of a recreated Machine has nothing to stop under
-/// those names, which is exactly the state it wants, while a genuine
-/// stop failure still surfaces and refuses the switch (review of PR #63).
-pub async fn stop_units_tolerant(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> {
-    if units.is_empty() {
-        return Ok(());
-    }
-    stop_services(podman, units, StopTolerance::AcceptNotLoaded).await
-}
-
-/// How [`stop_services`] reads a non-zero `systemctl stop` exit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StopTolerance {
-    /// Any failure surfaces.
-    Strict,
-    /// systemd's exit code 5, "unit not loaded", passes: nothing runs under
-    /// that name, so there is nothing left to stop.
-    AcceptNotLoaded,
-}
-
-/// One `systemctl --user stop` over the services of `units`, in reverse
-/// dependency order.
-async fn stop_services(
-    podman: &impl PodmanPort,
-    units: &[Unit],
-    tolerance: StopTolerance,
-) -> Result<()> {
     let services: Vec<String> = units.iter().rev().map(Quadlet::service_name).collect();
-    stop_service_names(podman, &services, tolerance).await
+    stop_service_names(podman, &services).await
 }
 
-/// [`stop_services`] on service names already in stop order.
-async fn stop_service_names(
-    podman: &impl PodmanPort,
-    services: &[String],
-    tolerance: StopTolerance,
-) -> Result<()> {
+/// The exit code of `systemctl` on a unit it does not know.
+const SYSTEMCTL_NOT_LOADED: i32 = 5;
+
+/// One `systemctl --user stop` over `services`, already in stop order.
+///
+/// A service systemd does not know (exit 5) is stopped: a recreated Machine
+/// holds none of them, and the Quadlet generator leaves out a file it
+/// refuses while the reload succeeds. A service whose file is gone but that
+/// still runs stays loaded, and is stopped like any other.
+async fn stop_service_names(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
     let mut args = vec!["stop"];
     args.extend(services.iter().map(String::as_str));
     match podman.systemctl_user(&args).await {
-        Ok(output) if output.success() => Ok(()),
-        Ok(output) if tolerance == StopTolerance::AcceptNotLoaded && output.code == Some(5) => {
-            Ok(())
-        }
+        Ok(output) if output.success() || output.code == Some(SYSTEMCTL_NOT_LOADED) => Ok(()),
         // A reachable Machine refusing the stop is NOT unavailability: a
         // transport failure is benign (no Machine, no ports) but a genuine
         // refusal must surface, a pod that failed to stop keeps running,

@@ -112,6 +112,39 @@ describe("getErrorMessage on a refusal that comes from WSL", () => {
   });
 });
 
+// What the backend serializes when a switch is refused over systemd, under
+// Linux.
+const systemdRefusals: AppError[] = [
+  {
+    kind: "userSystemdUnavailable",
+    message: "The systemd of your session does not answer: {{detail}}",
+    args: { detail: "no bus" },
+  },
+  {
+    kind: "quadletGeneratorMissing",
+    message: "systemd does not find the Quadlet generator of Podman",
+    args: {},
+  },
+];
+
+describe("getErrorMessage on a refusal that comes from systemd", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("is a sentence of its own in both languages", async () => {
+    expect(systemdRefusals.map((error) => getErrorMessage(error, "fallback"))).toEqual([
+      "The systemd of your session does not answer: no bus",
+      "systemd does not find the Quadlet generator of Podman",
+    ]);
+    await i18n.changeLanguage("fr");
+    expect(systemdRefusals.map((error) => getErrorMessage(error, "fallback"))).toEqual([
+      "Le systemd de votre session ne répond pas : no bus",
+      "systemd ne trouve pas le générateur Quadlet de Podman",
+    ]);
+  });
+});
+
 // What the backend serializes when a generation is refused because a
 // database is being updated, reconfigured, stopped or removed.
 const serviceChangeInProgress: AppError = {

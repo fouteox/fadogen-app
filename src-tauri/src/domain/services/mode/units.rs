@@ -37,9 +37,7 @@ pub use observation::observed;
 pub use observation::{
     ObservableUnit, observe_unit_states, observe_units, quadlet_dir_listing, unit_logs,
 };
-pub use removal::{
-    reconcile_shared_network, remove_retired_units, remove_units, stop_units, stop_units_tolerant,
-};
+pub use removal::{reconcile_shared_network, remove_retired_units, remove_units, stop_units};
 pub use rollout::deposit_and_start;
 pub use services::{
     restart_services, service_ran_since_boot, start_services, try_restart_services,

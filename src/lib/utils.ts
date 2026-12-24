@@ -138,6 +138,12 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t(
         "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",
       );
+    case "userSystemdUnavailable":
+      return i18n.t("The systemd of your session does not answer: {{detail}}", {
+        detail: interp(args.detail),
+      });
+    case "quadletGeneratorMissing":
+      return i18n.t("systemd does not find the Quadlet generator of Podman");
     case "wslProbeFailed":
       return i18n.t("WSL could not be probed: {{detail}}", { detail: interp(args.detail) });
     case "podmanProbeFailed":

@@ -119,6 +119,18 @@ impl WslStatus {
     }
 }
 
+/// What the systemd of the user makes of a Quadlet file, on a host that runs
+/// the Engine itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserSystemd {
+    /// It answers, and finds the generator that turns the file into a service.
+    Ready,
+    /// It answers, and would load no service from the file: Podman installed
+    /// its generator in no directory systemd reads, or the generator is
+    /// masked there. The reload that follows a deposit succeeds all the same.
+    NoQuadletGenerator,
+}
+
 /// Captured output of a command run over the port's [`Channel`].
 ///
 /// Non-zero exit codes are data, not errors: `systemctl --user is-active`
@@ -163,6 +175,9 @@ pub enum PodmanError {
     /// `wsl --status` gave no answer to read, which says nothing of WSL.
     #[error("`wsl --status` could not be read: {0}")]
     WslProbe(String),
+    /// The systemd of the user gave no answer to read.
+    #[error("{0}")]
+    UserSystemdProbe(String),
 }
 
 pub type Result<T> = std::result::Result<T, PodmanError>;
@@ -200,6 +215,11 @@ pub trait PodmanPort: Send + Sync {
     /// missing WSL: `--version` and `machine list` answer without it, and
     /// `machine init` of Podman 5.4 sets out to install it.
     async fn wsl_status(&self) -> Result<Option<WslStatus>>;
+
+    /// Whether the systemd of the user can run a Quadlet file. `None` on a
+    /// host whose Engine lives in a Machine, which Podman builds with both,
+    /// and nothing is run there.
+    async fn user_systemd(&self) -> Result<Option<UserSystemd>>;
 
     /// The channel [`Self::ssh`] runs its commands over. The domain reads it
     /// to pick what differs between the two ends, the Quadlet directory

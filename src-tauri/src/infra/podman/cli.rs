@@ -1,6 +1,7 @@
 //! [`PodmanPort`] on the real `podman` CLI found on the PATH.
 
 use std::io::ErrorKind;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tokio::process::Command;
 
 use super::{
     Channel, CommandOutput, DEFAULT_MACHINE_NAME, Machine, PodmanError, PodmanPort, Result,
-    WslStatus,
+    UserSystemd, WslStatus,
 };
 use crate::infra::command::silent_async_cmd;
 use crate::shared::shell::Script;
@@ -101,6 +102,25 @@ impl PodmanCli {
         }
         args.push(DEFAULT_MACHINE_NAME);
         args
+    }
+
+    /// The standard output of `program <args>`, a question put to the
+    /// systemd of the user.
+    async fn ask_systemd(&self, program: &str, args: &[&str]) -> Result<String> {
+        let question = format!("`{program} {}`", args.join(" "));
+        let unanswered =
+            |detail: &str| PodmanError::UserSystemdProbe(format!("{question}: {}", detail.trim()));
+        let mut command = self.command(program, args);
+        command.kill_on_drop(true);
+        let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+            .await
+            .map_err(|_| unanswered("timed out"))?
+            .map_err(|e| unanswered(&e.to_string()))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(unanswered(&String::from_utf8_lossy(&output.stderr)))
+        }
     }
 
     /// Runs `podman <args>` to completion and returns its raw output, mapping
@@ -227,6 +247,26 @@ impl PodmanPort for PodmanCli {
         }
     }
 
+    async fn user_systemd(&self) -> Result<Option<UserSystemd>> {
+        if self.channel == Channel::Machine {
+            return Ok(None);
+        }
+        // The version is read over the bus of the session: a systemd that is
+        // absent, or that runs no manager for this user, gives none.
+        self.ask_systemd("systemctl", &["--user", "show", "--property=Version"])
+            .await?;
+        // The directories are those systemd was built with, which only it
+        // knows.
+        let directories = self
+            .ask_systemd("systemd-path", &["systemd-search-user-generator"])
+            .await?;
+        Ok(Some(if finds_quadlet_generator(directories.trim_end()) {
+            UserSystemd::Ready
+        } else {
+            UserSystemd::NoQuadletGenerator
+        }))
+    }
+
     fn channel(&self) -> Channel {
         self.channel
     }
@@ -319,6 +359,31 @@ fn decode_wsl_output(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
         .trim_start_matches('\u{feff}')
         .to_string()
+}
+
+/// The name Podman installs its Quadlet generator under for the systemd of a
+/// user: `USERSYSTEMDGENERATORSDIR` in its Makefile, at tag v5.4.0.
+const USER_QUADLET_GENERATOR: &str = "podman-user-generator";
+
+/// Whether systemd runs the Quadlet generator from `directories`, its search
+/// path. The first directory that holds the name decides, as systemd reads
+/// it: a link to `/dev/null` there masks the generator of the later ones.
+fn finds_quadlet_generator(directories: &str) -> bool {
+    std::env::split_paths(directories)
+        .map(|directory| directory.join(USER_QUADLET_GENERATOR))
+        .find(|generator| generator.symlink_metadata().is_ok())
+        .is_some_and(|generator| is_program(&generator))
+}
+
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 /// Extracts the version from `podman --version` (`podman version 6.0.2`).
@@ -811,6 +876,58 @@ Please enable the \"Windows Subsystem for Linux\" optional component to use WSL1
         for os in ["macos", "linux"] {
             let answer = PodmanCli::for_os(os).wsl_status().await.unwrap();
             assert_eq!(answer, None, "{os}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_whose_engine_lives_in_a_machine_never_asks_its_own_systemd() {
+        for os in ["macos", "windows"] {
+            let answer = PodmanCli::for_os(os).user_systemd().await.unwrap();
+            assert_eq!(answer, None, "{os}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_quadlet_generator_is_the_first_one_systemd_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let [etc, lib] = ["etc", "lib"].map(|name| root.path().join(name));
+        for directory in [&etc, &lib] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let search = std::env::join_paths([&etc, &lib]).unwrap();
+        let search = search.to_str().unwrap();
+        // Homebrew keeps the generator below its own prefix.
+        assert!(!finds_quadlet_generator(search), "no directory holds it");
+
+        let program = root.path().join("quadlet");
+        crate::shared::test_exec::write_executable(&program, "#!/bin/sh\n", 0o755);
+        let generator = lib.join(USER_QUADLET_GENERATOR);
+        std::os::unix::fs::symlink(&program, &generator).unwrap();
+        assert!(finds_quadlet_generator(search), "the packaged link");
+
+        let mask = etc.join(USER_QUADLET_GENERATOR);
+        std::os::unix::fs::symlink("/dev/null", &mask).unwrap();
+        assert!(!finds_quadlet_generator(search), "masked in /etc");
+
+        std::fs::remove_file(&mask).unwrap();
+        std::fs::remove_file(&program).unwrap();
+        assert!(!finds_quadlet_generator(search), "the link leads nowhere");
+    }
+
+    #[tokio::test]
+    async fn a_systemd_that_does_not_answer_says_what_was_asked() {
+        let podman = PodmanCli::for_os("linux");
+        for program in ["fadogen-no-such-program", "false"] {
+            let error = podman
+                .ask_systemd(program, &["--user", "show"])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, PodmanError::UserSystemdProbe(detail)
+                    if detail.starts_with(&format!("`{program} --user show`"))),
+                "{error}"
+            );
         }
     }
 

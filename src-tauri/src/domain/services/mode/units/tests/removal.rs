@@ -143,39 +143,18 @@ async fn removal_and_stop_of_no_units_touch_nothing() {
 }
 
 #[tokio::test]
-async fn the_tolerant_stop_accepts_not_loaded_but_surfaces_real_failures() {
-    // A recreated Machine knows none of the cold-booted service names:
-    // exit 5 means nothing runs under them, exactly what the cleanup
-    // wants, while a genuine failure still refuses.
+async fn a_stop_takes_an_unknown_service_as_stopped_and_surfaces_real_failures() {
     let podman = ScriptedPodman::new().ssh_output(CommandOutput {
         code: Some(5),
         stdout: String::new(),
         stderr: "Unit standalone.service not loaded.".into(),
     });
-    stop_units_tolerant(&podman, &test_units()).await.unwrap();
+    stop_units(&podman, &test_units()).await.unwrap();
 
     let podman = ScriptedPodman::new().ssh_output(failed_output("job canceled"));
-    stop_units_tolerant(&podman, &test_units())
+    stop_units(&podman, &test_units())
         .await
         .expect_err("a real stop failure surfaces");
-}
-
-#[tokio::test]
-async fn a_stop_for_a_mode_gesture_stays_strict_about_not_loaded() {
-    // Only removal tolerates "not loaded": when a gesture stops a pod,
-    // every delivered service is expected to exist, so exit 5 surfaces.
-    let podman = ScriptedPodman::new().ssh_output(CommandOutput {
-        code: Some(5),
-        stdout: String::new(),
-        stderr: "Unit standalone.service not loaded.".into(),
-    });
-
-    let err = stop_units(&podman, &test_units())
-        .await
-        .expect_err("a strict stop surfaces exit 5");
-    assert!(
-        matches!(err, ServiceError::UnitFailed { detail, .. } if detail.contains("not loaded"))
-    );
 }
 
 #[tokio::test]

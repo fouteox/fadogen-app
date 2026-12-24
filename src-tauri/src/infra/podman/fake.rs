@@ -8,7 +8,9 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use super::{Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result, WslStatus};
+use super::{
+    Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result, UserSystemd, WslStatus,
+};
 use crate::shared::shell::Script;
 
 /// One call made through the port, as recorded by [`ScriptedPodman`].
@@ -21,6 +23,7 @@ pub enum PodmanCall {
     StopDefaultMachine,
     UserModeNetworking,
     WslStatus,
+    UserSystemd,
     /// `stdin` is the script the call carried, as rendered.
     Ssh {
         command: Vec<String>,
@@ -140,6 +143,7 @@ pub struct ScriptedPodman {
     stops: Mutex<VecDeque<Result<()>>>,
     user_mode_networkings: Mutex<VecDeque<Result<Option<bool>>>>,
     wsl_statuses: Mutex<VecDeque<Result<Option<WslStatus>>>>,
+    user_systemds: Mutex<VecDeque<Result<Option<UserSystemd>>>>,
     ssh_outputs: Mutex<VecDeque<Result<CommandOutput>>>,
     calls: Mutex<Vec<PodmanCall>>,
 }
@@ -161,6 +165,7 @@ impl ScriptedPodman {
             stops: Mutex::default(),
             user_mode_networkings: Mutex::default(),
             wsl_statuses: Mutex::default(),
+            user_systemds: Mutex::default(),
             ssh_outputs: Mutex::default(),
             calls: Mutex::default(),
         }
@@ -213,6 +218,12 @@ impl ScriptedPodman {
     /// Scripts the next `wsl_status` answer.
     pub fn wsl_status(self, result: Result<Option<WslStatus>>) -> Self {
         self.wsl_statuses.lock().unwrap().push_back(result);
+        self
+    }
+
+    /// Scripts the next `user_systemd` answer.
+    pub fn user_systemd(self, result: Result<Option<UserSystemd>>) -> Self {
+        self.user_systemds.lock().unwrap().push_back(result);
         self
     }
 
@@ -282,6 +293,11 @@ impl PodmanPort for ScriptedPodman {
     async fn wsl_status(&self) -> Result<Option<WslStatus>> {
         self.record(PodmanCall::WslStatus);
         Self::next(&self.wsl_statuses, "wsl_status")
+    }
+
+    async fn user_systemd(&self) -> Result<Option<UserSystemd>> {
+        self.record(PodmanCall::UserSystemd);
+        Self::next(&self.user_systemds, "user_systemd")
     }
 
     fn channel(&self) -> Channel {
