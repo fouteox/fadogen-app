@@ -474,6 +474,82 @@ impl SqliteProjectRepository {
     }
 }
 
+// ============================================================================
+// WATCHED DIRECTORY REPOSITORY
+// ============================================================================
+
+/// SQLite-backed persistence for [`WatchedDirectory`].
+#[derive(Clone)]
+pub struct SqliteWatchedDirectoryRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteWatchedDirectoryRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    /// Gets all watched directories.
+    pub async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
+        let dirs = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories ORDER BY path",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(dirs)
+    }
+
+    /// Gets a watched directory by ID.
+    pub async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
+        let dir =
+            sqlx::query_as::<_, WatchedDirectory>("SELECT * FROM watched_directories WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(dir)
+    }
+
+    /// Gets a watched directory by path.
+    pub async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {
+        let dir = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories WHERE path = ?",
+        )
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(dir)
+    }
+
+    /// Creates a new watched directory.
+    pub async fn create(&self, path: &str) -> Result<WatchedDirectory> {
+        let id = Uuid::new_v4().to_string();
+        let now = crate::infra::now_rfc3339();
+
+        sqlx::query("INSERT INTO watched_directories (id, path, created_at) VALUES (?, ?, ?)")
+            .bind(&id)
+            .bind(path)
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(WatchedDirectory {
+            id,
+            path: path.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Deletes a watched directory by ID.
+    /// Projects are deleted via ON DELETE CASCADE.
+    pub async fn delete(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM watched_directories WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[sqlx::test]
@@ -798,81 +874,5 @@ mod tests {
         let second = create_project(&repo, "second").await;
         assert_eq!(first.container_port, None);
         assert_eq!(second.container_port, None);
-    }
-}
-
-// ============================================================================
-// WATCHED DIRECTORY REPOSITORY
-// ============================================================================
-
-/// SQLite-backed persistence for [`WatchedDirectory`].
-#[derive(Clone)]
-pub struct SqliteWatchedDirectoryRepository {
-    pool: SqlitePool,
-}
-
-impl SqliteWatchedDirectoryRepository {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
-    }
-
-    /// Gets all watched directories.
-    pub async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
-        let dirs = sqlx::query_as::<_, WatchedDirectory>(
-            "SELECT * FROM watched_directories ORDER BY path",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(dirs)
-    }
-
-    /// Gets a watched directory by ID.
-    pub async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
-        let dir =
-            sqlx::query_as::<_, WatchedDirectory>("SELECT * FROM watched_directories WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(dir)
-    }
-
-    /// Gets a watched directory by path.
-    pub async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {
-        let dir = sqlx::query_as::<_, WatchedDirectory>(
-            "SELECT * FROM watched_directories WHERE path = ?",
-        )
-        .bind(path)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(dir)
-    }
-
-    /// Creates a new watched directory.
-    pub async fn create(&self, path: &str) -> Result<WatchedDirectory> {
-        let id = Uuid::new_v4().to_string();
-        let now = crate::infra::now_rfc3339();
-
-        sqlx::query("INSERT INTO watched_directories (id, path, created_at) VALUES (?, ?, ?)")
-            .bind(&id)
-            .bind(path)
-            .bind(&now)
-            .execute(&self.pool)
-            .await?;
-
-        Ok(WatchedDirectory {
-            id,
-            path: path.to_string(),
-            created_at: now,
-        })
-    }
-
-    /// Deletes a watched directory by ID.
-    /// Projects are deleted via ON DELETE CASCADE.
-    pub async fn delete(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM watched_directories WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 }
