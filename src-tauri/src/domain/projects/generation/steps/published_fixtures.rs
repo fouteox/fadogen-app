@@ -20,9 +20,9 @@ pub fn fixture_cache() -> PathBuf {
 /// at its root, and doubles as the cache hit.
 ///
 /// The result is cached under `src-tauri/.fixtures`, keyed by version, so a
-/// second run and a CI with a warm cache pay no download. Extraction stages
-/// under a process-specific name and is renamed into place, so two tests
-/// fetching at once cannot publish half a directory.
+/// second run and a CI with a warm cache pay no download. Each call extracts
+/// in a directory of its own and renames the result into place, so two tests
+/// fetching at once, in one process or in two, cannot publish half a build.
 pub async fn cached_archive(
     service: &str,
     metadata: ServiceMetadata,
@@ -54,14 +54,14 @@ pub async fn cached_archive(
         "the {service} archive must match the checksum its metadata publishes"
     );
 
-    let staging = format!("{service}-{}-{}", metadata.latest, std::process::id());
-    let archive = cache.join(format!("{staging}.tar.gz"));
+    let staging = tempfile::tempdir_in(&cache).expect("a staging directory");
+    let archive = staging.path().join("archive.tar.gz");
     std::fs::write(&archive, &bytes).expect("the downloaded archive");
-    extract_archive(&archive, &cache, &staging, false).expect("the archive must extract");
-    let _ = std::fs::remove_file(&archive);
-    if std::fs::rename(cache.join(&staging), &install).is_err() {
-        // Another process published the same version first.
-        let _ = std::fs::remove_dir_all(cache.join(&staging));
+    let extracted = extract_archive(&archive, staging.path(), "extracted", false)
+        .expect("the archive must extract");
+    if let Err(e) = std::fs::rename(&extracted, &install) {
+        // Another test published the same version first.
+        assert!(entry.exists(), "the {service} build must be published: {e}");
     }
     assert!(
         entry.exists(),
