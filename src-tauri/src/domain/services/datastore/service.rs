@@ -1155,6 +1155,8 @@ mod tests {
             );
         }
 
+        *service.metadata_cache.write().await =
+            Some(metadata(&installed, "8.0.3", INSTALLED_SHA256));
         let duplicate = service
             .install_service(
                 &emitter,
@@ -1165,7 +1167,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(duplicate, Err(ServiceError::InvalidInput(_))),
+            matches!(&duplicate, Err(ServiceError::InvalidInput(why)) if why.contains("already installed")),
             "install must reach the duplicate check, not a mode refusal: {duplicate:?}"
         );
     }
