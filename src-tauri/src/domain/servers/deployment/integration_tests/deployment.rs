@@ -192,7 +192,7 @@ PY"#).await;
     // that serve and roll back keep theirs, the refused candidate leaves.
     let kept = checked(
         &ssh,
-        "export XDG_RUNTIME_DIR=/run/user/$(id -u); podman images --format '{{.Repository}}:{{.Tag}}' ghcr.io/qualification/app | sort -u",
+        "export XDG_RUNTIME_DIR=/run/user/$(id -u); podman images --format '{{.Repository}}:{{.Tag}}' | grep '^ghcr.io/qualification/app:' | sort",
     )
     .await;
     assert_eq!(
