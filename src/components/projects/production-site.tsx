@@ -266,7 +266,7 @@ function DeployedSite({
               {state === "linked" && (
                 <p className="rounded-md border bg-muted/40 p-3">
                   {t(
-                    "The server needs an initial deployment before it can accept the workflow key. Fadogen cannot perform this step yet.",
+                    "Install the deployment key below, then add the generated workflow to the repository: its first push puts the site online.",
                   )}
                 </p>
               )}
@@ -289,14 +289,16 @@ function DeployedSite({
                   />
                 </>
               )}
-              {deployed && (
-                <details className="rounded-md border p-3">
+              {server && (
+                <details className="rounded-md border p-3" open={state === "linked" || undefined}>
                   <summary className="w-fit cursor-pointer rounded-sm font-medium focus-visible:outline-2">
                     {t("Install restricted deployment key")}
                   </summary>
                   <div className="mt-3 space-y-3">
                     <p className="text-muted-foreground">
-                      {t("Use a dedicated Ed25519 public key. Never use your Fadogen admin key.")}
+                      {t(
+                        "Installing the key registers the site on this server. Use a dedicated Ed25519 public key. Never use your Fadogen admin key.",
+                      )}
                     </p>
                     <Label htmlFor="deploy-key">{t("Dedicated deployment public key")}</Label>
                     <Input
@@ -540,7 +542,7 @@ function PreviewEnvironment({
           <h3 className="font-semibold">{t("GitHub Actions deployment")}</h3>
           <p className="text-muted-foreground">
             {t(
-              "Install the preview key below, then add the generated workflow to the repository: each pull request labeled fadogen-preview is deployed, and removed once unlabeled or closed. Pull requests from forks are never previewed.",
+              "Install the preview key below, then add the generated workflow to the default branch of the repository: each pull request labeled fadogen-preview is deployed, and removed once unlabeled or closed. Pull requests from forks are never previewed.",
             )}
           </p>
           {yaml && (

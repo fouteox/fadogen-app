@@ -237,18 +237,36 @@ fn deployment_key(public_key: &str) -> Result<String> {
     Ok(key)
 }
 
-/// Installs `key` once the site or environment it reaches is registered.
+/// Registers `configuration` as the one of the site or environment on the
+/// server, which its key, then its workflow, reach it by.
+async fn register(
+    ssh: &SshClient,
+    scope: KeyScope,
+    site_id: &str,
+    configuration: &str,
+) -> Result<()> {
+    require_proxy(ssh).await?;
+    let (directory, scope): (_, &[&str]) = match scope {
+        KeyScope::Site => ("sites", &[]),
+        KeyScope::Preview => ("previews", &["--preview"]),
+    };
+    let staged = format!(
+        ".config/fadogen/{directory}/.pending-{}.json",
+        Uuid::new_v4()
+    );
+    let remove = transfer::remove_file(&staged)?;
+    ssh.upload(&staged, configuration.as_bytes()).await?;
+    let result = run_script(ssh, &[scope, &[site_id, "register", &staged]].concat()).await;
+    let _ = ssh.exec(&remove).await;
+    result?;
+    Ok(())
+}
+
+/// Installs `key` for the site or environment it reaches, once registered.
 async fn install_key(ssh: &SshClient, scope: KeyScope, site_id: &str, key: &str) -> Result<()> {
     let staged = format!(".local/bin/.fadogen-site-deploy-{}", Uuid::new_v4());
     let install = key_install_script(scope, site_id, key, &staged)?;
     let remove = transfer::remove_file(&staged)?;
-    let mut registered = Script::new();
-    registered.var("SITE_ID", site_id)?;
-    registered.line(match scope {
-        KeyScope::Site => "test -f \".config/fadogen/sites/$SITE_ID.json\"",
-        KeyScope::Preview => "test -f \".config/fadogen/previews/$SITE_ID.json\"",
-    });
-    checked(ssh, &registered).await?;
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
     let result = checked(ssh, &install).await;
     let _ = ssh.exec(&remove).await;
@@ -256,16 +274,24 @@ async fn install_key(ssh: &SshClient, scope: KeyScope, site_id: &str, key: &str)
     Ok(())
 }
 
+/// Registers the site on the server, then installs `public_key` as the key its
+/// workflow deploys it with, its first release included.
 pub async fn configure_key(
     pool: &SqlitePool,
     server: &Server,
-    site_id: &str,
+    site: &SiteRequest,
     public_key: &str,
 ) -> Result<()> {
-    validate_site_id(site_id)?;
-    let key = deployment_key(public_key)?;
-    let ssh = connect(pool, server).await?;
-    install_key(&ssh, KeyScope::Site, site_id, &key).await
+    let configuration = site.configuration()?;
+    configure(
+        pool,
+        server,
+        KeyScope::Site,
+        &site.id,
+        &configuration,
+        public_key,
+    )
+    .await
 }
 
 /// Registers the preview environment's template on the server, then installs
@@ -276,18 +302,31 @@ pub async fn configure_preview_key(
     site: &SiteRequest,
     public_key: &str,
 ) -> Result<()> {
-    validate_site_id(&site.id)?;
-    let key = deployment_key(public_key)?;
     let template = site.preview_configuration()?;
+    configure(
+        pool,
+        server,
+        KeyScope::Preview,
+        &site.id,
+        &template,
+        public_key,
+    )
+    .await
+}
+
+async fn configure(
+    pool: &SqlitePool,
+    server: &Server,
+    scope: KeyScope,
+    site_id: &str,
+    configuration: &str,
+    public_key: &str,
+) -> Result<()> {
+    validate_site_id(site_id)?;
+    let key = deployment_key(public_key)?;
     let ssh = connect(pool, server).await?;
-    require_proxy(&ssh).await?;
-    let staged = format!(".config/fadogen/previews/.pending-{}.json", Uuid::new_v4());
-    let remove = transfer::remove_file(&staged)?;
-    ssh.upload(&staged, template.as_bytes()).await?;
-    let result = run_script(&ssh, &["--preview", &site.id, "register", &staged]).await;
-    let _ = ssh.exec(&remove).await;
-    result?;
-    install_key(&ssh, KeyScope::Preview, &site.id, &key).await
+    register(&ssh, scope, site_id, configuration).await?;
+    install_key(&ssh, scope, site_id, &key).await
 }
 
 /// Removes a preview environment: its key, every preview and its template.
@@ -302,6 +341,70 @@ pub async fn remove_previews(pool: &SqlitePool, server: &Server, site_id: &str) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A site is linked, then takes the key its workflow deploys it with:
+    /// nothing in between registers it on the server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_key_of_a_site_never_deployed_installs() {
+        use crate::infra::ssh::generate_ed25519_keypair;
+        use crate::infra::ssh::transport_tests::fixture::{Behavior, start_server};
+        use crate::shared::test_exec::write_executable;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".config/fadogen");
+        std::fs::create_dir_all(root.join("caddy")).unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        write_executable(
+            &home.path().join(".local/bin/fadogen-caddy-render"),
+            "#!/bin/sh\n",
+            0o700,
+        );
+        let _admin = std::os::unix::net::UnixListener::bind(root.join("caddy/admin.sock")).unwrap();
+        let managed = generate_ed25519_keypair().unwrap();
+        let port = start_server(Behavior {
+            accept_public_key: Some(managed.public_openssh.clone()),
+            run_locally: true,
+            home: Some(home.path().to_path_buf()),
+            ..Behavior::default()
+        })
+        .await;
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let mut server: Server = serde_json::from_value(json!({
+            "id": "srv", "name": "srv", "ip": "127.0.0.1", "port": port, "status": "ready",
+            "managedUsername": "deploy", "createdAt": "2026-09-26T00:00:00Z"
+        }))
+        .unwrap();
+        server.managed_private_key = Some(managed.private_openssh);
+        let site = super::super::shared_tests::request();
+        let authorized = || {
+            std::fs::read_to_string(home.path().join(".ssh/authorized_keys"))
+                .unwrap()
+                .lines()
+                .map(|line| line.split(" ssh-ed25519 ").nth(1).unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let line = |key: &str| {
+            let key = deployment_key(key).unwrap();
+            let blob = key.split(' ').nth(1).unwrap();
+            format!("{blob} fadogen-site:{}", site.id)
+        };
+
+        let first = generate_ed25519_keypair().unwrap().public_openssh;
+        configure_key(&pool, &server, &site, &first).await.unwrap();
+        assert_eq!(authorized(), [line(&first)]);
+        assert_eq!(
+            std::fs::read_to_string(root.join(format!("sites/{}.json", site.id)))
+                .map(|registered| serde_json::from_str::<serde_json::Value>(&registered).unwrap())
+                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(&site.configuration().unwrap()).unwrap()
+        );
+
+        let second = generate_ed25519_keypair().unwrap().public_openssh;
+        configure_key(&pool, &server, &site, &second).await.unwrap();
+        assert_eq!(authorized(), [line(&second)]);
+    }
 
     #[test]
     fn preparing_the_proxy_keeps_the_ssh_access_the_firewall_role_renders() {

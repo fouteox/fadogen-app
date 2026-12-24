@@ -29,10 +29,13 @@ class FakeDeployment(runtime.Deployment):
     """Runs no process and serves exactly the fragments on disk."""
 
     def run(self, *args, **kwargs):
-        return ''
+        return '[]' if args[:2] == ('podman', 'images') else ''
+
+    unready = False
 
     def health(self, color):
-        pass
+        if self.unready:
+            raise RuntimeError('not ready')
 
     def drain(self, color):
         pass
@@ -108,6 +111,11 @@ class PreviewTests(unittest.TestCase):
         self.workflow('3 remove')
         self.workflow('3 remove')
         self.assertEqual(self.workflow('3 ' + IMAGE)['active'], 'blue')
+
+    def test_a_preview_that_never_served_frees_its_ports(self):
+        with patch.object(FakeDeployment, 'unready', True), self.assertRaisesRegex(RuntimeError, 'not ready'):
+            self.workflow('1 ' + IMAGE)
+        self.assertEqual(self.invoke(['list']), [])
 
     def test_the_workflow_key_never_registers_nor_removes_the_environment(self):
         for command in ['remove', 'register /tmp/staged.json', '0 ' + IMAGE, '1234567 ' + IMAGE,

@@ -76,6 +76,16 @@ mod tests {
         assert!(!artifact.contains("APP_KEY"));
     }
 
+    /// GitHub keeps one pending run per group and cancels the previous one, so a
+    /// run that deploys nothing must never wait where a release does.
+    #[test]
+    fn only_the_default_branch_waits_in_the_release_group() {
+        let artifact = render(&site()).unwrap();
+        assert!(artifact.contains(
+            "group: fadogen-deploy-demo-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'release' || github.run_id }}\n"
+        ));
+    }
+
     #[test]
     fn only_a_tunneled_site_reaches_its_server_through_the_tunnel() {
         let exposed = render(&site()).unwrap();
@@ -153,13 +163,12 @@ mod tests {
             assert!(!artifact.contains(token), "{token}");
         }
         let (head, jobs) = artifact.split_once("jobs:\n").unwrap();
+        assert!(head.contains("pull_request:\n    types: [labeled, synchronize, reopened]\n"));
+        assert!(head.contains("pull_request_target:\n    types: [unlabeled, closed]\n"));
+        // A run with nothing to do never replaces the pending run of its pull request.
         assert!(head.contains(
-            "pull_request:\n    types: [labeled, unlabeled, synchronize, reopened, closed]"
+            "  group: >-\n    fadogen-preview-demo-${{ github.event.pull_request.number }}${{\n    (github.event_name == 'pull_request') != (github.event.pull_request.state == 'open' &&\n    contains(github.event.pull_request.labels.*.name, 'fadogen-preview')) &&\n    format('-idle-{0}', github.run_id) || '' }}\n"
         ));
-        assert!(!head.contains("pull_request_target"));
-        assert!(
-            head.contains("group: fadogen-preview-demo-${{ github.event.pull_request.number }}")
-        );
         let (build, rest) = jobs.split_once("  deploy:\n").unwrap();
         let (deploy, remove) = rest.split_once("  remove:\n").unwrap();
         for guarded in [build, remove] {
@@ -182,6 +191,12 @@ mod tests {
             "(github.event.pull_request.state != 'open' ||\n       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))"
         ));
         assert!(remove.contains("FADOGEN_PREVIEW_ACTION: remove"));
+        // GitHub runs no `pull_request` workflow on a pull request in conflict. The event that
+        // does run has the repository's secrets, so its job takes no code from the pull request
+        // and the job that builds that code never answers it.
+        assert!(build.contains("github.event_name == 'pull_request' &&"));
+        assert!(remove.contains("github.event_name == 'pull_request_target' &&"));
+        assert!(!remove.contains("uses:"));
         assert!(!artifact.contains("secrets.FADOGEN_DEPLOY_KEY"));
         assert!(!artifact.contains("FADOGEN_TUNNEL: \"true\""));
         assert!(

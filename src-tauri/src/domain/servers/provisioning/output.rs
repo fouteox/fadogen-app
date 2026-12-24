@@ -7,6 +7,7 @@
 
 const MAX_LINE_BYTES: usize = 8192;
 const MAX_FAILURES: usize = 16;
+const MAX_REASON_CHARS: usize = 1000;
 
 /// Stream progress and keep only a bounded summary for a nonzero exit.
 #[derive(Default)]
@@ -14,6 +15,9 @@ pub struct LineAssembler {
     buffer: Vec<u8>,
     truncated: bool,
     in_recap: bool,
+    /// Why the last failed task failed: a rescued one is followed by the run's
+    /// own failure, or by a recap without any.
+    reason: Option<String>,
     failures: Vec<String>,
 }
 
@@ -48,14 +52,23 @@ impl LineAssembler {
         } else {
             if line.contains("PLAY RECAP") {
                 self.in_recap = true;
+            } else if line.starts_with("fatal: [") {
+                self.reason = failure_reason(line);
             } else if self.in_recap
                 && self.failures.len() < MAX_FAILURES
                 && !line.contains("***")
                 && let Some(stats) = parse_recap_line(line)
             {
                 if stats.failed > 0 {
-                    self.failures
-                        .push(format!("{}: {} failed task(s)", stats.host, stats.failed));
+                    let reason = self
+                        .reason
+                        .take()
+                        .map(|reason| format!(": {reason}"))
+                        .unwrap_or_default();
+                    self.failures.push(format!(
+                        "{}: {} failed task(s){reason}",
+                        stats.host, stats.failed
+                    ));
                 }
                 if stats.unreachable > 0 && self.failures.len() < MAX_FAILURES {
                     self.failures.push(format!("{}: unreachable", stats.host));
@@ -70,6 +83,21 @@ impl LineAssembler {
     pub fn failure_summary(&self) -> Option<String> {
         (!self.failures.is_empty()).then(|| self.failures.join("\n"))
     }
+}
+
+/// What a failed task reports in its `fatal: [host]: FAILED! => {…}` line: the
+/// end of the error output of its command, or else the module's own message.
+/// Ansible censors both for a task marked `no_log`.
+fn failure_reason(line: &str) -> Option<String> {
+    let (_, result) = line.split_once(" => ")?;
+    let result: serde_json::Value = serde_json::from_str(result).ok()?;
+    let reason = ["stderr", "msg"]
+        .iter()
+        .filter_map(|key| result[key].as_str())
+        .map(str::trim)
+        .find(|reason| !reason.is_empty())?;
+    let skipped = reason.chars().count().saturating_sub(MAX_REASON_CHARS);
+    Some(reason.chars().skip(skipped).collect())
 }
 
 /// A user-facing progress label derived from a `TASK [...]` header line.
@@ -230,6 +258,36 @@ mod tests {
         let summary = summarize_failures(&lines).unwrap();
         assert!(summary.contains("web: 2 failed task(s)"));
         assert!(summary.contains("db: unreachable"));
+    }
+
+    #[test]
+    fn a_failed_task_says_why() {
+        let recap = [
+            "PLAY RECAP **********",
+            "web : ok=5 changed=1 unreachable=0 failed=1 skipped=0",
+        ];
+        let summary = |fatal: &str| summarize_failures(&[fatal, recap[0], recap[1]]).unwrap();
+        assert_eq!(
+            summary(
+                r#"fatal: [web]: FAILED! => {"changed": false, "msg": "non-zero return code", "stderr": "The previous proxy is back in place\n"}"#
+            ),
+            "web: 1 failed task(s): The previous proxy is back in place"
+        );
+        assert_eq!(
+            summary(r#"fatal: [web]: FAILED! => {"msg": "No package found", "stderr": ""}"#),
+            "web: 1 failed task(s): No package found"
+        );
+        assert_eq!(
+            summary("fatal: [web]: FAILED! => {\"msg\": \"cut"),
+            "web: 1 failed task(s)"
+        );
+        let long = format!(
+            r#"fatal: [web]: FAILED! => {{"msg": "{}end"}}"#,
+            "é".repeat(4000)
+        );
+        let summary = summary(&long);
+        assert!(summary.ends_with("éend"));
+        assert!(summary.chars().count() < 1100);
     }
 
     #[test]

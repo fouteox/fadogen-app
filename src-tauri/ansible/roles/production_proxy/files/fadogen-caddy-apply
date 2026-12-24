@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Install the production proxy's artifacts, or replace them under live sites.
+
+The staged artifacts are taken as one set. Their image must accept the
+configuration this server renders before anything is replaced, and the proxy must
+then serve that configuration and every site that answered before. Otherwise the
+previous set comes back. An interrupted run leaves that set aside, and the next
+run still falls back to it.
+"""
+
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+ARTIFACTS = {
+    'fadogen-caddy-render': ('.local/bin/fadogen-caddy-render', 0o700),
+    'base.json': ('.config/fadogen/caddy/base.json', 0o600),
+    'caddy.socket': ('.config/systemd/user/caddy.socket', 0o644),
+    'caddy.container': ('.config/containers/systemd/caddy.container', 0o644),
+}
+UNITS = ('caddy.socket', 'caddy.service')
+SITE_SERVERS = ('https', 'tunnel')
+TUNNEL_PORT = 10080
+SERVING_SECONDS = 120
+
+
+class AdminConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__('localhost', timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class SiteConnection(http.client.HTTPConnection):
+    """The proxy's own listener for a hostname, wherever its DNS record points.
+    The certificate is not judged: a site answers or it does not."""
+
+    def __init__(self, host, tunneled):
+        super().__init__(host, timeout=5)
+        self.tunneled = tunneled
+
+    def connect(self):
+        port = TUNNEL_PORT if self.tunneled else 443
+        self.sock = socket.create_connection(('127.0.0.1', port), self.timeout)
+        if not self.tunneled:
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+def fsync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write(path, content, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.proxy-')
+    try:
+        with os.fdopen(descriptor, 'wb') as output:
+            os.fchmod(output.fileno(), mode)
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        fsync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def acquire_lock(lock, timeout=300):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('A deployment still holds the server lock; the proxy was not changed')
+            time.sleep(0.25)
+
+
+class Proxy:
+    def __init__(self, home, staged):
+        self.home = Path(home)
+        self.root = self.home / '.config/fadogen'
+        self.previous = self.root / 'caddy-previous'
+        self.staged = {name: (Path(staged) / name).read_bytes() for name in ARTIFACTS}
+
+    # Commands run from the home: this account cannot enter the administrator's,
+    # where Ansible starts it, and Podman refuses to start from there.
+    def run(self, *args):
+        return subprocess.run(args, check=True, text=True, capture_output=True,
+                              cwd=self.home, timeout=600).stdout
+
+    def attempt(self, *args):
+        """Runs what the change does not depend on."""
+        subprocess.run(args, capture_output=True, cwd=self.home, timeout=300)
+
+    def systemctl(self, *args):
+        return self.run('systemctl', '--user', *args)
+
+    def installed(self, directory=None):
+        """The artifacts in place, or those set aside in `directory`."""
+        paths = {name: directory / name if directory else self.home / destination
+                 for name, (destination, _) in ARTIFACTS.items()}
+        return {name: path.read_bytes() for name, path in paths.items() if path.exists()}
+
+    def install(self, artifacts):
+        for name, (destination, mode) in ARTIFACTS.items():
+            path = self.home / destination
+            if name in artifacts:
+                write(path, artifacts[name], mode)
+            else:
+                path.unlink(missing_ok=True)
+
+    def set_aside(self, artifacts):
+        with tempfile.TemporaryDirectory(dir=self.root, prefix='.caddy-previous-') as directory:
+            complete = Path(directory) / 'set'
+            complete.mkdir()
+            for name, content in artifacts.items():
+                write(complete / name, content, 0o600)
+            fsync_directory(complete)
+            os.rename(complete, self.previous)
+        fsync_directory(self.root)
+
+    def forget_previous(self):
+        # Renamed first: a set only half removed must never be taken for one.
+        with tempfile.TemporaryDirectory(dir=self.root, prefix='.caddy-previous-') as directory:
+            os.rename(self.previous, Path(directory) / 'set')
+            fsync_directory(self.root)
+
+    def image(self):
+        return image_of(self.staged['caddy.container'])
+
+    def fetch(self):
+        """Fetches the image before any lock is taken: its tag names one commit,
+        so a copy already here is the right one."""
+        image = self.image()
+        try:
+            self.run('podman', 'image', 'exists', image)
+        except subprocess.CalledProcessError:
+            self.run('podman', 'pull', image)
+
+    def validate(self):
+        """Renders this server's configuration with the staged renderer and base,
+        and has the staged image provision it without starting it."""
+        with tempfile.TemporaryDirectory(dir=self.root, prefix='.caddy-check-') as directory:
+            check = Path(directory)
+            (check / 'caddy').mkdir()
+            (check / 'caddy/base.json').write_bytes(self.staged['base.json'])
+            (check / 'caddy/sites').symlink_to(self.root / 'caddy/sites')
+            (check / 'sites').symlink_to(self.root / 'sites')
+            write(check / 'render', self.staged['fadogen-caddy-render'], 0o700)
+            rendered = self.run(str(check / 'render'), '--directory', str(check / 'caddy'))
+            (check / 'caddy.json').write_text(rendered)
+            try:
+                self.run('podman', 'run', '--rm', '--network', 'none', '--tmpfs', '/data',
+                         '--volume', f'{self.root}/caddy:/etc/caddy:ro',
+                         '--volume', f'{check}/caddy.json:/caddy.json:ro',
+                         self.image(), 'caddy', 'validate', '--config', '/caddy.json')
+            except subprocess.CalledProcessError as error:
+                # From 125 up, Podman could not run Caddy and says why.
+                if error.returncode >= 125:
+                    raise
+                # Caddy's own output is left out: a DNS module refusing its token quotes it.
+                raise RuntimeError('The new proxy refuses the configuration of this server; nothing was changed') from None
+
+    def admin(self, method, path, body=None):
+        connection = AdminConnection(str(self.root / 'caddy/admin.sock'))
+        try:
+            connection.request(method, path, body=body, headers={'Content-Type': 'application/json'})
+            response = connection.getresponse()
+            data = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            raise RuntimeError(f'The production proxy refused {method} {path}: HTTP {response.status}')
+        return data
+
+    def rendered(self):
+        return self.run(str(self.home / ARTIFACTS['fadogen-caddy-render'][0]))
+
+    def answers(self, host, site):
+        connection = SiteConnection(host, site.get('tunneled', False))
+        try:
+            connection.request('GET', site.get('healthPath', '/'))
+            return connection.getresponse().status == 200
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            connection.close()
+
+    def answering(self):
+        """The published sites that answer through the proxy."""
+        found = []
+        for fragment in sorted((self.root / 'caddy/sites').glob('*.json')):
+            registration = self.root / 'sites' / fragment.name
+            site = json.loads(registration.read_text()) if registration.exists() else {}
+            found += [(host, site) for match in json.loads(fragment.read_text())['match']
+                      for host in match['host'] if self.answers(host, site)]
+        return found
+
+    def require_settled(self):
+        """A deployment or a removal cut before its reload leaves the proxy
+        serving other routes than those deposited. Replacing the proxy would
+        take them without the checks that operation makes, and putting the
+        previous one back would take them too."""
+        try:
+            servers = json.loads(self.admin('GET', '/config/'))['apps']['http']['servers']
+        except OSError:
+            return  # No proxy runs, so none serves anything else.
+        served = [route for name in SITE_SERVERS for route in servers.get(name, {}).get('routes', [])]
+        deposited = [json.loads(path.read_text()) for path in (self.root / 'caddy/sites').glob('*.json')]
+        unsettled = {host for route in served + deposited if route not in served or route not in deposited
+                     for match in route['match'] for host in match['host']}
+        if unsettled:
+            raise RuntimeError(f'A deployment or a removal was cut for {", ".join(sorted(unsettled))}: '
+                               'run it again first. The proxy was not changed')
+
+    def activate(self, changed):
+        self.systemctl('daemon-reload')
+        if 'caddy.socket' in changed:
+            # One transaction: a connection cannot start the service in between.
+            self.systemctl('stop', *UNITS)
+            # A proxy that failed to start may have exhausted its start limit,
+            # which closes the listeners with it.
+            self.attempt('systemctl', '--user', 'reset-failed', *UNITS)
+        self.systemctl('enable', 'caddy.socket')
+        self.systemctl('start', 'caddy.socket')
+        if 'caddy.container' in changed:
+            # The listeners belong to systemd: connections wait for the new proxy.
+            self.systemctl('restart', 'caddy.service')
+        else:
+            self.systemctl('start', 'caddy.service')
+            if changed:
+                self.admin('POST', '/load', self.rendered().encode())
+
+    def verify(self, sites):
+        deadline = time.monotonic() + SERVING_SECONDS
+        while True:
+            try:
+                if json.loads(self.admin('GET', '/config/')) != json.loads(self.rendered()):
+                    raise RuntimeError('The proxy does not run the configuration of this server')
+                silent = [host for host, site in sites if not self.answers(host, site)]
+                if not silent:
+                    return
+                raise RuntimeError('The proxy no longer serves ' + ', '.join(silent))
+            except (OSError, RuntimeError):
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(1)
+
+    def restore(self, sites):
+        """Puts the set aside back, and says what the server runs then."""
+        previous = self.installed(self.previous)
+        self.install(previous)
+        if not previous:
+            # Units systemd refused to load are not there to stop.
+            self.attempt('systemctl', '--user', 'stop', *UNITS)
+            self.systemctl('daemon-reload')
+            return 'No proxy was installed'
+        self.activate(ARTIFACTS)
+        self.verify(sites)
+        return 'The previous proxy is back in place'
+
+    def apply(self):
+        """Whether the proxy changed."""
+        self.require_settled()
+        interrupted = self.previous.exists()
+        current = self.installed()
+        changed = set(ARTIFACTS) if interrupted else {
+            name for name in ARTIFACTS if current.get(name) != self.staged[name]}
+        if not changed:
+            self.activate(changed)
+            self.verify([])
+            return False
+        self.validate()
+        sites = self.answering()
+        if not interrupted:
+            self.set_aside(current)
+        self.install(self.staged)
+        try:
+            self.activate(changed)
+            self.verify(sites)
+        except Exception as failure:
+            try:
+                outcome = self.restore(sites)
+            except Exception as error:
+                raise RuntimeError(f'{describe(failure)}. The previous proxy did not come back: {describe(error)}') from None
+            self.forget_previous()
+            raise RuntimeError(f'{describe(failure)}. {outcome}') from None
+        self.forget_previous()
+        self.discard_image(current)
+        return True
+
+    def discard_image(self, replaced):
+        """Frees the disk of the image the proxy no longer runs, which the
+        registry keeps: what fails here never fails the change."""
+        unit = replaced.get('caddy.container')
+        if unit is not None and image_of(unit) != self.image():
+            self.attempt('podman', 'rmi', image_of(unit))
+
+
+def image_of(unit):
+    for line in unit.decode().splitlines():
+        if line.startswith('Image='):
+            return line[6:]
+    raise ValueError('The proxy Unit names no image')
+
+
+def describe(error):
+    if not isinstance(error, subprocess.CalledProcessError):
+        return str(error)
+    if error.cmd[0] == 'systemctl':
+        return f'{" ".join(error.cmd)} failed, see journalctl --user -u caddy.service'
+    return f'{" ".join(error.cmd[:2])} failed: {(error.stderr or "").strip()[-600:]}'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('staged', type=Path)
+    args = parser.parse_args()
+    os.environ['XDG_RUNTIME_DIR'] = f'/run/user/{os.getuid()}'
+    proxy = Proxy(Path.home(), args.staged)
+    try:
+        proxy.fetch()
+        with (proxy.root / 'deployment.lock').open('a') as lock:
+            acquire_lock(lock)
+            print('changed' if proxy.apply() else 'unchanged')
+    except Exception as error:
+        print(describe(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -39,11 +39,18 @@ class FakeDeployment(runtime.Deployment):
                                'units': {color: '[Container]\nImage=FADOGEN_IMAGE_REFERENCE\n' for color in ['blue', 'green']}})
         self.calls = []
         self.fail_health = False
+        self.images = set()
         self.reload_failures = 0
         self.serving = None
 
     def run(self, *args, **kwargs):
         self.calls.append(args)
+        if args[:2] == ('podman', 'pull'):
+            self.images.add(args[2])
+        elif args[:2] == ('podman', 'images'):
+            return runtime.json.dumps([{'Id': name, 'Names': [name], 'RepoDigests': []} for name in sorted(self.images)])
+        elif args[:2] == ('podman', 'rmi'):
+            self.images -= set(args[2:])
         return ''
 
     def health(self, color):
@@ -314,6 +321,95 @@ class ExplicitRecoveryTests(unittest.TestCase):
         self.assertEqual(fresh.serving, 'blue')
 
 
+def release(letter):
+    return 'ghcr.io/acme/app:' + letter * 40
+
+
+class StaleImageTests(unittest.TestCase):
+    REPOSITORY = 'ghcr.io/acme/app'
+
+    def stale(self, images, kept=()):
+        return runtime.stale_images(images, self.REPOSITORY, set(kept))
+
+    def test_only_unreferenced_images_of_the_repository_are_stale(self):
+        images = [{'Id': letter, 'Names': [name], 'RepoDigests': []} for letter, name in [
+            ('1', release('a')), ('2', release('b')), ('3', 'ghcr.io/acme/app-other:' + 'c' * 40),
+            ('4', 'docker.io/library/debian:13')]]
+        images.append({'Id': '5', 'Names': None, 'RepoDigests': None})
+        self.assertEqual(self.stale(images, [release('b')]), [release('a')])
+
+    def test_a_kept_build_only_loses_its_other_tags(self):
+        # Podman lists an image once per name.
+        image = {'Id': '1', 'Names': [release('a'), release('b')], 'RepoDigests': []}
+        self.assertEqual(self.stale([image, image], [release('b')]), [release('a')])
+
+    def test_an_image_deployed_by_digest_is_known_by_it(self):
+        digest = self.REPOSITORY + '@sha256:' + 'd' * 64
+        image = {'Id': '1', 'Names': None, 'RepoDigests': [digest]}
+        self.assertEqual(self.stale([image]), ['1'])
+        self.assertEqual(self.stale([image], [digest]), [])
+        tagged = {'Id': '1', 'Names': [release('a')], 'RepoDigests': [digest]}
+        self.assertEqual(self.stale([tagged], [digest]), [])
+
+
+class ImageRetentionTests(unittest.TestCase):
+    setUp = FailureAndRollbackTests.setUp
+
+    def register(self, deployment):
+        runtime.atomic_write(deployment.root / 'sites' / (deployment.site['id'] + '.json'),
+                             runtime.json.dumps(deployment.site))
+
+    def test_a_site_keeps_its_release_and_the_one_it_rolls_back_to(self):
+        self.register(self.deploy)
+        for letter in 'bcd':
+            self.deploy.deploy(release(letter))
+        self.assertEqual(self.deploy.images, {release('c'), release('d')})
+        self.assertEqual(self.deploy.previous_image(), release('c'))
+        self.assertLessEqual(len(runtime.json.loads(self.deploy.history.read_text())), 2)
+
+    def test_a_failed_candidate_costs_neither_release(self):
+        self.register(self.deploy)
+        self.deploy.deploy(release('b'))
+        self.deploy.fail_health = True
+        with self.assertRaisesRegex(RuntimeError, 'not ready'):
+            self.deploy.deploy(release('c'))
+        self.assertLessEqual({release('a'), release('b')}, self.deploy.images)
+        self.deploy.fail_health = False
+        self.assertEqual(self.deploy.rollback()['image'], release('a'))
+
+    def test_another_site_of_the_repository_keeps_its_images(self):
+        self.register(self.deploy)
+        other = runtime.Deployment(self.deploy.home, dict(
+            self.deploy.site, id='other', domain='other.example.com', ports={'blue': 18180, 'green': 18181}))
+        self.register(other)
+        other.write_unit('blue', release('e'), True)
+        # Its retired colour ran a candidate that failed: only the history
+        # still names the release it rolls back to.
+        other.write_unit('green', release('f'), False)
+        runtime.atomic_write(other.fragment, runtime.json.dumps(other.route('blue')))
+        runtime.atomic_write(other.history, runtime.json.dumps({release('e'): release('9')}))
+        self.deploy.images |= {release(letter) for letter in 'ef98'}
+        self.deploy.deploy(release('b'))
+        self.assertEqual(self.deploy.images, {release(letter) for letter in 'abef9'})
+
+    def test_removing_a_site_frees_its_images(self):
+        self.register(self.deploy)
+        self.deploy.deploy(release('b'))
+        self.deploy.remove()
+        self.assertEqual(self.deploy.images, set())
+
+    def test_an_image_podman_keeps_never_fails_a_successful_deployment(self):
+        original = self.deploy.run
+        def refuse(*args, **kwargs):
+            if args[:2] == ('podman', 'rmi'):
+                raise RuntimeError('image is in use')
+            return original(*args, **kwargs)
+        self.deploy.run = refuse
+        for letter in 'bc':
+            result = self.deploy.deploy(release(letter))
+        self.assertEqual(result['image'], release('c'))
+
+
 class RegistrationRetryTests(unittest.TestCase):
     setUp = FailureAndRollbackTests.setUp
 
@@ -379,7 +475,59 @@ class QueueTests(unittest.TestCase):
 
 
 class RuntimeEntrypointTests(unittest.TestCase):
-    def test_failed_first_attempt_releases_its_registration_from_the_entrypoint(self):
+    def invoke(self, fake, *arguments, command=None):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        environment = {} if command is None else {'SSH_ORIGINAL_COMMAND': command}
+        output = io.StringIO()
+        with patch.object(runtime.Path, 'home', return_value=fake.home), \
+                patch.object(runtime, 'Deployment', return_value=fake), \
+                patch.object(runtime.sys, 'argv', ['fadogen', *arguments]), \
+                patch.dict(runtime.os.environ, environment, clear=True), contextlib.redirect_stdout(output):
+            runtime.main()
+        return runtime.json.loads(output.getvalue())
+
+    def stage(self, fake, **changes):
+        staged = fake.home / 'request.json'
+        runtime.atomic_write(staged, runtime.json.dumps(dict(fake.site, **changes)))
+        return str(staged)
+
+    def test_a_registered_site_waits_for_the_first_deployment_of_its_workflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = FakeDeployment(directory)
+            self.assertIsNone(self.invoke(fake, 'demo', 'register', self.stage(fake)))
+            self.assertEqual([call for call in fake.calls if call[0] == 'podman'], [])
+            self.assertEqual(self.invoke(fake, 'list')[0]['active'], 'pending')
+            # A release that fails leaves the site ready for the next push.
+            fake.fail_health = True
+            with self.assertRaisesRegex(RuntimeError, 'not ready'):
+                self.invoke(fake, '--locked', 'demo', command='ghcr.io/acme/app:' + 'a' * 40)
+            self.assertFalse(fake.unit('blue').exists())
+            fake.fail_health = False
+            deployed = self.invoke(fake, '--locked', 'demo', command='ghcr.io/acme/app:' + 'b' * 40)
+            self.assertEqual(deployed['active'], 'blue')
+
+    def test_registering_a_published_site_again_leaves_what_it_serves(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = FakeDeployment(directory)
+            self.invoke(fake, 'demo', 'register', self.stage(fake))
+            self.invoke(fake, 'demo', 'ghcr.io/acme/app:' + 'a' * 40)
+            before = (fake.root / 'sites/demo.json').read_text()
+            staged = self.stage(fake, healthPath='/other')
+            self.invoke(fake, 'demo', 'register', staged)
+            self.assertEqual((fake.root / 'sites/demo.json').read_text(), before)
+            self.assertFalse(runtime.Path(staged).exists())
+
+    def test_the_workflow_key_never_registers_a_site(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = FakeDeployment(directory)
+            self.invoke(fake, 'demo', 'register', self.stage(fake))
+            for command in ['register', 'register ' + self.stage(fake)]:
+                with self.assertRaises(ValueError):
+                    self.invoke(fake, '--locked', 'demo', command=command)
+
+    def test_failed_first_attempt_keeps_its_registration_from_the_entrypoint(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
             fake = FakeDeployment(directory)
@@ -389,7 +537,7 @@ class RuntimeEntrypointTests(unittest.TestCase):
             with patch.object(runtime.Path, 'home', return_value=fake.home), patch.object(runtime, 'Deployment', return_value=fake), patch.object(runtime.sys, 'argv', ['fadogen', 'demo', 'ghcr.io/acme/app:' + 'a' * 40, str(staged)]):
                 with self.assertRaisesRegex(RuntimeError, 'not ready'):
                     runtime.main()
-            self.assertFalse((fake.root / 'sites/demo.json').exists())
+            self.assertTrue((fake.root / 'sites/demo.json').exists())
             self.assertFalse(fake.unit('blue').exists())
             self.assertTrue((fake.home / '.local/bin/fadogen-site-deploy').exists())
 

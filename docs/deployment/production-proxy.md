@@ -66,10 +66,27 @@ the CI runs on the bot's pull request. The workflow never approves or merges it.
   atomically updates only nftables' `fadogen` table. Later provisioning preserves
   80/443 for prepared exposed servers. Preparation passes the server's tunnel
   state to that firewall, so a tunneled server still opens no ingress.
-- Preparation is repeatable with unchanged artifacts. With configured sites,
-  changing the proxy image, Unit, sockets, renderer, or base configuration is
-  refused before replacement: a live proxy upgrade requires a separate
-  maintenance operation. Site deployments reload Caddy without restarting it.
+- Preparation is repeatable, and it is also how a server takes a new proxy
+  image, Unit, sockets, renderer or base configuration, published sites
+  included. The role stages the artifacts in `.config/fadogen/caddy-staged`,
+  then `fadogen-caddy-apply` compares them with those in place and changes
+  nothing when they match. Otherwise it fetches the image before taking any
+  lock. Under the deployment lock, the new image must then accept the
+  configuration this server renders, before anything is replaced. A deployment
+  or a removal cut before its reload leaves the proxy serving other routes than
+  those deposited, and must be run again first.
+- The artifacts change as one set, the previous one kept aside in
+  `.config/fadogen/caddy-previous` until the new proxy runs the rendered
+  configuration and every site that answered before answers again, within 120
+  seconds. Otherwise the previous set comes back and the preparation fails with
+  the reason. A run cut in the middle leaves that set aside, and the next one
+  still falls back to it. The replaced image leaves the server at the end.
+- Replacing the image restarts Caddy. systemd keeps ports 80 and 443 open
+  meanwhile, so new connections wait, and a request in flight at that instant
+  can be cut. The tunnel listener belongs to Caddy itself: a tunneled site
+  refuses connections until the new process listens. A socket change closes the
+  public ports for that moment too. Site deployments reload Caddy without
+  restarting it.
 - A DNS-01 token is limited to the DNS of one zone, so each zone has its own
   file, `.config/fadogen/caddy/dns01/<module>/<zone>.token`, owned by `deploy`
   in mode 0600 inside 0700 directories. It reaches Caddy as
@@ -137,8 +154,10 @@ to route through.
 
 Python tests exercise deterministic boot/reload rendering, invalid fragment
 rejection without destroying the last rendered file, duplicate hostnames, and
-firewall behavior for prepared, unprepared, and tunneled servers. The playbook
-is syntax checked. Caddy 2.11.4 also accepts both the empty and a rendered
+firewall behavior for prepared, unprepared, and tunneled servers. Others run the
+replacement of the proxy against a simulated host: a refused configuration, a
+proxy that does not start, a site that no longer answers and an interrupted run.
+The playbook is syntax checked. Caddy 2.11.4 also accepts both the empty and a rendered
 one-site configuration with `caddy validate`, using disposable configuration
 and data directories without starting a server. The image workflow checks both DNS modules in both target
 architectures. The existing prototype's live TLS/socket-activation evidence is
@@ -147,8 +166,8 @@ recorded in ADR 0021; it is not a live qualification of this implementation.
 The [disposable VM integration scenario](../testing/deployment-vm.md)
 exercises the actual preparation service, custom image, SSH executor, HTTP-01
 issuance against a local Pebble CA, DNS-01 issuance for a name that does not
-point to the server, described in [its note](../testing/dns01-issuance.md), HTTPS traffic, client IP preservation and
-CA-offline reboot. Public ACME and cloud-provider VPS qualification remain
+point to the server, described in [its note](../testing/dns01-issuance.md), HTTPS traffic, client IP preservation, a
+proxy replaced under a live site and CA-offline reboot. Public ACME and cloud-provider VPS qualification remain
 separate, as does interruption at every deployment step. The scenario creates
 no cloud resources and publishes no image.
 

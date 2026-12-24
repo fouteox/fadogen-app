@@ -4,6 +4,7 @@ use russh::server::{self, Auth, Handler, Msg, Session};
 use russh::{Channel, ChannelId};
 use russh_sftp::protocol::{Handle, OpenFlags, Status, StatusCode};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -35,6 +36,10 @@ pub(crate) struct Behavior {
     /// client sent once it sends EOF. The fields above that shape an
     /// answer are then ignored.
     pub(crate) run_locally: bool,
+    /// The home of the account that logs in, where exec, with
+    /// [`Behavior::run_locally`], and SFTP then start. Without one, exec runs
+    /// in this process's own and SFTP keeps its files in memory.
+    pub(crate) home: Option<PathBuf>,
 }
 
 struct TestHandler {
@@ -100,6 +105,7 @@ impl Handler for TestHandler {
                 session.channel_success(channel)?;
                 let fs = MemoryFs {
                     files: self.behavior.sftp_files.clone(),
+                    home: self.behavior.home.clone(),
                 };
                 russh_sftp::server::run(stream.into_stream(), fs).await;
             }
@@ -155,7 +161,7 @@ impl Handler for TestHandler {
         let Some((command, input)) = self.execs.remove(&channel) else {
             return Ok(());
         };
-        let output = run_with_input(&command, &input).await;
+        let output = run_with_input(&command, &input, self.behavior.home.as_deref()).await;
         session.data(channel, output.stdout)?;
         session.extended_data(channel, 1, output.stderr)?;
         session.exit_status_request(channel, output.status.code().unwrap_or(255) as u32)?;
@@ -166,11 +172,15 @@ impl Handler for TestHandler {
 }
 
 /// Runs `command` as a login shell `sh` would, with `input` on its
-/// standard input.
-async fn run_with_input(command: &[u8], input: &[u8]) -> std::process::Output {
+/// standard input, from the account's `home` if it has one.
+async fn run_with_input(command: &[u8], input: &[u8], home: Option<&Path>) -> std::process::Output {
     use tokio::io::AsyncWriteExt;
     let command = String::from_utf8(command.to_vec()).expect("a UTF-8 command");
-    let mut child = tokio::process::Command::new("sh")
+    let mut shell = tokio::process::Command::new("sh");
+    if let Some(home) = home {
+        shell.current_dir(home).env("HOME", home);
+    }
+    let mut child = shell
         .arg("-c")
         .arg(command)
         .stdin(std::process::Stdio::piped())
@@ -189,9 +199,11 @@ async fn run_with_input(command: &[u8], input: &[u8]) -> std::process::Output {
 }
 
 /// SFTP server backed by [`SftpFiles`]: open honors `TRUNCATE`, writes land
-/// at their offset, and the handle is the path itself.
+/// at their offset, and the handle is the path itself. A file is written under
+/// `home` as it closes.
 struct MemoryFs {
     files: SftpFiles,
+    home: Option<PathBuf>,
 }
 
 impl MemoryFs {
@@ -248,7 +260,12 @@ impl russh_sftp::server::Handler for MemoryFs {
         Ok(Self::ok(id))
     }
 
-    async fn close(&mut self, id: u32, _handle: String) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        if let Some(home) = &self.home {
+            let files = self.files.lock().expect("sftp files lock");
+            let content = files.get(&handle).ok_or(StatusCode::NoSuchFile)?;
+            std::fs::write(home.join(&handle), content).map_err(|_| StatusCode::Failure)?;
+        }
         Ok(Self::ok(id))
     }
 }

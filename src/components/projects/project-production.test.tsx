@@ -431,12 +431,15 @@ test("workflow tools target a single site and clear its inputs when changing tar
     ]),
   );
   await screen.findByText("Deployment key installed.");
+  fireEvent.change(screen.getByLabelText("Dedicated deployment public key"), {
+    target: { value: "ssh-ed25519 unsent" },
+  });
   const picker = screen.getByLabelText("Select site");
   picker.focus();
   fireEvent.change(picker, { target: { value: "second" } });
   expect(document.activeElement === picker).toBe(true);
   expect(screen.queryByLabelText("Generated workflow") === null).toBe(true);
-  expect(screen.queryByLabelText("Dedicated deployment public key") === null).toBe(true);
+  expect(screen.getByLabelText<HTMLInputElement>("Dedicated deployment public key").value).toBe("");
   click("Generate workflow");
   await waitFor(() =>
     expect(actions()[3]).toEqual({
