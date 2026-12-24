@@ -114,9 +114,9 @@ install_packages() {
 }
 : >"$logs/packages.log"
 if [ "$distro" != fedora ]; then
-  install_packages 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh procps'
+  install_packages 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh procps libnss3-tools'
 else
-  install_packages 'sudo dnf -y -q --refresh install podman netavark aardvark-dns passt crun conmon container-selinux gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh tar procps-ng && sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux'
+  install_packages 'sudo dnf -y -q --refresh install podman netavark aardvark-dns passt crun conmon container-selinux gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh tar procps-ng nss-tools && sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux'
 fi
 vm 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' >>"$logs/packages.log" 2>&1
 # The user manager started with the first SSH session, before dbus-user-session
