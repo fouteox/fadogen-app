@@ -1,5 +1,10 @@
 use super::*;
 
+/// How long a change may take to arrive and still prove that no stalled fetch held it up:
+/// those end long after. The encryption of a debug build takes seconds of it on a busy
+/// machine.
+const WHILE_STALLED: Duration = Duration::from_secs(blob_transfer::FETCH_TIMEOUT.as_secs() / 2);
+
 /// A member whose announced provider takes the request and never answers holds up only
 /// its own fetch: the admin's next change still reaches the other device at once.
 #[tokio::test]
@@ -40,7 +45,7 @@ async fn a_stalled_provider_does_not_delay_another_members_announcement() {
     // ...and the admin changes the team while that fetch hangs.
     let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
     eventually(
-        Duration::from_secs(5),
+        WHILE_STALLED,
         "a provider that never answers must not hold up the admin's change",
         async || stored(&devices.b_db, &team).await.as_deref() == Some(blob.as_str()),
     )
@@ -79,7 +84,7 @@ async fn a_flood_of_unknown_signers_does_not_delay_a_member_announcement() {
     .await;
     let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
     eventually(
-        Duration::from_secs(5),
+        WHILE_STALLED,
         "identities the team does not know must not hold up a member's change",
         async || stored(&devices.b_db, &team).await.as_deref() == Some(blob.as_str()),
     )
@@ -174,7 +179,7 @@ async fn a_member_with_stalled_lanes_leaves_room_for_the_admins_change() {
     .await;
     let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
     eventually(
-        Duration::from_secs(5),
+        WHILE_STALLED,
         "stalled fetches must leave a place for the admin's change",
         async || stored(&devices.b_db, &team).await.as_deref() == Some(blob.as_str()),
     )

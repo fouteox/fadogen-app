@@ -50,7 +50,7 @@ pub const TEAM_BLOB_ALPN: &[u8] = b"fadogen/team-blob/1";
 
 /// Time a fetch gets to connect and get an answer going, and a serving device to receive
 /// a request.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Least transfer rate a response is given time for, one second per MiB, so that the
 /// largest team blob still crosses a slow relayed path.
