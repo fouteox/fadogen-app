@@ -16,6 +16,7 @@ export type {
   NativePlanWarning_Serialize as NativePlanWarning,
   NativeSwitchPlan_Serialize as NativeSwitchPlan,
   PhpVersion_Serialize as PhpVersion,
+  PkiStatus_Serialize as PkiStatus,
   PodmanStatus_Serialize as PodmanStatus,
   ProcessView_Serialize as ProcessView,
   Project_Serialize as Project,

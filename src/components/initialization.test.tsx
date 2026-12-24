@@ -16,6 +16,7 @@ import { mockPlatform } from "@/test/platform";
 import { mockPlugins } from "@/test/plugins";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
+import { Toaster, toast } from "sonner";
 import type { PkiStatus } from "@/types";
 import { settingsKeys } from "@/lib/query-keys";
 import { ErrorFallback } from "./error-fallback";
@@ -97,7 +98,7 @@ test("startup checks certificate trust even if settings report completion", asyn
     getSettings: () => ({ ...SETTINGS, onboardingCompleted: false, language: "en" }),
     consumeInitialMinimize: () => false,
     getPkiStatus: () => trust.promise,
-    setupPki: () => null,
+    setupPki: () => [],
   });
   mockStartupPlugins();
   try {
@@ -106,7 +107,7 @@ test("startup checks certificate trust even if settings report completion", asyn
     const intro = document.querySelector('[data-playing="true"]');
     expect(intro !== null).toBe(true);
     expect(screen.queryByText("Home") === null).toBe(true);
-    await act(async () => trust.resolve({ status: "NeedsInstallation" }));
+    await act(async () => trust.resolve({ status: "NeedsInstallation", certutil_command: null }));
     expect(screen.queryByRole("dialog") === null).toBe(true);
     expect(document.querySelector('[data-playing="true"]') === intro).toBe(true);
     const end = new Event("animationend", { bubbles: true });
@@ -134,7 +135,7 @@ test("a completed profile starts with its saved settings and never replays the e
     hasAgeKey: () => true,
     hasUserBlob: () => true,
     consumeInitialMinimize: () => false,
-    getPkiStatus: () => ({ status: "Ready" }),
+    getPkiStatus: () => ({ status: "Ready", refused_databases: [] }),
   });
   mockStartupPlugins();
   try {
@@ -154,6 +155,40 @@ test("a completed profile starts with its saved settings and never replays the e
   }
 });
 
+test("a browser that refused the certificate is named without blocking the app", async () => {
+  mockWindows("main");
+  const previous = i18n.language;
+  const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
+  mockCommands({
+    getSettings: () => ({ ...SETTINGS, language: "en" }),
+    hasAgeKey: () => true,
+    hasUserBlob: () => true,
+    consumeInitialMinimize: () => false,
+    getPkiStatus: () => ({
+      status: "Ready",
+      refused_databases: ["/home/demo/.mozilla/firefox/abcd.default"],
+    }),
+  });
+  mockStartupPlugins();
+  try {
+    await renderWithProviders(
+      <>
+        <StoreInitializer>Home</StoreInitializer>
+        <Toaster />
+      </>,
+    );
+    await screen.findByText("Firefox or Chrome could not get the local certificate");
+    expect(screen.queryByText("/home/demo/.mozilla/firefox/abcd.default") !== null).toBe(true);
+    expect(screen.queryByText("Home") !== null).toBe(true);
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+  } finally {
+    toast.dismiss();
+    initialize.mockRestore();
+    useUpdaterStore.getState().dismiss();
+    await i18n.changeLanguage(previous);
+  }
+});
+
 test("finishing onboarding starts the backend services once", async () => {
   localStorage.setItem("fadogen-startup-played", "1");
   mockWindows("main");
@@ -164,7 +199,7 @@ test("finishing onboarding starts the backend services once", async () => {
     hasAgeKey: () => true,
     hasUserBlob: () => true,
     consumeInitialMinimize: () => false,
-    getPkiStatus: () => ({ status: "Ready" }),
+    getPkiStatus: () => ({ status: "Ready", refused_databases: [] }),
     postOnboardingInit: () => null,
   });
   mockStartupPlugins();

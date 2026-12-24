@@ -3,23 +3,53 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::shared::shell::{NulInValue, Script, shell_quote};
 
-#[derive(Debug, Clone, Copy)]
+/// A family of distributions, which its trust store tells: the ones derived
+/// from another name themselves in many ways, and keep its directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Distro {
-    Debian,
     Fedora,
+    Debian,
     Arch,
-    Unknown,
+    Suse,
 }
 
 impl Distro {
+    /// The family of the system whose root directory is `root`, `None` when it
+    /// has the trust store of none.
+    pub(super) fn detect(root: &Path) -> Option<Self> {
+        [Self::Fedora, Self::Debian, Self::Arch, Self::Suse]
+            .into_iter()
+            .find(|distro| distro.anchors(root).is_dir())
+    }
+
+    /// The directory of the authorities the user of the machine adds.
+    pub(super) fn anchors(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Fedora => "etc/pki/ca-trust/source/anchors",
+            Self::Debian => "usr/local/share/ca-certificates",
+            Self::Arch => "etc/ca-certificates/trust-source/anchors",
+            Self::Suse => "etc/pki/trust/anchors",
+        })
+    }
+
+    /// The command that installs `certutil`.
+    pub(super) fn certutil_install_command(self) -> &'static str {
+        match self {
+            Self::Fedora => "sudo dnf install nss-tools",
+            Self::Debian => "sudo apt install libnss3-tools",
+            Self::Arch => "sudo pacman -S nss",
+            Self::Suse => "sudo zypper install mozilla-nss-tools",
+        }
+    }
+
     /// The command that rebuilds this distribution's trust database.
     fn update(self) -> &'static str {
         match self {
-            Self::Debian | Self::Unknown => "update-ca-certificates",
+            Self::Debian | Self::Suse => "update-ca-certificates",
             Self::Fedora => "update-ca-trust extract",
             Self::Arch => "trust extract-compat",
         }
@@ -102,7 +132,6 @@ fn quote(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::process::Command;
 
     const TOOLS: [&str; 5] = [
@@ -208,6 +237,43 @@ mod tests {
     }
 
     #[test]
+    fn a_system_is_known_by_the_trust_store_it_has() {
+        for (anchors, install) in [
+            (
+                "etc/pki/ca-trust/source/anchors",
+                Some("sudo dnf install nss-tools"),
+            ),
+            (
+                "usr/local/share/ca-certificates",
+                Some("sudo apt install libnss3-tools"),
+            ),
+            (
+                "etc/ca-certificates/trust-source/anchors",
+                Some("sudo pacman -S nss"),
+            ),
+            (
+                "etc/pki/trust/anchors",
+                Some("sudo zypper install mozilla-nss-tools"),
+            ),
+            ("etc/nixos", None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join(anchors)).unwrap();
+
+            let distro = Distro::detect(root.path());
+
+            assert_eq!(
+                distro.map(Distro::certutil_install_command),
+                install,
+                "{anchors}"
+            );
+            if let Some(distro) = distro {
+                assert_eq!(distro.anchors(root.path()), root.path().join(anchors));
+            }
+        }
+    }
+
+    #[test]
     fn hostile_paths_reach_cp_and_setcap_intact_and_run_nothing() {
         let probe = tempfile::tempdir().unwrap();
         let certificate = hostile_dir(probe.path()).join("root.crt");
@@ -242,7 +308,7 @@ mod tests {
     fn each_distro_updates_its_trust_store_and_setcap_only_runs_when_asked() {
         for (distro, update_tool, update_args) in [
             (Distro::Debian, "update-ca-certificates", vec![]),
-            (Distro::Unknown, "update-ca-certificates", vec![]),
+            (Distro::Suse, "update-ca-certificates", vec![]),
             (
                 Distro::Fedora,
                 "update-ca-trust",

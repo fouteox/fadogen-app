@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { mockCommands, type PkiStatus } from "@/bindings";
-import type { CaddyStatusResponse } from "@/types";
+import { mockCommands } from "@/bindings";
+import type { CaddyStatusResponse, PkiStatus } from "@/types";
 import { testQueryClient } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
 import { blobQueries } from "./blob";
@@ -17,7 +17,7 @@ test("a disconnect during launch cannot pause local profile and proxy checks", a
   const client = testQueryClient();
   client.mount();
   const online = onlineManager.isOnline();
-  const pki: PkiStatus = { status: "Ready" };
+  const pki: PkiStatus = { status: "Ready", refused_databases: [] };
   const proxy: CaddyStatusResponse = { status: "running", startupError: null };
   mockCommands({
     getSettings: () => SETTINGS,

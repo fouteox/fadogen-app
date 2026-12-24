@@ -30,6 +30,7 @@ PACKAGES=(
   librsvg2-dev
   patchelf
   libcap2-bin
+  libnss3-tools
   podman
   xdg-utils
   zsh

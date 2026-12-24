@@ -52,3 +52,31 @@ pub(crate) fn write_executable(path: &Path, body: &str, mode: u32) {
         path.display()
     );
 }
+
+/// Runs the calling test alone in a child of this test binary, with the
+/// environment `configure` gives it: `false` in the parent, once the child has
+/// passed, `true` in the child, which then runs the body. For a test that must
+/// own its `PATH` or its `HOME`.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_isolated_child(configure: impl FnOnce(&mut std::process::Command)) -> bool {
+    const MARK: &str = "FADOGEN_ISOLATED_TEST";
+    if std::env::var_os(MARK).is_some() {
+        return true;
+    }
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .expect("a test thread carries its test's name");
+    let mut child =
+        std::process::Command::new(std::env::current_exe().expect("the path of the test binary"));
+    child.args(["--exact", name, "--nocapture"]).env(MARK, "1");
+    configure(&mut child);
+    let output = child.output().expect("run the isolated test");
+    assert!(
+        output.status.success(),
+        "{name}, isolated, failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}

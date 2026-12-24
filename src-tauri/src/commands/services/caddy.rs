@@ -150,15 +150,16 @@ async fn pki_status_once_settled(
     let _ = settled.subscribe().wait_for(|settled| *settled).await;
     tokio::task::spawn_blocking(check)
         .await
-        .unwrap_or(PkiStatus::NeedsInstallation)
+        .unwrap_or_else(|_| PkiStatus::needs_installation())
 }
 
-/// Sets up PKI (generates CA and installs to trust stores).
+/// Sets up PKI (generates CA and installs to trust stores), and returns the
+/// databases of the browsers that refused it.
 /// Caddy/FPM startup is fire-and-forget so the UI is never blocked.
 #[tauri::command]
-pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
+pub async fn setup_pki(state: State<'_, AppState>) -> Result<Vec<String>> {
     let caddy_binary = crate::infra::paths::caddy_binary_path()?;
-    tokio::task::spawn_blocking(move || {
+    let refused_databases = tokio::task::spawn_blocking(move || {
         crate::domain::services::caddy::pki::ensure_pki_ready(&caddy_binary)
     })
     .await
@@ -188,7 +189,7 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
         }
     });
 
-    Ok(())
+    Ok(refused_databases)
 }
 
 #[cfg(test)]
@@ -200,7 +201,9 @@ mod tests {
         let settled = tokio::sync::watch::Sender::new(false);
         let early = tokio::time::timeout(
             std::time::Duration::from_millis(200),
-            pki_status_once_settled(&settled, || PkiStatus::Ready),
+            pki_status_once_settled(&settled, || PkiStatus::Ready {
+                refused_databases: Vec::new(),
+            }),
         )
         .await;
         assert!(
@@ -210,8 +213,8 @@ mod tests {
 
         settled.send_replace(true);
         assert!(matches!(
-            pki_status_once_settled(&settled, || PkiStatus::NeedsInstallation).await,
-            PkiStatus::NeedsInstallation
+            pki_status_once_settled(&settled, PkiStatus::needs_installation).await,
+            PkiStatus::NeedsInstallation { .. }
         ));
     }
 }

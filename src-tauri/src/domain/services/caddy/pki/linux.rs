@@ -9,27 +9,8 @@ use crate::infra::pkexec;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn detect_distro() -> Distro {
-    std::fs::read_to_string("/etc/os-release")
-        .map(|content| {
-            if content.contains("ID=debian")
-                || content.contains("ID=ubuntu")
-                || content.contains("ID_LIKE=debian")
-            {
-                Distro::Debian
-            } else if content.contains("ID=fedora")
-                || content.contains("ID=rhel")
-                || content.contains("ID=centos")
-                || content.contains("ID_LIKE=fedora")
-            {
-                Distro::Fedora
-            } else if content.contains("ID=arch") || content.contains("ID_LIKE=arch") {
-                Distro::Arch
-            } else {
-                Distro::Unknown
-            }
-        })
-        .unwrap_or(Distro::Unknown)
+fn distro() -> Option<Distro> {
+    Distro::detect(Path::new("/"))
 }
 
 fn system_cert_filename() -> &'static str {
@@ -40,23 +21,14 @@ fn system_cert_filename() -> &'static str {
     }
 }
 
-fn system_cert_dir() -> &'static str {
-    match detect_distro() {
-        Distro::Debian | Distro::Unknown => "/usr/local/share/ca-certificates",
-        Distro::Fedora => "/etc/pki/ca-trust/source/anchors",
-        Distro::Arch => "/etc/ca-certificates/trust-source/anchors",
-    }
-}
-
-fn system_cert_path() -> PathBuf {
-    Path::new(system_cert_dir()).join(system_cert_filename())
+fn system_cert_path(distro: Distro) -> PathBuf {
+    distro.anchors(Path::new("/")).join(system_cert_filename())
 }
 
 pub fn is_trusted(path: &Path) -> Result<bool> {
-    let system = system_cert_path();
-    if !system.exists() {
+    let Some(system) = distro().map(system_cert_path).filter(|path| path.exists()) else {
         return Ok(false);
-    }
+    };
 
     let local = std::fs::read(path)?;
     let system_content = std::fs::read(system)?;
@@ -72,8 +44,14 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     }
     let capability_target = capabilities::capability_needs_setting(&read).then_some(caddy_binary);
 
-    let distro = detect_distro();
-    let destination = system_cert_path();
+    let distro = distro().ok_or_else(|| {
+        ServiceError::Pki(
+            "This distribution keeps its trusted certificates where Fadogen does not know to \
+             add one"
+                .into(),
+        )
+    })?;
+    let destination = system_cert_path(distro);
     let args = pkexec_args(distro, path, &destination, capability_target)
         .map_err(|e| ServiceError::Pki(e.to_string()))?;
     let status = match Command::new("pkexec").args(args).status() {
@@ -95,11 +73,6 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn certutil_install_command() -> &'static str {
-    match detect_distro() {
-        Distro::Debian => "sudo apt install libnss3-tools",
-        Distro::Fedora => "sudo dnf install nss-tools",
-        Distro::Arch => "sudo pacman -S nss",
-        Distro::Unknown => "sudo apt install libnss3-tools",
-    }
+pub fn certutil_install_command() -> Option<&'static str> {
+    distro().map(Distro::certutil_install_command)
 }
