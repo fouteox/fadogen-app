@@ -136,6 +136,7 @@ export const autostartKeys = {
 export const appKeys = {
   all: ["app"] as const,
   version: () => [...appKeys.all, "version"] as const,
+  bundleType: () => [...appKeys.all, "bundle-type"] as const,
 };
 
 export const watchedDirectoryKeys = {

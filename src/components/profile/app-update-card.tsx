@@ -1,6 +1,9 @@
+import { BundleType } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTranslation } from "react-i18next";
-import { Check, Download, Loader2, RefreshCw, RotateCcw } from "lucide-react";
+import { Check, Download, ExternalLink, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
@@ -8,6 +11,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { useUpdaterStore } from "@/stores/updater";
 import { appQueries } from "@/lib/queries/app";
+
+const RELEASE_URL = "https://github.com/fouteox/fadogen-app/releases/tag/v";
 
 export function AppUpdateCard() {
   const { t } = useTranslation();
@@ -20,6 +25,9 @@ export function AppUpdateCard() {
   const startDownload = useUpdaterStore((s) => s.startDownload);
   const install = useUpdaterStore((s) => s.install);
   const { data: appVersion } = useQuery(appQueries.version());
+  // The updater runs `rpm -U`, which refuses a package whose key was never
+  // imported from Fedora 45 on. `dnf install` takes the same file.
+  const isRpm = useQuery(appQueries.bundleType()).data === BundleType.Rpm;
 
   const displayVersion = currentVersion ?? appVersion;
 
@@ -72,10 +80,28 @@ export function AppUpdateCard() {
               {availableVersion &&
                 t("Version {{version}} available", { version: availableVersion })}
             </p>
-            <Button onClick={startDownload}>
-              <Download className="mr-2 size-4" />
-              {t("Download")}
-            </Button>
+            {isRpm ? (
+              <>
+                <p className="text-muted-foreground text-sm">
+                  {t("Download the RPM package, then install it with dnf install.")}
+                </p>
+                <Button
+                  onClick={() =>
+                    void openUrl(RELEASE_URL + availableVersion).catch(() =>
+                      toast.error(t("Failed to open URL")),
+                    )
+                  }
+                >
+                  <ExternalLink className="mr-2 size-4" />
+                  {t("Open the download page")}
+                </Button>
+              </>
+            ) : (
+              <Button onClick={startDownload}>
+                <Download className="mr-2 size-4" />
+                {t("Download")}
+              </Button>
+            )}
           </div>
         )}
 
