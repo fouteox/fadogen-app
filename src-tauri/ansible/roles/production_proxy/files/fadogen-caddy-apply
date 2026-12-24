@@ -104,12 +104,15 @@ class Proxy:
         self.previous = self.root / 'caddy-previous'
         self.staged = {name: (Path(staged) / name).read_bytes() for name in ARTIFACTS}
 
+    # Commands run from the home: this account cannot enter the administrator's,
+    # where Ansible starts it, and Podman refuses to start from there.
     def run(self, *args):
-        return subprocess.run(args, check=True, text=True, capture_output=True, timeout=600).stdout
+        return subprocess.run(args, check=True, text=True, capture_output=True,
+                              cwd=self.home, timeout=600).stdout
 
     def attempt(self, *args):
         """Runs what the change does not depend on."""
-        subprocess.run(args, capture_output=True, timeout=300)
+        subprocess.run(args, capture_output=True, cwd=self.home, timeout=300)
 
     def systemctl(self, *args):
         return self.run('systemctl', '--user', *args)

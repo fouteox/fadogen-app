@@ -105,6 +105,15 @@ class ApplyTest(unittest.TestCase):
         (staged / 'caddy.container').write_text(unit(letter))
         return Host(self.home, staged, self.state)
 
+    def test_commands_run_from_the_deployment_home(self):
+        # Ansible leaves this account in the administrator's home, which it
+        # cannot enter, and Podman refuses to start from there.
+        self.stage()
+        proxy = module.Proxy(self.home, self.home / 'staged')
+        self.assertEqual(proxy.run('pwd', '-P').strip(), str(self.home.resolve()))
+        proxy.attempt('touch', 'attempted')
+        self.assertTrue((self.home / 'attempted').exists())
+
     def prepare(self, letter='a', **changes):
         proxy = self.stage(letter, **changes)
         proxy.fetch()
