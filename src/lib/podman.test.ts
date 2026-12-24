@@ -240,12 +240,35 @@ describe("the next step of an unavailable Engine", () => {
     expect(step).not.toContain("podman");
   });
 
+  test("sends a missing generator to the package of the distribution, with the floor", async () => {
+    const { t } = await testI18n("en");
+    const status = { ...engine("quadletGeneratorMissing"), version: "6.0.2" };
+    expect(containerModeUnavailableReason(t, status)).toBe(
+      "systemd does not find the Quadlet generator of Podman",
+    );
+    const step = containerModeNextStep(t, status, { hasMachine: false });
+    expect(step).toContain("package manager of your distribution");
+    expect(step).toContain("5.4");
+  });
+
+  test("gives the question a silent systemd left unanswered, and never blames Podman", async () => {
+    const { t } = await testI18n("en");
+    const status = { ...engine("userSystemdUnavailable"), probeError: "no bus" };
+    const reason = containerModeUnavailableReason(t, status);
+    expect(reason).toBe("The systemd of your session does not answer: no bus");
+    const step = containerModeNextStep(t, status, { hasMachine: false });
+    expect(step).toContain("systemctl --user show");
+    expect(step).not.toContain("Podman");
+  });
+
   test("hands out a command for a missing WSL alone", () => {
     for (const reason of [
       null,
       "platformUnsupported",
       "podmanNotInstalled",
       "podmanTooOld",
+      "userSystemdUnavailable",
+      "quadletGeneratorMissing",
       "wslProbeFailed",
       "probeFailed",
     ] as const) {

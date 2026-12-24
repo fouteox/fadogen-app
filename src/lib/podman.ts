@@ -29,6 +29,12 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
         version: podman.version ?? "",
         minimum: podman.minimumVersion,
       });
+    case "userSystemdUnavailable":
+      return t("The systemd of your session does not answer: {{detail}}", {
+        detail: podman.probeError ?? "",
+      });
+    case "quadletGeneratorMissing":
+      return t("systemd does not find the Quadlet generator of Podman");
     case "wslProbeFailed":
       return t("WSL could not be probed: {{detail}}", { detail: podman.probeError ?? "" });
     case "probeFailed":
@@ -77,6 +83,15 @@ export function containerModeNextStep(
             "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
             values,
           );
+    case "userSystemdUnavailable":
+      return t(
+        "The systemd of your session starts the pods. Check that `systemctl --user show --property=Version` works in a terminal, then come back here.",
+      );
+    case "quadletGeneratorMissing":
+      return t(
+        "systemd starts the pods through this generator, which a Podman installed by Homebrew or by hand leaves where systemd does not look. Install Podman {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
+        values,
+      );
     case "wslProbeFailed":
       return t("Check that `wsl --status` works in a terminal, then come back here.");
     case "probeFailed":

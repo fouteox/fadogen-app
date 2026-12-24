@@ -72,6 +72,12 @@ pub enum ServiceError {
     ContainerModeUnsupportedPlatform,
     #[error("Podman could not be probed: {0}")]
     PodmanProbeFailed(String),
+    /// Named before a project enters the Container mode: nothing would start
+    /// its pod.
+    #[error("The systemd of your session does not answer: {0}")]
+    UserSystemdUnavailable(String),
+    #[error("systemd does not find the Quadlet generator of Podman")]
+    QuadletGeneratorMissing,
     #[error("WSL could not be probed: {0}")]
     WslProbeFailed(String),
     #[error("The Podman Machine is unavailable: {0}")]

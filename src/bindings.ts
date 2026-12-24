@@ -825,7 +825,7 @@ export type CompilerSource = "system" | "rustup" | "mise" | "fadogen";
  *  Why the Container mode cannot be entered, most fundamental blocker first:
  *  an unsupported platform masks everything else, a WSL that cannot run the
  *  Machine masks the CLI the user installs after it, a missing CLI masks
- *  its version.
+ *  its version, and Podman masks the systemd its package completes.
  */
 export type ContainerModeBlocker = "platformUnsupported" | 
 /**
@@ -833,6 +833,17 @@ export type ContainerModeBlocker = "platformUnsupported" |
  *  lifts it is in [`PodmanStatus::wsl_command`].
  */
 "wslUnavailable" | "podmanNotInstalled" | "podmanTooOld" | 
+/**
+ *  The systemd of the user, which starts the pods of a host that runs the
+ *  Engine itself, gave no answer; the detail is in
+ *  [`PodmanStatus::probe_error`].
+ */
+"userSystemdUnavailable" | 
+/**
+ *  That systemd would load no service from a Quadlet file: it finds no
+ *  generator of Podman's.
+ */
+"quadletGeneratorMissing" | 
 /**
  *  `wsl --status` gave no answer to read, which says nothing of WSL;
  *  the detail is in [`PodmanStatus::probe_error`].

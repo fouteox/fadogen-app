@@ -79,7 +79,7 @@ impl StaleGesture {
                 crate::domain::services::mode::units::restart_services(podman, services).await
             }
             Self::Stop => {
-                crate::domain::services::mode::units::stop_units_tolerant(
+                crate::domain::services::mode::units::stop_units(
                     podman,
                     std::slice::from_ref(&pod.pod_unit()),
                 )

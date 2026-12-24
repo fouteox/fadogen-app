@@ -51,6 +51,9 @@ impl PodmanPort for ScratchHome {
     async fn wsl_status(&self) -> podman::Result<Option<podman::WslStatus>> {
         unreachable!()
     }
+    async fn user_systemd(&self) -> podman::Result<Option<podman::UserSystemd>> {
+        unreachable!()
+    }
     async fn default_machine_user_mode_networking(&self) -> podman::Result<Option<bool>> {
         unreachable!()
     }
