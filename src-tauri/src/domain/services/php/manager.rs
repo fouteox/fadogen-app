@@ -150,9 +150,10 @@ pub async fn start_fpm_internal(
 
     let mut cmd = silent_cmd(&binary_path);
     let config_dir = paths::php_config_dir(version)?;
-    for (key, value) in paths::php_ini_env(&config_dir) {
-        cmd.env(key, value);
-    }
+    cmd.envs(super::serving_env::serving_environment(
+        version,
+        std::env::var_os("PATH").as_deref(),
+    )?);
 
     #[cfg(windows)]
     {

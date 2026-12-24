@@ -68,7 +68,11 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libcap2-bin"]
+        "depends": ["libcap2-bin"],
+        "recommends": ["libnss3-tools"]
+      },
+      "rpm": {
+        "recommends": ["nss-tools"]
       }
     }
   },

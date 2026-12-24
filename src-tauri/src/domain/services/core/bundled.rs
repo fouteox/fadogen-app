@@ -34,6 +34,11 @@ pub trait BundledRuntime: Send + Sync {
     /// Produces a blocking extraction closure (archive_path, dest_dir) -> Result.
     fn make_extract_fn(&self) -> ExtractFn;
 
+    /// Whether this launch owes the version: the first of an install, or one
+    /// still installed whose files it repairs. A version the user removed, or
+    /// a newer one an update of the app brings, is theirs to install.
+    async fn is_wanted(&self, pool: &SqlitePool) -> Result<bool>;
+
     /// Register the version in DB, set default if first, run service-specific init.
     async fn register_if_needed(&self, pool: &SqlitePool) -> Result<()>;
 }
@@ -43,6 +48,11 @@ pub async fn ensure_bundled_extracted<B: BundledRuntime>(b: &B, pool: &SqlitePoo
     let label = b.label();
     let version = b.bundled_version().to_string();
     let binary = b.check_binary_path()?;
+
+    if !b.is_wanted(pool).await? {
+        debug!("[{label} Extract] {label} {version} left out: another version is installed");
+        return Ok(());
+    }
 
     if !binary.exists() {
         info!("[{label} Extract] Extracting bundled {label} {version}...");

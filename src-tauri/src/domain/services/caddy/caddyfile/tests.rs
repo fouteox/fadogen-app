@@ -183,21 +183,52 @@ fn global_block(content: &str) -> &str {
         .unwrap_or_else(|| panic!("no global block: {content}"))
 }
 
-/// The end-to-end build narrows the listener on Linux; the shipped one must
-/// keep Caddy's own, which a pod joins through the host gateway.
-#[test]
-#[cfg(not(feature = "webdriver"))]
-fn the_shipped_proxy_listens_on_every_address() {
-    let content = build_main_caddyfile_content(
-        CERT,
-        KEY,
-        &SERVER,
-        &native_targets(),
-        &mailpit_block(),
-        ADMIN_SOCKET,
-    );
+/// The bodies of the sites of a rendered Caddyfile, by their addresses.
+fn sites(content: &str) -> Vec<(&str, &str)> {
+    content
+        .split("\nhttp")
+        .skip(1)
+        .map(|site| {
+            let (addresses, rest) = site.split_once(" {\n").unwrap();
+            (addresses, rest.split_once("\n}\n").unwrap().0)
+        })
+        .collect()
+}
 
-    assert!(!content.contains("default_bind"), "{content}");
+#[test]
+fn every_site_answers_this_computer_only() {
+    let shared = shared_service_blocks(Some(8080), Some(3900), Some(8108));
+    let main =
+        build_main_caddyfile_content(CERT, KEY, &SERVER, &native_targets(), &shared, ADMIN_SOCKET);
+    let project = crate::domain::services::caddy::native_site_tests::project(Path::new("/p"));
+    let targets = ProjectProxyTargets {
+        default_php_version: "8.4".into(),
+        reference_dir: Default::default(),
+    };
+    let own = site::project_caddyfile_content(&project, &targets)
+        .unwrap()
+        .unwrap();
+    let tunnel =
+        tunnel_caddyfile_content(&project, "shop.example.com", Some("hash"), "8.4").unwrap();
+
+    // The filter comes ahead of `handle`, `redir` and every other directive.
+    assert!(
+        global_block(&main).contains("\n    order abort first"),
+        "{main}"
+    );
+    // Six https sites and as many redirects but that of the fallback, whose
+    // one block serves two names.
+    assert_eq!(sites(&main).len(), 12, "{main}");
+    for content in [&main, &own, &tunnel] {
+        for (addresses, body) in sites(content) {
+            assert!(
+                body.starts_with(
+                    "    @elsewhere not remote_ip 127.0.0.0/8 ::1\n    abort @elsewhere\n"
+                ),
+                "http{addresses}: {body}"
+            );
+        }
+    }
 }
 
 #[test]

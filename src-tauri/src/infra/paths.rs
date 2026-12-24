@@ -47,6 +47,13 @@ pub(crate) fn init_test_app_data_dir(path: PathBuf) {
     let _ = APP_DATA_DIR.set(path);
 }
 
+/// Points the bundled resources at `path`, the directory that holds
+/// `resources/`, for a test without a Tauri handle. Set once per process.
+#[cfg(all(test, unix))]
+pub(crate) fn init_test_resource_dir(path: PathBuf) {
+    let _ = RESOURCE_BASE_DIR.set(path);
+}
+
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
     version.replace('.', "")

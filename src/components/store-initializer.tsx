@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { StartupScreen } from "@/components/startup-screen";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -52,6 +53,14 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const finishIntro = useCallback(() => setIntroDone(true), []);
   const [pkiStatus, setPkiStatus] = useState<PkiStatus | null>(null);
   const [pkiReady, setPkiReady] = useState(false);
+  const enterWithTrust = (refusedDatabases: string[]) => {
+    setPkiReady(true);
+    if (refusedDatabases.length) {
+      toast.warning(t("Firefox or Chrome could not get the local certificate"), {
+        description: refusedDatabases.join(", "),
+      });
+    }
+  };
   const hasCheckedCoherence = useRef(false);
   const hasInitializedStores = useRef(false);
   const hasFinalized = useRef(false);
@@ -157,14 +166,14 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       .query(pkiQueries.status())
       .then((status) => {
         if (status.status === "Ready") {
-          setPkiReady(true);
+          enterWithTrust(status.refused_databases);
         } else {
           setPkiStatus(status);
         }
       })
       .catch((err) => {
         logError(`[PKI] Failed to check status: ${err}`);
-        setPkiStatus({ status: "NeedsInstallation" });
+        setPkiStatus({ status: "NeedsInstallation", certutil_command: null });
       });
   }, [isReady]);
 
@@ -207,7 +216,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   // Show PKI setup dialog if needed (blocks until PKI is ready)
   if (pkiStatus && !pkiReady) {
-    return <PkiSetupDialog status={pkiStatus} onComplete={() => setPkiReady(true)} />;
+    return <PkiSetupDialog status={pkiStatus} onComplete={enterWithTrust} />;
   }
 
   return <>{children}</>;

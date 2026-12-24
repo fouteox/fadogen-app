@@ -133,7 +133,8 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             metadata="metadata-typesense-darwin-arm64.json metadata-garage-darwin-arm64.json metadata-php-darwin-arm64.json metadata-reverb.json"
           else
-            metadata="metadata-reverb.json"
+            if [ "$RUNNER_ARCH" = ARM64 ]; then arch=arm64; else arch=x86_64; fi
+            metadata="metadata-php-windows-$arch.json metadata-reverb.json"
           fi
           if command -v sha256sum >/dev/null; then digest=sha256sum; else digest="shasum -a 256"; fi
           key=$(for file in $metadata; do curl -fsSL "https://binaries.fadogen.app/$file"; done | $digest | cut -d' ' -f1)
@@ -175,6 +176,16 @@ jobs:
         timeout-minutes: 10
         working-directory: src-tauri
         run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
+
+      # The PHP that answers the native projects, PHP-FPM or, on Windows,
+      # php-cgi: the published build, started as the app starts it, answers
+      # requests in parallel and past the count each worker ends at, and what a
+      # request starts under the name `php` is that same version.
+      - name: Qualify the PHP that serves the native projects
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo test --locked --lib native_serving_tests -- --ignored --nocapture
 
       # The datastore builds binaries.fadogen.app publishes for Windows, every
       # MariaDB and the highest major of each other engine, initialized and

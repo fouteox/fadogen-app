@@ -51,6 +51,17 @@ pub fn shared_service_host(subdomain: &str) -> String {
 /// it: a visitor would look for the site on their own machine.
 const LOCALHOST_ALTERNATIVE: &str = r#"header Alt-Svc `h3="localhost:443"; ma=2592000; persist=1`"#;
 
+/// Closes the connection of any other computer, ahead of whatever the site
+/// serves: the Proxy local listens on every address of the machine, macOS
+/// letting no user bind port 443 of the loopback alone, and what it serves is
+/// for this computer. `cloudflared` reaches it from the loopback too, and a pod
+/// joins the native services by their own ports.
+const THIS_COMPUTER_ONLY: &str = "@elsewhere not remote_ip 127.0.0.0/8 ::1\n    abort @elsewhere";
+
+/// The global option [`THIS_COMPUTER_ONLY`] needs: Caddy runs `abort` after
+/// `redir` and `handle` by default, which would have answered already.
+pub(super) const ABORT_FIRST: &str = "order abort first";
+
 /// Where the Proxy local listens: every address, Caddy's own default.
 #[cfg(not(all(feature = "webdriver", target_os = "linux")))]
 const LISTENER: &str = "";
@@ -70,6 +81,7 @@ fn generate_reverse_proxy_block(comment: &str, subdomain: &str, port: u16) -> St
         r#"
 # {comment}
 https://{host} {{
+    {THIS_COMPUTER_ONLY}
     tls {{
         issuer internal {{
             ca local
@@ -80,6 +92,7 @@ https://{host} {{
 }}
 
 http://{host} {{
+    {THIS_COMPUTER_ONLY}
     redir https://{{host}}{{uri}} permanent
 }}
 "#
@@ -211,7 +224,8 @@ pub(super) fn build_main_caddyfile_content(
 
 {{
     admin `unix/{admin_socket}|0600`
-    skip_install_trust{LISTENER}
+    skip_install_trust
+    {ABORT_FIRST}{LISTENER}
     pki {{
         ca local {{
             name "{ca_name}"
@@ -229,6 +243,7 @@ import projects/*
 # HTTPS fallback for unconfigured domains (low priority due to wildcard), and
 # the certificate of localhost, which every site announces
 https://*.dev.localhost, https://localhost {{
+    {THIS_COMPUTER_ONLY}
     tls `{server_cert}` `{server_key}`
     {LOCALHOST_ALTERNATIVE}
     header Content-Type text/html
@@ -239,6 +254,7 @@ HTML 404
 
 # HTTP -> HTTPS redirect for fallback
 http://*.dev.localhost {{
+    {THIS_COMPUTER_ONLY}
     redir https://{{host}}{{uri}} permanent
 }}
 "#,
@@ -262,6 +278,7 @@ fn build_native_blocks(native: &NativeTargets<'_>) -> String {
         r#"
 # phpinfo utility page
 https://phpinfo.dev.localhost {{
+    {THIS_COMPUTER_ONLY}
     tls {{
         issuer internal {{
             ca local
@@ -274,6 +291,7 @@ https://phpinfo.dev.localhost {{
 }}
 
 http://phpinfo.dev.localhost {{
+    {THIS_COMPUTER_ONLY}
     redir https://{{host}}{{uri}} permanent
 }}
 "#,

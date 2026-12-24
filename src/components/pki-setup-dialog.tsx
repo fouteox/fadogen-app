@@ -19,7 +19,8 @@ import { getErrorMessage } from "@/lib/utils";
 
 interface Props {
   status: PkiStatus;
-  onComplete: () => void;
+  /** Takes the browser databases that refused the certificate. */
+  onComplete: (refusedDatabases: string[]) => void;
 }
 
 export function PkiSetupDialog({ status, onComplete }: Props) {
@@ -29,8 +30,7 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
   const [confirmed, setConfirmed] = useState(false);
   const isSubmittingRef = useRef(false);
 
-  const isMissingCertutil = status.status === "MissingCertutil";
-  const installCommand = isMissingCertutil ? status.install_command : "";
+  const certutilCommand = status.status === "NeedsInstallation" ? status.certutil_command : null;
 
   const handleContinue = async () => {
     if (isSubmittingRef.current) return;
@@ -38,8 +38,7 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
     setIsLoading(true);
     setError(null);
     try {
-      await setupPki();
-      onComplete();
+      onComplete(await setupPki());
       // Don't reset ref or loading state here - component will unmount
     } catch (e) {
       setError(getErrorMessage(e, t("Failed to setup PKI")));
@@ -61,18 +60,18 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
           </DialogDescription>
         </DialogHeader>
 
-        {isMissingCertutil ? (
+        {certutilCommand ? (
           <div className="space-y-3">
             <div className="flex items-start gap-2 text-sm text-muted-foreground">
               <Terminal className="mt-0.5 size-4 shrink-0" />
               <div>
                 <p>
                   {t(
-                    "certutil is required to install the certificate in Firefox. Install it with:",
+                    "Firefox and Chrome only trust the certificate once certutil is installed. Install it with:",
                   )}
                 </p>
                 <code className="mt-1 block rounded bg-muted px-2 py-1 font-mono text-xs">
-                  {installCommand}
+                  {certutilCommand}
                 </code>
               </div>
             </div>
@@ -100,7 +99,7 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
         <DialogFooter>
           <Button
             onClick={handleContinue}
-            disabled={isLoading || (isMissingCertutil && !confirmed)}
+            disabled={isLoading || (certutilCommand !== null && !confirmed)}
           >
             {isLoading ? t("Setting up...") : t("Continue")}
           </Button>

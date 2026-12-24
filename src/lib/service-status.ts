@@ -47,6 +47,15 @@ export function getUpdateLabel(
   return published === installed ? t("Package update available") : `(${installed} → ${published})`;
 }
 
+/** Whether a version can go: the app keeps one installed, which its projects run on. */
+export function canRemoveVersion(
+  versions: { version: string; is_installed: boolean }[],
+  version: string,
+): boolean {
+  const installed = versions.filter((candidate) => candidate.is_installed);
+  return installed.length > 1 && installed.some((candidate) => candidate.version === version);
+}
+
 /**
  * What a version row says of its update, which the row puts in parentheses:
  * the version change, or a package update when the catalogue republished the

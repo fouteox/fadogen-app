@@ -196,6 +196,10 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
             PathBuf::from("/usr/bin"),
         ]
     );
+    assert_eq!(
+        environment[OsStr::new("PHP_BINARY")],
+        Some(launch.php_binary.as_os_str())
+    );
     // The ini environment the shim gives the native php of the version.
     for (key, value) in crate::infra::paths::php_ini_env(&root.join("bin/php85")) {
         assert_eq!(

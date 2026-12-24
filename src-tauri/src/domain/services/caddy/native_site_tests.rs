@@ -11,7 +11,7 @@
 //! `src-tauri/.fixtures` and checked against the checksums its release
 //! publishes. `FADOGEN_CADDY_BINARY` points at another build.
 
-use super::caddyfile::tunnel_caddyfile_content;
+use super::caddyfile::{ABORT_FIRST, tunnel_caddyfile_content};
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::{DevMode, Project};
 use crate::infra::{DOWNLOAD_TIMEOUT, create_download_client, extract_archive};
@@ -247,20 +247,21 @@ pub(super) fn project(path: &Path) -> Project {
 /// Serves the tunnel site of a native project at `root` on a loopback port,
 /// its PHP-FPM replaced by [`fake_fpm`]. Returns the port and the Caddy.
 async fn serve(dir: &Path, root: &Path) -> (u16, KillOnDrop) {
+    serve_on("127.0.0.1", dir, root).await
+}
+
+/// [`serve`], listening on `host`, or on every address when it is empty.
+async fn serve_on(host: &str, dir: &Path, root: &Path) -> (u16, KillOnDrop) {
     let fpm = fake_fpm().await;
     let http = free_port();
     let tunnel = tunnel_caddyfile_content(&project(root), "tunnel.test", None, "8.4")
         .expect("the tunnel site renders");
     let fpm_address = crate::domain::services::php::service::fpm_address("8.4").unwrap();
-    assert!(
-        tunnel.contains("https://tunnel.test {\n    tls internal\n"),
-        "{tunnel}"
-    );
+    assert!(tunnel.contains("https://tunnel.test {\n"), "{tunnel}");
+    assert!(tunnel.contains("    tls internal\n"), "{tunnel}");
     let site = tunnel
-        .replace(
-            "https://tunnel.test {\n    tls internal\n",
-            &format!("http://127.0.0.1:{http} {{\n"),
-        )
+        .replace("https://tunnel.test {", &format!("http://{host}:{http} {{"))
+        .replace("    tls internal\n", "")
         .replace(&fpm_address, &format!("127.0.0.1:{fpm}"));
     serve_site(dir, http, &site).await
 }
@@ -269,7 +270,7 @@ pub(super) async fn serve_site(dir: &Path, http: u16, site: &str) -> (u16, KillO
     let caddyfile = dir.join("Caddyfile");
     std::fs::write(
         &caddyfile,
-        format!("{{\n    admin off\n    auto_https off\n}}\n{site}"),
+        format!("{{\n    admin off\n    auto_https off\n    {ABORT_FIRST}\n}}\n{site}"),
     )
     .expect("write the Caddyfile");
 
@@ -348,6 +349,46 @@ fn assert_refused(port_body: (u16, String), path: &str) {
     let (status, body) = port_body;
     assert_eq!(status, 404, "{path} must be refused, answered {body:?}");
     assert!(!body.contains("planted-secret"), "{path} leaked {body:?}");
+}
+
+/// The address of this computer on its network, `None` without one. Connecting
+/// a datagram socket picks the route and sends nothing.
+fn network_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    (!address.is_loopback()).then_some(address)
+}
+
+/// The Proxy local listens on every address, and its sites answer this
+/// computer only.
+#[tokio::test]
+#[ignore = "runs a real Caddy"]
+async fn a_site_answers_no_other_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shop");
+    write(&root, "public/index.php", "<?php");
+    write(&root, "public/app.css", "body{}");
+    let (port, _caddy) = serve_on("", dir.path(), &root).await;
+    let elsewhere = network_address().expect("a network address");
+
+    for path in ["/", "/app.css", "/.env"] {
+        assert_ne!(get(port, path).await.0, 0, "control");
+        let mut stream = TcpStream::connect((elsewhere, port))
+            .await
+            .expect("connect");
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: shop\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("send the request");
+        let mut answer = Vec::new();
+        // Windows reports the cut connection as an error, the others as an end.
+        let _ = stream.read_to_end(&mut answer).await;
+        assert_eq!(String::from_utf8_lossy(&answer), "", "{path}");
+    }
 }
 
 /// A project with no PHP entry point, a Laravel Rust one here, serves none of

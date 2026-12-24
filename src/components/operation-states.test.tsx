@@ -15,13 +15,13 @@ afterEach(() => clearMocks());
 const button = (name: string) => screen.getByRole("button", { name });
 test("certificate setup without certutil requires confirmation and retries once after an error", async () => {
   const pending = Promise.withResolvers<never>();
-  let calls = 0,
-    completed = 0;
-  mockCommands({ setupPki: () => (++calls === 1 ? pending.promise : null) });
+  let calls = 0;
+  const completed: string[][] = [];
+  mockCommands({ setupPki: () => (++calls === 1 ? pending.promise : ["/home/demo/.pki/nssdb"]) });
   await renderWithProviders(
     <PkiSetupDialog
-      status={{ status: "MissingCertutil", install_command: "demo" }}
-      onComplete={() => completed++}
+      status={{ status: "NeedsInstallation", certutil_command: "demo" }}
+      onComplete={(refused) => completed.push(refused)}
     />,
   );
   expect(button("Continue").hasAttribute("disabled")).toBe(true);
@@ -37,7 +37,7 @@ test("certificate setup without certutil requires confirmation and retries once 
   await screen.findByText("refused");
   expect(calls).toBe(1);
   fireEvent.click(button("Continue"));
-  await waitFor(() => expect(completed).toBe(1));
+  await waitFor(() => expect(completed).toEqual([["/home/demo/.pki/nssdb"]]));
   expect(calls).toBe(2);
 });
 test("installation and tool progress follow successive events and release their controls", async () => {

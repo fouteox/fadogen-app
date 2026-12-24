@@ -63,12 +63,9 @@ pub async fn auto_start_services(state: &AppState) {
         error!("[Startup] PKI cert generation failed: {}", e);
     }
 
-    // Add Fadogen CA and SSL config to cacert.pem (base cacert.pem extracted in Phase 1)
+    // Add Fadogen CA to cacert.pem (base cacert.pem extracted in Phase 1)
     if let Err(e) = php::cacert::ensure_fadogen_ca_in_cacert() {
         error!("[Startup] Failed to add Fadogen CA to cacert.pem: {}", e);
-    }
-    if let Err(e) = php::cacert::update_existing_php_ini_ssl() {
-        error!("[Startup] Failed to update php.ini SSL config: {}", e);
     }
 
     info!("[Startup] Starting native services...");

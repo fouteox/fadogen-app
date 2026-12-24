@@ -75,6 +75,11 @@ impl crate::domain::services::core::bundled::BundledRuntime for BundledPhp {
         })
     }
 
+    async fn is_wanted(&self, pool: &SqlitePool) -> Result<bool> {
+        let installed = php_repo::get_installed_php_versions(pool).await?;
+        Ok(installed.is_empty() || installed.contains(&self.version))
+    }
+
     async fn register_if_needed(&self, pool: &SqlitePool) -> Result<()> {
         if !php_repo::is_php_version_installed(pool, &self.version).await? {
             // The bundled archive carries no metadata, so the patch is unknown
@@ -888,6 +893,68 @@ mod tests {
         assert_eq!(
             std::fs::read(dest.join("php84/license.txt")).unwrap(),
             b"PHP License"
+        );
+    }
+
+    /// The launch after the developer moved to another version and removed
+    /// the bundled one leaves both choices as they are.
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn a_removed_bundled_version_does_not_come_back_at_the_next_launch(pool: SqlitePool) {
+        use crate::domain::services::core::bundled::ensure_bundled_extracted;
+        use crate::domain::services::core::versioned_runtime::RuntimeRepository;
+
+        paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+        let base = tempfile::tempdir().unwrap().keep();
+        std::fs::create_dir(base.join("resources")).unwrap();
+        let archive = File::create(base.join("resources/php-9.93.tar.gz")).unwrap();
+        let mut package = tar::Builder::new(flate2::write::GzEncoder::new(
+            archive,
+            flate2::Compression::fast(),
+        ));
+        for name in ["php-fpm", "php-cli"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(3);
+            header.set_mode(0o755);
+            header.set_cksum();
+            package.append_data(&mut header, name, &b"php"[..]).unwrap();
+        }
+        package.into_inner().unwrap().finish().unwrap();
+        paths::init_test_resource_dir(base);
+        let bundled = BundledPhp {
+            version: "9.93".into(),
+        };
+
+        // First launch, then the developer installs 9.94, makes it the default and
+        // removes 9.93.
+        ensure_bundled_extracted(&bundled, &pool).await.unwrap();
+        php_repo::register_php_version(&pool, "9.94", None, None)
+            .await
+            .unwrap();
+        let service = crate::domain::services::php::service::PhpService::new(
+            pool.clone(),
+            Default::default(),
+        );
+        service.set_default_version("9.94").await.unwrap();
+        service
+            .remove_version("9.93", &Default::default())
+            .await
+            .unwrap();
+        let chosen = (
+            php_repo::get_installed_php_versions(&pool).await.unwrap(),
+            php_repo::get_default_php_version(&pool).await.unwrap(),
+        );
+        assert_eq!(chosen, (vec!["9.94".to_string()], "9.94".to_string()));
+
+        // The next launch.
+        ensure_bundled_extracted(&bundled, &pool).await.unwrap();
+        assert_eq!(
+            (
+                php_repo::get_installed_php_versions(&pool).await.unwrap(),
+                php_repo::get_default_php_version(&pool).await.unwrap(),
+            ),
+            chosen,
+            "(installed versions, default) after the next launch"
         );
     }
 }

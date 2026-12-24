@@ -17,15 +17,12 @@ pub fn cacert_path() -> Result<PathBuf> {
     Ok(paths::config_dir()?.join("php").join("cacert.pem"))
 }
 
-/// Returns the SSL directives for php.ini if cacert.pem exists.
-pub fn ssl_ini_section() -> Option<String> {
-    let path = cacert_path().ok()?;
-    if !path.exists() {
-        return None;
-    }
-    Some(format!(
+/// The SSL directives of php.ini. The bundle keeps its path for life and the
+/// launch puts it there, so an ini file written before it names it too.
+pub fn ssl_ini_section() -> Result<String> {
+    Ok(format!(
         "; === SSL Certificates (SHARED) ===\ncurl.cainfo={path}\nopenssl.cafile={path}\n",
-        path = super::config::ini_quoted(&path)
+        path = super::config::ini_quoted(&cacert_path()?)
     ))
 }
 
@@ -79,45 +76,6 @@ pub fn ensure_fadogen_ca_in_cacert() -> Result<()> {
 
     fs::write(&cacert, content)?;
     log::info!("[PHP] Updated cacert.pem with Fadogen Local CA");
-    Ok(())
-}
-
-/// Updates existing php.ini files to include SSL directives.
-pub fn update_existing_php_ini_ssl() -> Result<()> {
-    let ssl_section = match ssl_ini_section() {
-        Some(s) => s,
-        None => return Ok(()),
-    };
-
-    let php_config_base = paths::config_dir()?.join("php");
-    if !php_config_base.exists() {
-        return Ok(());
-    }
-
-    for entry in fs::read_dir(&php_config_base)?.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-
-        let ini_path = entry.path().join("php.ini");
-        if !ini_path.exists() {
-            continue;
-        }
-
-        let content = fs::read_to_string(&ini_path)?;
-        if content.contains("curl.cainfo") {
-            continue;
-        }
-
-        let updated = match content.find("; === Extensions ===") {
-            Some(pos) => format!("{}{}\n{}", &content[..pos], ssl_section, &content[pos..]),
-            None => format!("{}\n{}", ssl_section, content),
-        };
-
-        fs::write(&ini_path, updated)?;
-        log::info!("[PHP] Added SSL config to {}", ini_path.display());
-    }
-
     Ok(())
 }
 

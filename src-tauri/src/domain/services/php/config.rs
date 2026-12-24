@@ -218,10 +218,7 @@ extension=zip
     #[cfg(not(windows))]
     let extensions_block = String::new();
 
-    // SSL certificates section (if cacert.pem exists)
-    let cacert_section = super::cacert::ssl_ini_section()
-        .map(|s| format!("{}\n", s))
-        .unwrap_or_default();
+    let cacert_section = format!("{}\n", super::cacert::ssl_ini_section()?);
 
     let content = php_ini_content(&cacert_section, &extension_dir_line, &extensions_block);
     std::fs::write(&ini_path, content)
@@ -305,6 +302,7 @@ pm.max_requests = 500
 
 catch_workers_output = yes
 request_terminate_timeout = 30s
+clear_env = no
 "#
     );
 
@@ -892,5 +890,28 @@ mod tests {
         // not balloon into 67108864M in the container.
         assert_eq!(parse_size_to_mb("67108864"), Some(64));
         assert_eq!(parse_size_to_mb("256"), Some(1));
+    }
+
+    /// Whatever the launch wrote first, the ini file or the certificates.
+    #[test]
+    fn a_new_php_ini_names_the_certificates_before_they_are_there() {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+        }
+        let certificates = crate::domain::services::php::cacert::cacert_path().unwrap();
+        assert!(!certificates.exists(), "control");
+
+        ensure_php_ini("9.91").unwrap();
+
+        let ini = std::fs::read_to_string(paths::php_config_dir("9.91").unwrap().join("php.ini"))
+            .unwrap();
+        let certificates = ini_quoted(&certificates);
+        for directive in ["curl.cainfo", "openssl.cafile"] {
+            assert!(
+                ini.lines()
+                    .any(|line| line == format!("{directive}={certificates}")),
+                "{ini}"
+            );
+        }
     }
 }

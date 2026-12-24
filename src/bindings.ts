@@ -60,12 +60,13 @@ export const commands = {
 	 * capability of Caddy, which a Caddy replaced by this launch does not carry
 	 * yet, and a status read before the replacement would call it ready.
 	 */
-	getPkiStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PkiStatus>("get_pki_status", undefined, options),
+	getPkiStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PkiStatus_Serialize>("get_pki_status", undefined, options),
 	/**
-	 * Sets up PKI (generates CA and installs to trust stores).
+	 * Sets up PKI (generates CA and installs to trust stores), and returns the
+	 * databases of the browsers that refused it.
 	 * Caddy/FPM startup is fire-and-forget so the UI is never blocked.
 	 */
-	setupPki: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("setup_pki", undefined, options)),
+	setupPki: (options?: InvokeOptions) => typedError<string[], AppError>(__TAURI_INVOKE("setup_pki", undefined, options)),
 	/** Gets the current mode status. */
 	getModeStatus: (options?: InvokeOptions) => typedError<ModeStatus_Serialize, AppError>(__TAURI_INVOKE("get_mode_status", undefined, options)),
 	/**
@@ -1913,7 +1914,33 @@ export type PhpVersion_Serialize = {
 	update_available: boolean,
 };
 
-export type PkiStatus = { status: "Ready" } | { status: "MissingCertutil"; install_command: string } | { status: "NeedsInstallation" };
+export type PkiStatus = PkiStatus_Serialize | PkiStatus_Deserialize;
+
+export type PkiStatus_Deserialize = 
+/**
+ *  The system trusts the authority. `refused_databases` are the ones of
+ *  Firefox or Chrome under Linux that could not get it, which blocks
+ *  nothing.
+ */
+{ status: "Ready"; refused_databases: string[] } | 
+/**
+ *  The setup is still to run. `certutil_command` installs `certutil` where
+ *  Linux lacks it, an optional step.
+ */
+{ status: "NeedsInstallation"; certutil_command?: string | null };
+
+export type PkiStatus_Serialize = 
+/**
+ *  The system trusts the authority. `refused_databases` are the ones of
+ *  Firefox or Chrome under Linux that could not get it, which blocks
+ *  nothing.
+ */
+{ status: "Ready"; refused_databases: string[] } | 
+/**
+ *  The setup is still to run. `certutil_command` installs `certutil` where
+ *  Linux lacks it, an optional step.
+ */
+{ status: "NeedsInstallation"; certutil_command: string | null };
 
 /**  State of the Engine as shown on the dashboard. */
 export type PodmanStatus = PodmanStatus_Serialize | PodmanStatus_Deserialize;
@@ -3919,8 +3946,8 @@ export type MockCommandHandlers = {
     getCaddyLogs: () => string[] | Promise<string[]>,
     reconcileProject: (args: { projectId: string }) => null | Promise<null>,
     reconcileAllProjects: () => null | Promise<null>,
-    getPkiStatus: () => PkiStatus | Promise<PkiStatus>,
-    setupPki: () => null | Promise<null>,
+    getPkiStatus: () => PkiStatus_Serialize | Promise<PkiStatus_Serialize>,
+    setupPki: () => string[] | Promise<string[]>,
     getModeStatus: () => ModeStatus_Serialize | Promise<ModeStatus_Serialize>,
     planNativeSwitch: (args: { projectId: string }) => NativeSwitchPlan_Serialize | Promise<NativeSwitchPlan_Serialize>,
     getNativeBuilds: () => NativeBuilds | Promise<NativeBuilds>,
