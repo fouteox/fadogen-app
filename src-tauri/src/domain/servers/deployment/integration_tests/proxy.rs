@@ -61,8 +61,8 @@ pub(super) async fn configuration(ssh: &SshClient) -> String {
 ///
 /// The artifacts are those in place, since the bench points their base to its
 /// own ACME authority, and only the image changes. The new one is the same build
-/// under another commit's tag.
-pub(super) async fn upgrade(ssh: &SshClient, client: &reqwest::Client, host: &str) {
+/// under another commit's tag than `replaced`, the image in place.
+pub(super) async fn upgrade(ssh: &SshClient, client: &reqwest::Client, host: &str, replaced: &str) {
     const APPLY: &[u8] =
         include_bytes!("../../../../../ansible/roles/production_proxy/files/fadogen-caddy-apply");
     ssh.upload("qualification/fadogen-caddy-apply", APPLY)
@@ -115,4 +115,17 @@ python3 qualification/fadogen-caddy-apply "$staged""#
         .expect("the new proxy serves the site as soon as it is reported in place");
     let repeated = apply("e").await;
     assert_eq!(repeated.stdout.trim(), "unchanged", "{}", repeated.stderr);
+
+    // The replaced image left the server. The scenarios that follow name it for
+    // containers of their own, and find the same build under its tag again.
+    checked(
+        ssh,
+        &format!(
+            r#"set -eu
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if podman image exists {replaced}; then echo 'the replaced image is still there' >&2; exit 1; fi
+podman tag "$(sed -n 's/^Image=//p' .config/containers/systemd/caddy.container)" {replaced}"#
+        ),
+    )
+    .await;
 }

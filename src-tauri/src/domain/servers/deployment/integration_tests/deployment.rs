@@ -235,7 +235,13 @@ PY"#).await;
     assert_eq!(service::list(&db, &server).await.unwrap().len(), 1);
     wait_https(&client, &retained.configuration.domain).await;
     eprintln!("Removal and key revocation passed; testing proxy upgrades under the retained site");
-    proxy::upgrade(&ssh, &client, &retained.configuration.domain).await;
+    proxy::upgrade(
+        &ssh,
+        &client,
+        &retained.configuration.domain,
+        &fixture.proxy_image,
+    )
+    .await;
     checked(&ssh, "export XDG_RUNTIME_DIR=/run/user/$(id -u); podman stop qualification-ca qualification-dns; systemctl --user restart caddy.service").await;
     wait_https(&client, &retained.configuration.domain).await;
     sqlx::query("UPDATE ssh_known_hosts SET fingerprint = 'SHA256:wrong' WHERE server_id = ?")
