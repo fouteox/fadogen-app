@@ -84,7 +84,16 @@ async fn a_port_another_program_shares_is_not_the_servers() {
     }
     assert_eq!(holders, PortHolders::Shared);
     drop(foreign);
-    assert_eq!(port_holders(&group, port), PortHolders::Server);
+    // A child that another test spawns holds a copy of the address until it
+    // runs its own program.
+    for _ in 0..200 {
+        holders = port_holders(&group, port);
+        if holders == PortHolders::Server {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(holders, PortHolders::Server);
     group.kill();
     child.wait().expect("killed");
 }
