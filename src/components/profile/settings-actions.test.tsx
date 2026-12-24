@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { BundleType } from "@tauri-apps/api/app";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { mockCommands } from "@/bindings";
 import { mockPlugins, RELEASE } from "@/test/plugins";
@@ -35,6 +36,7 @@ test("the updater recovers, reports download progress, and starts installation o
   let restarts = 0;
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => {
       checks++;
       if (checks === 1) return checking.promise;
@@ -190,6 +192,7 @@ test("an unavailable release manifest shows translated recovery advice and keeps
   const raw = "Could not fetch a valid release JSON from the remote";
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => {
       throw new Error(raw);
     },
@@ -206,6 +209,27 @@ test("an unavailable release manifest shows translated recovery advice and keeps
   expect(JSON.stringify(logs)).toContain(raw);
 });
 
+test("an RPM installation is sent to the release instead of an update rpm would refuse", async () => {
+  const client = testQueryClient();
+  client.setQueryData(appKeys.version(), "1.0.0");
+  const opened: string[] = [];
+  mockCommands();
+  mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.Rpm,
+    "plugin:updater|check": () => RELEASE,
+    "plugin:resources|close": () => {},
+    "plugin:opener|open_url": ({ url }) => void opened.push(url),
+    "plugin:log|log": () => {},
+  });
+  await renderWithProviders(<AppUpdateCard />, { client });
+  fireEvent.click(button("Check for updates"));
+  fireEvent.click(await ready("Open the download page"));
+  expect(screen.queryByRole("button", { name: "Download" }) === null).toBe(true);
+  expect(screen.getByText(/dnf install/).textContent).toContain("RPM");
+  await waitFor(() => expect(opened.length).toBe(1));
+  expect(opened).toEqual(["https://github.com/fouteox/fadogen-app/releases/tag/v2.0.0"]);
+});
+
 test.each([
   ["download", "Could not download the update."],
   ["install", "Could not finish installing the update."],
@@ -214,6 +238,7 @@ test.each([
   client.setQueryData(appKeys.version(), "1.0.0");
   mockCommands();
   mockPlugins({
+    "plugin:app|bundle_type": () => BundleType.AppImage,
     "plugin:updater|check": () => RELEASE,
     "plugin:updater|download": () => {
       if (step === "download") throw new Error("local path");

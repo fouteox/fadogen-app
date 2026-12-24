@@ -300,7 +300,10 @@ jobs:
 
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 
-          # Build latest.json using jq for safe JSON construction
+          # Build latest.json using jq for safe JSON construction. The app only
+          # reads the version of the rpm entries and sends the user to the
+          # release. Without them the updater would fall back to the AppImage of
+          # the platform and hand it to rpm.
           jq -n \
             --arg version "$VERSION" \
             --arg notes "$RELEASE_NOTES" \

@@ -1,7 +1,9 @@
+import type { BundleType } from "@tauri-apps/api/app";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 
 /** The plugin commands the app invokes, with the arguments and answer of each. */
 type PluginHandlers = {
+  "plugin:app|bundle_type": () => BundleType | null;
   "plugin:autostart|enable": () => void;
   "plugin:autostart|is_enabled": () => boolean;
   "plugin:event|emit": (args: { event: string; payload: unknown }) => void;
