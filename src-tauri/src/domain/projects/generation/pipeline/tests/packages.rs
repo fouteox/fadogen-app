@@ -118,3 +118,114 @@ async fn the_typesense_page_offers_the_generated_scout_block_but_its_project_cho
     let block = crate::domain::services::typesense::credentials::for_port(8109);
     assert_eq!(env_pairs(&block.env_string), expected);
 }
+
+/// Runs the package step of a request with Reverb in a project holding
+/// `manifest`, when there is one, and returns the commands with the
+/// `package.json` they leave.
+async fn install_reverb(
+    kit: StarterKit,
+    manifest: Option<&str>,
+) -> (
+    Vec<crate::domain::projects::generation::scripted_commands::RecordedCommand>,
+    Option<serde_json::Value>,
+) {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join(".env"), "").unwrap();
+    let path = project.path().join("package.json");
+    if let Some(manifest) = manifest {
+        std::fs::write(&path, manifest).unwrap();
+    }
+    let mut request = base_request();
+    request.reverb = true;
+    request.starter_kit = kit;
+    let runner = ScriptedCommands::new().oks(2);
+    crate::domain::projects::generation::steps::packages::install_packages(
+        &runner,
+        &test_tooling(),
+        &request,
+        &EnvServicePorts {
+            db_port: None,
+            db_server_version: None,
+            redis_port: None,
+            typesense_port: None,
+            garage_s3_port: None,
+            garage_in_pod: false,
+        },
+        project.path(),
+        "https://test.dev.localhost",
+        &silent_emitter(),
+    )
+    .await
+    .unwrap();
+    let manifest = std::fs::read(path)
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+    (runner.calls(), manifest)
+}
+
+#[tokio::test]
+async fn reverb_installs_every_package_the_broadcasting_installer_imports() {
+    // `install:broadcasting` writes the imports by what `package.json`
+    // names, whether or not the project started from a kit.
+    for (kit, dependency, adapter) in [
+        (StarterKit::React, "react", Some("@laravel/echo-react")),
+        (StarterKit::Vue, "vue", Some("@laravel/echo-vue")),
+        (StarterKit::None, "axios", None),
+    ] {
+        let manifest = format!(r#"{{"dependencies":{{"{dependency}":"^19"}}}}"#);
+        let (calls, manifest) = install_reverb(kit, Some(&manifest)).await;
+        let installed = &manifest.unwrap()["devDependencies"];
+        for name in ["laravel-echo", "pusher-js"].into_iter().chain(adapter) {
+            assert!(installed[name].is_string(), "{kit:?} {name}");
+        }
+        let js = calls.last().unwrap();
+        assert_eq!(js.program, "/tools/vp/bin/vp");
+        assert_eq!(js.args, ["install"], "{kit:?}");
+    }
+}
+
+#[tokio::test]
+async fn reverb_leaves_a_project_without_javascript_alone() {
+    let (calls, manifest) = install_reverb(StarterKit::Custom, None).await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(manifest, None);
+}
+
+#[tokio::test]
+async fn reverb_is_required_through_the_composer_of_the_app() {
+    // The command starts Composer itself, by its name when it is given no
+    // path, and reports a success when there is none.
+    let (calls, _) = install_reverb(StarterKit::None, None).await;
+    assert!(
+        calls[0]
+            .args
+            .contains(&"--composer=/tools/composer.phar".to_string()),
+        "{:?}",
+        calls[0].args
+    );
+}
+
+#[tokio::test]
+async fn scout_comes_with_the_client_of_the_engine_its_env_names() {
+    let mut request = base_request();
+    request.scout = true;
+    let ports = EnvServicePorts {
+        db_port: None,
+        db_server_version: None,
+        redis_port: None,
+        typesense_port: None,
+        garage_s3_port: None,
+        garage_in_pod: false,
+    };
+    let runner = ScriptedCommands::new().oks(2);
+    let env = packages_env(&runner, &request, &ports).await;
+    assert!(env.contains("SCOUT_DRIVER=typesense"), "{env}");
+    let require = &runner.calls()[0].args;
+    for package in [
+        "laravel/scout",
+        "typesense/typesense-php",
+        "php-http/curl-client",
+    ] {
+        assert!(require.iter().any(|arg| arg == package), "{require:?}");
+    }
+}

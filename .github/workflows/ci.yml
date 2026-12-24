@@ -343,9 +343,9 @@ jobs:
       # runner, with the arm64 spelling the binaries host uses.
       # Reverb is a Laravel application rather than a binary, so it publishes
       # one build for every platform, and so does Composer, a phar. PHP reads
-      # back the ini paths of the qualification, and with Composer serves the
-      # generation bench further down, which also keeps Composer's download
-      # cache in there.
+      # back the ini paths of the qualification, and with FrankenPHP and Composer
+      # serves the generation bench further down, which also keeps Composer's
+      # download cache in there.
       - name: Resolve published service versions
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         id: service-fixtures
@@ -355,7 +355,7 @@ jobs:
             *) arch="$(uname -m)" ;;
           esac
           key=$({
-            for service in typesense garage php; do
+            for service in typesense garage php frankenphp; do
               curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-$arch.json"
             done
             curl -fsSL "https://binaries.fadogen.app/metadata-reverb.json"
@@ -408,9 +408,10 @@ jobs:
       # whether Composer accepts the scaffold arguments or whether Laravel
       # migrates on the .env the generation wrote. This bench runs the app's
       # own Laravel pipeline against the published PHP and Composer, in a
-      # temporary directory, with every child given a home under it. The
-      # JavaScript install is answered without starting vp, which this job
-      # never installs.
+      # temporary directory, with every child given a home under it: once for a
+      # plain project, once for the React kit with Reverb, Octane and Scout.
+      # The JavaScript installs are answered without starting vp, which this
+      # job never installs.
       - name: Qualify the generation against the real Composer and Laravel
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 10

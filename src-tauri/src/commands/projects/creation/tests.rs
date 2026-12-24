@@ -44,3 +44,20 @@ fn replacing_a_pinned_project_can_follow_the_default_again() {
     assert_eq!(version_change("8.4", "8.4", default), None);
     assert_eq!(version_change("8.4", "8.5", None), Some("8.5"));
 }
+
+#[test]
+fn the_generation_finds_the_tools_of_the_app_before_those_of_the_machine() {
+    use crate::infra::paths;
+    paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+    let vp = std::path::Path::new("/tools/vp/bin").join("vp");
+    for octane in [false, true] {
+        let tooling = resolve_generation_tooling("8.4", Some(vp.clone()), octane).unwrap();
+        let dirs: Vec<_> = std::env::split_paths(&tooling.path).collect();
+        // Octane's installer downloads a FrankenPHP into the project when it
+        // finds none on the search path.
+        let mut expected = vec![paths::shims_dir().unwrap()];
+        expected.extend(octane.then(|| paths::frankenphp_dir("8.4").unwrap()));
+        expected.push("/tools/vp/bin".into());
+        assert_eq!(dirs[..expected.len()], expected);
+    }
+}

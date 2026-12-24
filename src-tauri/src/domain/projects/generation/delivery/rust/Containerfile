@@ -9,6 +9,7 @@ COPY . .
 RUN cargo build --locked --release && find target/release -maxdepth 1 -type f -executable -exec cp {} /web \; && test -x /web
 
 FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN mkdir -p storage/app storage/framework/cache storage/framework/sessions storage/logs && chown -R 65532:65532 storage
 COPY --from=build /web ./web

@@ -3,7 +3,8 @@ use crate::infra::{command::silent_cmd, paths};
 use crate::shared::constants::events as event_names;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events::ProjectGenerationLog;
-use std::ffi::OsStr;
+use fadogen_shim::projects;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -173,6 +174,8 @@ async fn run_command_streaming(
 /// reads the app directories itself.
 #[derive(Debug, Clone)]
 pub struct GenerationTooling {
+    /// The requested PHP version.
+    pub php_version: String,
     /// The PHP CLI binary of the requested version.
     pub php_cli: PathBuf,
     /// The config directory that version loads its php.ini from.
@@ -183,12 +186,22 @@ pub struct GenerationTooling {
     /// The local certificate and key the Vite dev server is pointed at.
     pub server_cert: PathBuf,
     pub server_key: PathBuf,
+    /// The search path of every PHP command: Composer, Artisan and the
+    /// scripts they run start `php`, `composer`, `npm` or `frankenphp` by
+    /// their names, and the app's own come before the machine's.
+    pub path: OsString,
 }
 
 impl GenerationTooling {
     /// Creates a PHP command: php <args...>
     pub fn php_command(&self, cwd: &Path, args: &[&OsStr]) -> Command {
         let mut cmd = paths::php_command_at(&self.php_cli, &self.php_config_dir);
+        let (host, only) = projects::HOST_OVERRIDE;
+        cmd.env("PATH", &self.path)
+            // The project has no `.tool-versions` yet and its pod does not run:
+            // a `php` started by its name is told which one to be.
+            .env(host, only)
+            .env(projects::VERSION_OVERRIDE, &self.php_version);
         cmd.args(args);
         cmd.current_dir(cwd);
         cmd

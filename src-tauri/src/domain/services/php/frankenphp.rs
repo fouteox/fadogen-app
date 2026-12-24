@@ -132,6 +132,13 @@ impl Source<'static> {
     }
 }
 
+/// The release the catalogue of this platform pairs with a PHP branch, for a
+/// bench that fetches it without installing the version.
+#[cfg(test)]
+pub(crate) async fn published_release(version: &str) -> Result<FrankenphpRelease> {
+    Source::published().release(version).await
+}
+
 fn download_failed(version: &str, detail: impl std::fmt::Display) -> ServiceError {
     ServiceError::FrankenphpDownloadFailed {
         version: version.to_string(),

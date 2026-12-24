@@ -103,6 +103,19 @@ impl ErrorInfo for ServiceError {
                     minimum: minimum.clone(),
                 },
             ),
+            Self::DefaultPhpTooOld {
+                service,
+                version,
+                minimum,
+            } => (
+                "defaultPhpTooOld",
+                "{{service}} needs PHP {{minimum}} or later, and the default version is PHP {{version}}",
+                ErrorArgs::ServiceVersionMinimum {
+                    service: service.clone(),
+                    version: version.clone(),
+                    minimum: minimum.clone(),
+                },
+            ),
             Self::ContainerModeUnsupportedPlatform => (
                 "containerModeUnsupportedPlatform",
                 "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",

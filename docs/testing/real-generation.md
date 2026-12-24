@@ -17,10 +17,11 @@ Composer come from the metadata the app's own downloads read,
 `php::download::fetch_metadata` and `composer::download::fetch_metadata`, are
 checked against the published SHA-256 and cached under `src-tauri/.fixtures`,
 keyed by version, through the `cached_archive` the native service benches
-already use. PHP 8.4 weighs about 175 MiB extracted, Composer 3.5 MiB. Both
-exist for `darwin-arm64` and `linux-x86_64`. The Composer archive carries one
-file named `composer`, copied as `bin/composer.phar` under the temporary
-directory, the name the app installs it as.
+already use. PHP 8.4 weighs about 175 MiB extracted, Composer 3.5 MiB. The
+starter kit adds the FrankenPHP the app pairs with that PHP. All three exist for
+`darwin-arm64` and `linux-x86_64`. The Composer archive carries one file
+named `composer`, copied as `bin/composer.phar` under the temporary directory,
+the name the app installs it as.
 
 The bench builds a `GenerationTooling` pointed at those paths and runs a real
 `LaravelPipeline`, the one `create_laravel_project` runs, never the pipeline's
@@ -31,16 +32,22 @@ needs `--test-threads=1`.
 Processes go through `ConfinedCommands`, a `CommandRunner` of the bench that
 hands every command to `SpawningCommands` after withholding every inherited
 `COMPOSER_*` and `GIT_*` variable, which would carry the machine's credentials
-and git configuration, and setting six of its own:
+and git configuration, and setting eight of its own:
 
-| Variable             | Value                                |
-| -------------------- | ------------------------------------ |
-| `PATH`               | `/usr/bin:/bin:/usr/sbin:/sbin`      |
-| `HOME`               | `home` under the temporary directory |
-| `XDG_CONFIG_HOME`    | `home/.config`                       |
-| `TMPDIR`             | `home/tmp`                           |
-| `COMPOSER_HOME`      | `home/composer`                      |
-| `COMPOSER_CACHE_DIR` | `src-tauri/.fixtures/composer-cache` |
+| Variable                    | Value                                             |
+| --------------------------- | ------------------------------------------------- |
+| `PATH`                      | `/usr/bin:/bin:/usr/sbin:/sbin`, unless the app's |
+| `HOME`                      | `home` under the temporary directory              |
+| `XDG_CONFIG_HOME`           | `home/.config`                                    |
+| `TMPDIR`                    | `home/tmp`                                        |
+| `COMPOSER_HOME`             | `home/composer`                                   |
+| `COMPOSER_CACHE_DIR`        | `src-tauri/.fixtures/composer-cache`              |
+| `COMPOSER_ALLOW_SUPERUSER`  | `1`, for a cloud session, which runs as root      |
+| `LARAVEL_INSTALLER_NO_NODE` | `1`, so a starter kit's hook starts no Node       |
+
+A command that carries the search path of the tooling keeps it. The bench gives
+the tooling a directory with a `php` and a `composer`, where the app has its
+shims, ahead of the same system directories.
 
 Production code is unchanged: `CommandRunner` is the seam #161 put there. The
 Composer download cache is the one thing kept outside the temporary directory,
@@ -75,7 +82,7 @@ cache cold.
 
 ## What it establishes
 
-The request is a plain Laravel on SQLite, Bun and PHPUnit.
+The first request is a plain Laravel on SQLite, Bun and PHPUnit.
 
 - The scaffold leaves with exactly what `build_scaffold_args` produces, read off
   the command handed to the runner, and the real Composer accepts it. A refused
@@ -101,6 +108,22 @@ Each assertion was seen red once for a chosen reason before it was kept:
 migrations skipped, another Bun version handed over, the lockfiles planted
 after the removal, `COMPOSER_HOME` left unset.
 
+The second request is the React kit with Reverb, Octane and Scout, whose
+installs each start or need something of their own.
+
+- The kit's `post-create-project` hook was read and ran once: `composer.json`
+  lists none any more and `chisel.php` is gone. The launch is asserted besides
+  the end state, since `composer require` replays the command later on. The hook starts `composer lint` by name, which is
+  why the search path of the tooling matters.
+- `install:broadcasting` reached Composer, `laravel/reverb` being required, and
+  `@laravel/echo-react`, which `resources/js/app.tsx` imports, is declared.
+- `octane:install` found the FrankenPHP of the search path: `.env` names it and
+  no `frankenphp` was downloaded into the project.
+- `php artisan tinker` builds the Typesense engine of Scout and the broadcaster
+  of Reverb, so Laravel boots with every client it needs.
+
+Without the hooks, or without the Typesense client, the test was seen red.
+
 ## The isolation, measured
 
 The test binary was run on macOS under `sandbox-exec`, with `TMPDIR` pointed at
@@ -123,10 +146,10 @@ does not exist on Linux.
 
 ## What it does not establish
 
-The JavaScript install. `vp` comes from no published fixture, the `rust` job of
+The JavaScript installs. `vp` comes from no published fixture, the `rust` job of
 CI never installs it, and it downloads Node and the package manager into its
-own directories. `ConfinedCommands` answers that one command without starting
-it, so the bench proves the install is asked for once, not that `vp install`
+own directories. `ConfinedCommands` answers those commands without starting
+them, so the bench proves each install is asked for once, not that `vp install`
 succeeds. A bench of its own would start from `VP_HOME`, which moves all of
 vp's directories at once.
 
@@ -134,6 +157,5 @@ The `php.ini` of the app. `ensure_php_ini` resolves its directory from the app
 paths, so the bench hands PHP an empty scan directory. The certificate bundle
 and `pcre.jit=0` it writes are not under test.
 
-Pest, the optional packages, the service-backed databases and the Symfony
-pipeline. And the Linux run: the bench was played on macOS only, CI being
-dispatched by hand.
+Pest, Horizon, object storage, the service-backed databases and the Symfony
+pipeline.

@@ -217,10 +217,22 @@ async fn prepare_toolchain(
 ) -> Result<RustStatus> {
     let run = async |args: &[&str]| {
         let mut cmd = silent_cmd(rustup);
-        cmd.current_dir(root).args(args);
+        cmd.current_dir(root)
+            .env("RUSTUP_AUTO_INSTALL", "1")
+            .args(args);
         runner.run(cmd, "rustup", None).await
     };
-    run(&["toolchain", "install", "--no-update", "--no-self-update"]).await?;
+    // Every rustup installs the toolchain of the project when asked which one
+    // is active, but 1.28.0, and leaves an installed one at its release. The
+    // unnamed `toolchain install` only exists since 1.28, and `--no-update`
+    // since 1.29.
+    let active = match run(&["show", "active-toolchain"]).await {
+        Ok(active) => active,
+        Err(_) => {
+            run(&["toolchain", "install", "--no-self-update"]).await?;
+            run(&["show", "active-toolchain"]).await?
+        }
+    };
     if let Some(minimum) = manifest::minimum(root).await?.as_deref() {
         let insufficient = async || -> Result<bool> {
             let compiler = run(&["which", "rustc"]).await?;
@@ -230,7 +242,6 @@ async fn prepare_toolchain(
             Ok(versions::required_update(minimum, &version).is_some())
         };
         if insufficient().await? {
-            let active = run(&["show", "active-toolchain"]).await?;
             if versions::is_rolling(&active) {
                 if !matches!(action, RustAction::Update) {
                     return Ok(RustStatus::UpdateAvailable {
@@ -267,10 +278,9 @@ mod tests {
         )
         .unwrap();
         let runner = ScriptedCommands::new()
-            .ok("")
+            .ok("stable-x86_64-unknown-linux-gnu (default)")
             .ok("/tools/rustc\n")
-            .ok("rustc 1.99.0 (abc)")
-            .ok("stable-x86_64-unknown-linux-gnu (default)");
+            .ok("rustc 1.99.0 (abc)");
         let status = prepare_toolchain(
             dir.path(),
             Path::new("/tools/rustup"),
@@ -287,10 +297,8 @@ mod tests {
         );
         let calls = runner.calls();
         assert_eq!(calls[0].current_dir.as_deref(), Some(dir.path()));
-        assert_eq!(
-            calls[0].args,
-            ["toolchain", "install", "--no-update", "--no-self-update"]
-        );
+        assert_eq!(calls[0].args, ["show", "active-toolchain"]);
+        assert_eq!(calls[0].env("RUSTUP_AUTO_INSTALL"), Some("1"));
         assert_eq!(calls[1].args, ["which", "rustc"]);
         assert_eq!(calls[2].program, "/tools/rustc");
         assert_eq!(calls[2].args, ["--version"]);
@@ -310,10 +318,9 @@ mod tests {
         )
         .unwrap();
         let runner = ScriptedCommands::new()
-            .ok("")
+            .ok("1.95.0-x86_64-unknown-linux-gnu (default)")
             .ok("/tools/rustc")
-            .ok("rustc 1.95.0")
-            .ok("1.95.0-x86_64-unknown-linux-gnu (default)");
+            .ok("rustc 1.95.0");
         let status = prepare_toolchain(
             &package,
             Path::new("/tools/rustup"),
@@ -335,6 +342,52 @@ mod tests {
                 .iter()
                 .any(|call| call.args.first().is_some_and(|arg| arg == "update"))
         );
+    }
+
+    /// rustup 1.26 to 1.28 refuse `--no-update` and those before 1.28 refuse
+    /// `toolchain install` without a name, so neither may be asked of a
+    /// rustup whose active toolchain answers.
+    #[tokio::test]
+    async fn an_older_rustup_is_asked_only_what_it_understands() {
+        use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
+        let runner = ScriptedCommands::new().ok("stable-x86_64-unknown-linux-gnu (default)");
+        let status = prepare_toolchain(
+            dir.path(),
+            Path::new("/usr/bin/rustup"),
+            RustAction::Prepare,
+            &runner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, RustStatus::Ready);
+        assert_eq!(runner.calls()[0].args, ["show", "active-toolchain"]);
+    }
+
+    #[tokio::test]
+    async fn a_toolchain_rustup_does_not_install_by_itself_is_installed() {
+        use crate::domain::projects::generation::scripted_commands::{
+            ScriptedCommands, command_failed,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
+        let runner = ScriptedCommands::new()
+            .result(Err(command_failed("rustup", "toolchain is not installed")))
+            .ok("")
+            .ok("1.99.0-x86_64-unknown-linux-gnu (overridden)");
+        let status = prepare_toolchain(
+            dir.path(),
+            Path::new("/tools/rustup"),
+            RustAction::Prepare,
+            &runner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, RustStatus::Ready);
+        let args: Vec<_> = runner.calls().into_iter().map(|call| call.args).collect();
+        assert_eq!(args[1], ["toolchain", "install", "--no-self-update"]);
+        assert_eq!(args[2], ["show", "active-toolchain"]);
     }
 
     #[test]

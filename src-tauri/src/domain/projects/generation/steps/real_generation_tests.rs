@@ -12,7 +12,9 @@
 //! home under the temporary directory, and the bench leaves nothing behind but
 //! the fixture cache.
 
-use super::published_fixtures::{cached_archive, fixture_cache, published_php_cli};
+use super::published_fixtures::{
+    cached_archive, fixture_cache, published_frankenphp, published_php_cli,
+};
 use super::scaffold::build_scaffold_args;
 use crate::domain::projects::DevMode;
 use crate::domain::projects::generation::model::{
@@ -27,6 +29,7 @@ use crate::domain::projects::generation::scripted_commands::silent_emitter;
 use crate::domain::services::mode::env_services::{Dialect, lookup};
 use crate::domain::services::singleton::ServiceMetadata;
 use crate::shared::event_emitter::EventEmitter;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -47,6 +50,8 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// The step name [`super::js_deps::install_js_deps`] runs its command under.
 const JS_DEPS_STEP: &str = "js-deps";
+/// The step name the packages of Echo are installed under, once declared.
+const REVERB_JS_STEP: &str = "packages:reverb-js";
 /// The step names of [`super::post_install::post_install`], in its order.
 const POST_ROOT_PACKAGE_INSTALL_STEP: &str = "post-root-package-install";
 const KEY_GENERATE_STEP: &str = "key:generate";
@@ -69,16 +74,18 @@ struct Launched {
 
 /// The real process runner, with every child confined to the bench.
 ///
-/// It hands each command to [`SpawningCommands`] after narrowing the child's
-/// search path to the system and pointing its home, Composer's home and the
-/// temporary files at the bench's own directory,
+/// It hands each command to [`SpawningCommands`] after narrowing the search
+/// path of a child the tooling gives none to the system, and pointing its home,
+/// Composer's home and the temporary files at the bench's own directory,
 /// and Composer's download cache at the fixture cache, so a second run pays no
 /// network for the packages. It also keeps what it launched, so the bench can
 /// hold the scaffold to the arguments the app builds.
 ///
-/// The JavaScript install is the one command it answers instead of starting:
+/// The JavaScript installs are the commands it answers instead of starting:
 /// `vp` comes from no published fixture and writes to its own directories, so
-/// that step is left to a bench of its own.
+/// those steps are left to a bench of its own. A starter kit's own hook is told
+/// to skip its JavaScript side for the same reason, through the variable the
+/// Laravel installer sets under `--no-node`.
 struct ConfinedCommands {
     home: PathBuf,
     composer_cache: PathBuf,
@@ -95,12 +102,18 @@ impl ConfinedCommands {
                 cmd.env_remove(&name);
             }
         }
-        cmd.env("PATH", SYSTEM_PATH)
-            .env("HOME", &self.home)
+        if !cmd.get_envs().any(|(name, _)| name == "PATH") {
+            cmd.env("PATH", SYSTEM_PATH);
+        }
+        cmd.env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("TMPDIR", self.home.join("tmp"))
             .env("COMPOSER_HOME", self.home.join("composer"))
-            .env("COMPOSER_CACHE_DIR", &self.composer_cache);
+            .env("COMPOSER_CACHE_DIR", &self.composer_cache)
+            // A cloud session runs as root, where Composer started by a kit's
+            // hook refuses to go on without this.
+            .env("COMPOSER_ALLOW_SUPERUSER", "1")
+            .env("LARAVEL_INSTALLER_NO_NODE", "1");
     }
 
     /// The step names, in the order their commands were handed over.
@@ -159,7 +172,7 @@ impl CommandRunner for ConfinedCommands {
                 std::fs::write(project.join(lockfile), "{}").expect("a stray lockfile");
             }
         }
-        if step_name == JS_DEPS_STEP {
+        if [JS_DEPS_STEP, REVERB_JS_STEP].contains(&step_name) {
             return Ok(String::new());
         }
         self.confine(&mut cmd);
@@ -197,7 +210,23 @@ async fn disposable_tooling(root: &Path) -> GenerationTooling {
     let composer_phar = bin.join("composer.phar");
     std::fs::copy(&composer, &composer_phar).expect("composer.phar");
 
+    // What the app's shims answer inside a project, for the programs that look
+    // these commands up themselves.
+    let shims = root.join("shims");
+    std::fs::create_dir_all(&shims).expect("the shims directory");
+    let php = format!("'{}'", php_cli.display());
+    for (name, command) in [
+        ("php", php.clone()),
+        ("composer", format!("{php} '{}'", composer_phar.display())),
+    ] {
+        let shim = shims.join(name);
+        std::fs::write(&shim, format!("#!/bin/sh\nexec {command} \"$@\"\n")).expect("a shim");
+        crate::infra::set_executable(&shim).expect("an executable shim");
+    }
+
     GenerationTooling {
+        path: search_path([shims]),
+        php_version: PHP_VERSION.into(),
         php_cli,
         php_config_dir,
         composer_phar,
@@ -205,6 +234,12 @@ async fn disposable_tooling(root: &Path) -> GenerationTooling {
         server_cert: root.join("certs").join("server.pem"),
         server_key: root.join("certs").join("server-key.pem"),
     }
+}
+
+/// `dirs` ahead of [`SYSTEM_PATH`].
+fn search_path(dirs: impl IntoIterator<Item = PathBuf>) -> OsString {
+    std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(SYSTEM_PATH)))
+        .expect("a search path")
 }
 
 /// A plain Laravel on SQLite, Bun and PHPUnit. Generation pins Bun in
@@ -233,6 +268,56 @@ fn qualification_request(parent_dir: &Path) -> CreateLaravelProjectRequest {
     }
 }
 
+const NO_SERVICE_PORTS: EnvServicePorts = EnvServicePorts {
+    db_port: None,
+    db_server_version: None,
+    redis_port: None,
+    typesense_port: None,
+    garage_s3_port: None,
+    garage_in_pod: false,
+};
+
+/// A pipeline ready to run in a temporary directory, which goes with `dir`.
+struct Bench {
+    dir: tempfile::TempDir,
+    parent_dir: PathBuf,
+    pipeline: LaravelPipeline<ConfinedCommands>,
+}
+
+impl Bench {
+    /// `request` is moved to the directory of the bench, wherever it named.
+    async fn new(mut request: CreateLaravelProjectRequest, service_ports: EnvServicePorts) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let parent_dir = dir.path().join("projects");
+        let home = dir.path().join("home");
+        for path in [&parent_dir, &home.join("tmp")] {
+            std::fs::create_dir_all(path).expect("the bench directories");
+        }
+        request.directory = parent_dir.to_string_lossy().into_owned();
+        let pipeline = LaravelPipeline {
+            runner: ConfinedCommands {
+                home,
+                composer_cache: fixture_cache().join("composer-cache"),
+                launched: Mutex::new(Vec::new()),
+            },
+            tooling: disposable_tooling(&dir.path().join("app-data")).await,
+            request,
+            emitter: silent_emitter(),
+            service_ports,
+            step_offset: 0,
+            app_url: APP_URL.into(),
+            skip_service_migrations: false,
+            native_database: None,
+            bun_version: Some(BUN_VERSION.into()),
+        };
+        Self {
+            dir,
+            parent_dir,
+            pipeline,
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "downloads PHP, Composer and a Laravel project; needs the network"]
 async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_written() {
@@ -241,44 +326,17 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
         Ok("1")
     );
 
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let root = dir.path().join("app-data");
-    let parent_dir = dir.path().join("projects");
-    let home = dir.path().join("home");
-    for path in [&parent_dir, &home.join("tmp")] {
-        std::fs::create_dir_all(path).expect("the bench directories");
-    }
-
-    let request = qualification_request(&parent_dir);
+    let request = qualification_request(Path::new(""));
     let (package, dev) = request.resolve_composer_package();
     let expected_scaffold: Vec<String> = build_scaffold_args(package, PROJECT_NAME, dev)
         .into_iter()
         .map(str::to_string)
         .collect();
-
-    let pipeline = LaravelPipeline {
-        runner: ConfinedCommands {
-            home: home.clone(),
-            composer_cache: fixture_cache().join("composer-cache"),
-            launched: Mutex::new(Vec::new()),
-        },
-        tooling: disposable_tooling(&root).await,
-        request,
-        emitter: silent_emitter(),
-        service_ports: EnvServicePorts {
-            db_port: None,
-            db_server_version: None,
-            redis_port: None,
-            typesense_port: None,
-            garage_s3_port: None,
-            garage_in_pod: false,
-        },
-        step_offset: 0,
-        app_url: APP_URL.into(),
-        skip_service_migrations: false,
-        native_database: None,
-        bun_version: Some(BUN_VERSION.into()),
-    };
+    let Bench {
+        dir,
+        parent_dir,
+        pipeline,
+    } = Bench::new(request, NO_SERVICE_PORTS).await;
 
     // A refused scaffold or a failed migration stops the pipeline, which then
     // removes the project: reaching the assertions below already says the real
@@ -394,11 +452,102 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
         );
     }
     assert!(
-        home.join("composer").is_dir(),
+        pipeline.runner.home.join("composer").is_dir(),
         "Composer must have used the home the bench gave it"
     );
     assert!(
         pipeline.runner.composer_cache.join("files").is_dir(),
         "Composer must have cached its downloads under the fixture cache"
     );
+}
+
+/// The React kit with every package whose install starts a program of its own:
+/// `install:broadcasting` starts Composer, `octane:install` looks FrankenPHP up
+/// on the search path and downloads one when it finds none, and Scout's engine
+/// needs a client Scout does not require.
+#[tokio::test]
+#[ignore = "downloads PHP, FrankenPHP, Composer and a starter kit; needs the network"]
+async fn a_react_kit_generated_with_reverb_octane_and_scout_is_finished_and_boots() {
+    assert_eq!(
+        std::env::var("FADOGEN_DISPOSABLE_GENERATION_TESTS").as_deref(),
+        Ok("1")
+    );
+
+    let request = CreateLaravelProjectRequest {
+        starter_kit: StarterKit::React,
+        reverb: true,
+        octane: true,
+        scout: true,
+        ..qualification_request(Path::new(""))
+    };
+    let ports = EnvServicePorts {
+        typesense_port: Some(8108),
+        ..NO_SERVICE_PORTS
+    };
+    let Bench {
+        dir: _dir,
+        parent_dir,
+        mut pipeline,
+    } = Bench::new(request, ports).await;
+    let frankenphp = published_frankenphp(PHP_VERSION).await;
+    let shims = pipeline.tooling.path.clone();
+    pipeline.tooling.path =
+        search_path(std::iter::once(frankenphp).chain(std::env::split_paths(&shims)));
+
+    let project = pipeline
+        .run(&parent_dir)
+        .await
+        .expect("the generation must complete against the real toolchain");
+    let json = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(project.join(name)).expect(name)).expect(name)
+    };
+    let composer = json("composer.json");
+
+    // The kit declares a hook, which ran: it leaves none behind, and removes
+    // the script that asked which features to keep. The end state alone would
+    // not tell, `composer require` replaying the same command later on.
+    assert_eq!(pipeline.runner.args_of("kit-hook").len(), 1);
+    assert_eq!(
+        composer["extra"]["laravel"]["installer"]["post-create-project"],
+        serde_json::json!([]),
+        "the hook of the kit must have finished it"
+    );
+    assert!(!project.join("chisel.php").exists());
+
+    // `install:broadcasting` reached a Composer, and the front end code it
+    // wrote imports a package that is declared.
+    assert!(composer["require"]["laravel/reverb"].is_string());
+    let entry = std::fs::read_to_string(project.join("resources/js/app.tsx")).expect("app.tsx");
+    assert!(entry.contains("from '@laravel/echo-react'"), "{entry}");
+    assert!(json("package.json")["devDependencies"]["@laravel/echo-react"].is_string());
+    assert_eq!(pipeline.runner.args_of(REVERB_JS_STEP), [["install"]]);
+
+    // Octane found the FrankenPHP of the search path instead of downloading
+    // one into the project.
+    let env = std::fs::read_to_string(project.join(".env")).expect("the generated .env");
+    assert_eq!(
+        lookup(&env, "OCTANE_SERVER", Dialect::Laravel).as_deref(),
+        Some("frankenphp")
+    );
+    assert!(!project.join("frankenphp").exists());
+
+    // Laravel boots on the result and builds both clients it was asked for.
+    let resolved = pipeline
+        .runner
+        .run(
+            pipeline.tooling.artisan_command(
+                &project,
+                &[
+                    "tinker",
+                    "--execute=echo app(Laravel\\Scout\\EngineManager::class)->engine()::class, ' ', \
+                     Illuminate\\Support\\Facades\\Broadcast::connection()::class;",
+                ],
+            ),
+            "tinker",
+            None,
+        )
+        .await
+        .expect("Laravel must build the Scout engine and the broadcaster");
+    assert!(resolved.contains("TypesenseEngine"), "{resolved}");
+    assert!(resolved.contains("PusherBroadcaster"), "{resolved}");
 }

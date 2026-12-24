@@ -136,6 +136,7 @@ pub(super) async fn create_laravel_project_inner(
         LaravelPipeline::step_count(request),
         container_creation,
         request.database.service_type(),
+        request.cache_service(),
         &request.outdated_datastore_choices,
     )
     .await?;
@@ -145,9 +146,14 @@ pub(super) async fn create_laravel_project_inner(
     // what the tooling names, and before the row is reserved, so a refusal
     // here leaves nothing to roll back. The Bun version is the generation's
     // only network read, made here so the pipeline itself stays offline.
+    if request.octane {
+        crate::commands::services::native_octane::prepare_frankenphp(state, &request.php_version)
+            .await?;
+    }
     let tooling = resolve_generation_tooling(
         &request.php_version,
         crate::domain::services::vp::service::vp_executable(),
+        request.octane,
     )?;
     let bun_version = if request.js_package_manager
         == crate::domain::projects::generation::model::JsPackageManager::Bun
@@ -242,6 +248,7 @@ pub(super) async fn create_symfony_project_inner(
         SymfonyPipeline::step_count(request),
         container_creation,
         request.database.service_type(),
+        None,
         &request.outdated_datastore_choices,
     )
     .await?;
@@ -256,7 +263,7 @@ pub(super) async fn create_symfony_project_inner(
     // Same ordering as the Laravel creation: after the pre-pipeline plan,
     // before the row is reserved. No Symfony step drives vp, so it is not
     // located.
-    let tooling = resolve_generation_tooling(&request.php_version, None)?;
+    let tooling = resolve_generation_tooling(&request.php_version, None, false)?;
 
     let project = state.projects.service.reserve_php_project(row).await?;
     let pipeline = SymfonyPipeline {

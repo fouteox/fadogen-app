@@ -116,14 +116,14 @@ fn installed_service(id: &str, major: &str, minor: &str, port: u16) -> ServiceVe
 }
 
 #[test]
-fn test_select_database_service_prefers_highest_major() {
+fn test_select_service_prefers_highest_major() {
     // Two installed majors: the plan starts the best installed, so the
     // resolution must follow it, not the first row returned.
     let services = vec![
         installed_service("mariadb-10", "10", "10.11.2", 3306),
         installed_service("mariadb-11", "11", "11.4.2", 3307),
     ];
-    let selected = select_database_service(
+    let selected = select_service(
         &services,
         ServiceType::MariaDB,
         &OutdatedDatastoreChoices::default(),
@@ -133,7 +133,7 @@ fn test_select_database_service_prefers_highest_major() {
 }
 
 #[test]
-fn test_select_database_service_honors_start_choice() {
+fn test_select_service_honors_start_choice() {
     // The user chose to keep the older installed service: the .env must
     // point at it, not at the newer major.
     let services = vec![
@@ -148,12 +148,12 @@ fn test_select_database_service_honors_start_choice() {
             },
         }],
     };
-    let selected = select_database_service(&services, ServiceType::MariaDB, &choices).unwrap();
+    let selected = select_service(&services, ServiceType::MariaDB, &choices).unwrap();
     assert_eq!(selected.id, "mariadb-10");
 }
 
 #[test]
-fn test_select_database_service_honors_install_choice() {
+fn test_select_service_honors_install_choice() {
     let services = vec![
         installed_service("mariadb-10", "10", "10.11.2", 3306),
         installed_service("mariadb-11", "11", "11.4.2", 3307),
@@ -164,6 +164,6 @@ fn test_select_database_service_honors_install_choice() {
             action: DatastoreAction::Install { major: "11".into() },
         }],
     };
-    let selected = select_database_service(&services, ServiceType::MariaDB, &choices).unwrap();
+    let selected = select_service(&services, ServiceType::MariaDB, &choices).unwrap();
     assert_eq!(selected.id, "mariadb-11");
 }

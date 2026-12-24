@@ -108,6 +108,11 @@ async fn a_laravel_generation_runs_every_command_in_order_without_a_process() {
         for (key, value) in &ini_env {
             assert_eq!(call.env(key), value.to_str(), "{} {key}", call.step);
         }
+        // What it starts by name is the app's, on that same version, which
+        // no `.tool-versions` pins yet.
+        assert_eq!(call.env("PATH"), Some("/tools/shims:/usr/bin"));
+        assert_eq!(call.env("FADOGEN_PHP"), Some("host"));
+        assert_eq!(call.env("FADOGEN_PHP_VERSION"), Some("8.4"));
     }
 
     // The Bun version resolved ahead of the pipeline pins the manager,
@@ -209,6 +214,47 @@ async fn a_custom_php_only_kit_never_gets_a_phantom_javascript_project() {
             !std::fs::read_to_string(project.join("Containerfile"))
                 .unwrap()
                 .contains("node:")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_kit_runs_the_hooks_it_declares_for_the_installer_before_composer_updates_it() {
+    // An official kit finishes itself through a hook the Laravel installer
+    // runs once: it removes the kit's own tooling, itself included. Composer
+    // would otherwise start it from the first update.
+    for testing in [TestingFramework::Pest, TestingFramework::Phpunit] {
+        let parent = tempfile::tempdir().unwrap();
+        let mut pipeline = native_pipeline(ScriptedCommands::new().oks(12));
+        pipeline.runner = pipeline.runner.with_scaffold(|path| {
+            seed_scaffolded_tree(path);
+            std::fs::write(
+                path.join("composer.json"),
+                r#"{"extra":{"laravel":{"installer":{"post-create-project":["@php artisan install:features --ansi"]}}}}"#,
+            )
+            .unwrap();
+        });
+        pipeline.request.starter_kit = StarterKit::React;
+        pipeline.request.testing_framework = testing;
+        pipeline.run(parent.path()).await.unwrap();
+
+        let calls = pipeline.runner.calls();
+        let steps = pipeline.runner.steps();
+        assert_eq!(
+            steps[..5],
+            [
+                "scaffold",
+                "post-root-package-install",
+                "key:generate",
+                "js-deps",
+                "kit-hook"
+            ]
+        );
+        assert_eq!(steps.iter().filter(|step| *step == "kit-hook").count(), 1);
+        assert_eq!(calls[4].program, "/tools/php84/php-cli");
+        assert_eq!(
+            calls[4].args,
+            ["artisan", "install:features", "--ansi", "--no-interaction"]
         );
     }
 }

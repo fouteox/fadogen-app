@@ -32,6 +32,11 @@ const HEADER: &str = "fadogen-projects-1";
 /// native database instead of the pod's.
 pub const HOST_OVERRIDE: (&str, &str) = ("FADOGEN_PHP", "host");
 
+/// The variable that names the PHP version of a run on the host, before any
+/// `.tool-versions`: the app sets it while it creates a project, which pins
+/// nothing yet.
+pub const VERSION_OVERRIDE: &str = "FADOGEN_PHP_VERSION";
+
 /// The projects, and how their Engine is reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {

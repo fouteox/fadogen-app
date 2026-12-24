@@ -3,7 +3,7 @@ use crate::domain::projects::generation::env_editor::update_env_file;
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, QueueService};
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
-use crate::domain::projects::generation::steps::env_config;
+use crate::domain::projects::generation::steps::{echo, env_config};
 use crate::domain::services::caddy::shared_service_host;
 use crate::domain::services::garage::bucket_name::dot_reserved_affixes;
 use crate::domain::services::garage::buckets;
@@ -18,6 +18,10 @@ use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
+
+/// The client Scout's Typesense engine needs, which Scout only suggests, and
+/// the HTTP client that one discovers.
+pub(crate) const TYPESENSE_CLIENT: [&str; 2] = ["typesense/typesense-php", "php-http/curl-client"];
 
 /// Updates the project .env file, wrapping IO errors into GenerationFailed.
 pub(crate) async fn update_project_env(
@@ -94,6 +98,33 @@ pub(crate) async fn install_horizon(
     Ok(())
 }
 
+/// Runs Laravel's broadcasting installer for Reverb and declares the packages
+/// its front end code imports. Returns whether the project has a
+/// `package.json`, whose packages are then still to install.
+///
+/// The command starts Composer by itself, and announces a success when it
+/// finds none: it is handed the app's own.
+pub(crate) async fn install_broadcasting(
+    runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
+    project_path: &Path,
+    emitter: &EventEmitter,
+) -> Result<bool> {
+    let composer = format!("--composer={}", tooling.composer_phar.display());
+    let cmd = tooling.artisan_command(
+        project_path,
+        &[
+            "install:broadcasting",
+            "--reverb",
+            "--without-node",
+            &composer,
+            "--no-interaction",
+        ],
+    );
+    runner.run(cmd, "packages:reverb", Some(emitter)).await?;
+    echo::declare_packages(project_path)
+}
+
 async fn install_reverb(
     runner: &impl CommandRunner,
     tooling: &GenerationTooling,
@@ -101,29 +132,12 @@ async fn install_reverb(
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = tooling.artisan_command(
-        project_path,
-        &[
-            "install:broadcasting",
-            "--reverb",
-            "--without-node",
-            "--no-interaction",
-        ],
-    );
-    runner.run(cmd, "packages:reverb", Some(emitter)).await?;
-
+    let javascript = install_broadcasting(runner, tooling, project_path, emitter).await?;
     update_project_env(project_path, &reverb_env_values(), "packages:reverb-env").await?;
-
-    // Install JS echo packages if starter kit present
-    if request.has_starter_kit() {
-        let cmd = tooling.js_command(
-            request.js_package_manager,
-            project_path,
-            &["add", "laravel-echo", "pusher-js"],
-        );
+    if javascript {
+        let cmd = tooling.js_command(request.js_package_manager, project_path, &["install"]);
         runner.run(cmd, "packages:reverb-js", Some(emitter)).await?;
     }
-
     Ok(())
 }
 
@@ -264,10 +278,10 @@ async fn install_scout(
     app_url: &str,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = tooling.composer_command(
-        project_path,
-        &["require", "laravel/scout", "--no-interaction"],
-    );
+    let mut args = vec!["require", "laravel/scout"];
+    args.extend(TYPESENSE_CLIENT);
+    args.push("--no-interaction");
+    let cmd = tooling.composer_command(project_path, &args);
     runner.run(cmd, "packages:scout", Some(emitter)).await?;
 
     let cmd = tooling.artisan_command(

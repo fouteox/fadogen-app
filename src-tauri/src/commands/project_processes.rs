@@ -73,7 +73,7 @@ pub(crate) async fn runtime_path(
     project_path(dirs, vp.as_deref())
 }
 
-fn project_path(
+pub(crate) fn project_path(
     mut dirs: Vec<std::path::PathBuf>,
     vp: Option<&Path>,
 ) -> ProjectResult<std::ffi::OsString> {

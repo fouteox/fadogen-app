@@ -20,9 +20,9 @@ pub fn fixture_cache() -> PathBuf {
 /// at its root, and doubles as the cache hit.
 ///
 /// The result is cached under `src-tauri/.fixtures`, keyed by version, so a
-/// second run and a CI with a warm cache pay no download. Extraction stages
-/// under a process-specific name and is renamed into place, so two tests
-/// fetching at once cannot publish half a directory.
+/// second run and a CI with a warm cache pay no download. Each call extracts
+/// in a directory of its own and renames the result into place, so two tests
+/// fetching at once, in one process or in two, cannot publish half a build.
 pub async fn cached_archive(
     service: &str,
     metadata: ServiceMetadata,
@@ -54,14 +54,14 @@ pub async fn cached_archive(
         "the {service} archive must match the checksum its metadata publishes"
     );
 
-    let staging = format!("{service}-{}-{}", metadata.latest, std::process::id());
-    let archive = cache.join(format!("{staging}.tar.gz"));
+    let staging = tempfile::tempdir_in(&cache).expect("a staging directory");
+    let archive = staging.path().join("archive.tar.gz");
     std::fs::write(&archive, &bytes).expect("the downloaded archive");
-    extract_archive(&archive, &cache, &staging, false).expect("the archive must extract");
-    let _ = std::fs::remove_file(&archive);
-    if std::fs::rename(cache.join(&staging), &install).is_err() {
-        // Another process published the same version first.
-        let _ = std::fs::remove_dir_all(cache.join(&staging));
+    let extracted = extract_archive(&archive, staging.path(), "extracted", false)
+        .expect("the archive must extract");
+    if let Err(e) = std::fs::rename(&extracted, &install) {
+        // Another test published the same version first.
+        assert!(entry.exists(), "the {service} build must be published: {e}");
     }
     assert!(
         entry.exists(),
@@ -90,4 +90,21 @@ pub async fn published_php_cli(version: &str) -> PathBuf {
         .join("php-cli");
     crate::infra::set_executable(&binary).expect("the PHP CLI must be executable");
     binary
+}
+
+/// The directory of the FrankenPHP the app pairs with a PHP version, its
+/// binary at the root. Published as a zip for Windows, like the PHP CLI.
+pub async fn published_frankenphp(version: &str) -> PathBuf {
+    let published = crate::domain::services::php::frankenphp::published_release(version)
+        .await
+        .expect("the FrankenPHP metadata must be reachable");
+    let metadata = ServiceMetadata {
+        latest: published.latest,
+        sha256: published.sha256,
+        filename: published.filename,
+    };
+    let directory = cached_archive("frankenphp", metadata, "frankenphp").await;
+    crate::infra::set_executable(&directory.join("frankenphp"))
+        .expect("FrankenPHP must be executable");
+    directory
 }

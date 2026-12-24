@@ -9,6 +9,7 @@ enum Step {
     CreatingProject,
     PostInstall,
     InstallingJsDeps,
+    RunningKitHooks,
     ConfiguringEnvironment,
     CreatingDatabase,
     RunningMigrations,
@@ -20,10 +21,11 @@ enum Step {
 }
 
 /// Canonical execution order of all steps.
-const STEP_ORDER: [Step; 11] = [
+const STEP_ORDER: [Step; 12] = [
     Step::CreatingProject,
     Step::PostInstall,
     Step::InstallingJsDeps,
+    Step::RunningKitHooks,
     Step::ConfiguringEnvironment,
     Step::CreatingDatabase,
     Step::RunningMigrations,
@@ -41,6 +43,7 @@ impl Step {
             Step::CreatingProject => "creatingProject",
             Step::PostInstall => "postInstall",
             Step::InstallingJsDeps => "installingJsDeps",
+            Step::RunningKitHooks => "runningKitHooks",
             Step::ConfiguringEnvironment => "configuringEnvironment",
             Step::CreatingDatabase => "creatingDatabase",
             Step::RunningMigrations => "runningMigrations",
@@ -55,6 +58,7 @@ impl Step {
     /// Whether this step runs for the given request.
     fn is_active(self, request: &CreateLaravelProjectRequest) -> bool {
         match self {
+            Step::RunningKitHooks => request.has_starter_kit(),
             Step::CreatingDatabase => request.database != Database::Sqlite,
             Step::ConfiguringTests => request.testing_framework == TestingFramework::Pest,
             Step::InstallingPackages => request.has_optional_packages(),
@@ -170,6 +174,9 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                     &self.emitter,
                 )
                 .await
+            }
+            Step::RunningKitHooks => {
+                kit_hooks::run(&self.runner, &self.tooling, project_path, &self.emitter).await
             }
             Step::ConfiguringEnvironment => {
                 env_config::configure_env(

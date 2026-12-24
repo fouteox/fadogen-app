@@ -143,6 +143,30 @@ fn prefers_the_project_version_over_the_default() {
     assert_eq!(recorded(&install, "cli"), expected.as_os_str().as_bytes());
 }
 
+#[test]
+fn runs_the_version_the_environment_names_before_the_one_a_parent_pins() {
+    let install = install();
+    let bin = &install.storage;
+    fs::create_dir_all(bin.join("php83")).unwrap();
+    fs::copy(
+        bin.join("php84").join("php-cli"),
+        bin.join("php83").join("php-cli"),
+    )
+    .unwrap();
+    fs::write(install.out.join(".tool-versions"), "php 8.4\n").unwrap();
+
+    run_in(
+        &install,
+        &install.out,
+        &install.out,
+        &[OsStr::new("-v")],
+        &[(fadogen_shim::projects::VERSION_OVERRIDE, "8.3")],
+        b"",
+    );
+    let expected = bin.join("php83").join("php-cli");
+    assert_eq!(recorded(&install, "cli"), expected.as_os_str().as_bytes());
+}
+
 /// Records every call, one argument per line and a `--` line after the
 /// last. `container inspect` prints the content of `$OUT/running`; any other
 /// call keeps its standard input in `$OUT/stdin`, its pid in `$OUT/pid`,
@@ -208,6 +232,7 @@ fn run_in(
         .env("OUT", &install.out)
         .env("PATH", path)
         .env_remove("FADOGEN_PHP")
+        .env_remove(fadogen_shim::projects::VERSION_OVERRIDE)
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped());
