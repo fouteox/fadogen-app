@@ -56,6 +56,7 @@ class SiteConnection(http.client.HTTPConnection):
         self.sock = socket.create_connection(('127.0.0.1', port), self.timeout)
         if not self.tunneled:
             context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
             self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
