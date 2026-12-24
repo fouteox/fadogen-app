@@ -4,9 +4,7 @@ import type { ServiceVersionInfo } from "@/types";
 
 /**
  * Patches a single service, matched by id, inside both the databases and caches
- * query caches. Used for optimistic updates and for applying transient-status
- * events directly without a refetch (the service may not be in the DB yet during
- * an install, or may be Stopped during an update).
+ * query caches, for the optimistic updates.
  */
 export function patchServiceInDatastoreCache(
   queryClient: QueryClient,

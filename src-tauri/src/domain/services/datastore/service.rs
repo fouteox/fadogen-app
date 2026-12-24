@@ -1,5 +1,6 @@
 //! Datastore service layer, business logic and orchestration.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::str::FromStr;
@@ -40,6 +41,22 @@ fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) 
     );
 }
 
+/// The services an install or an update is changing, by id. The database knows
+/// nothing of them until the operation ends, so the lists read them here.
+type Operations = Arc<parking_lot::Mutex<HashMap<String, ServiceVersion>>>;
+
+/// An install or an update in progress, over once dropped, however it ends.
+struct Operation {
+    operations: Operations,
+    id: String,
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        self.operations.lock().remove(&self.id);
+    }
+}
+
 /// Datastore service holding shared runtime state.
 #[derive(Clone)]
 pub struct DatastoreService {
@@ -47,6 +64,7 @@ pub struct DatastoreService {
     running: Arc<RwLock<HashMap<String, RunningService>>>,
     logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     metadata_cache: Arc<RwLock<Option<ServicesMetadata>>>,
+    operations: Operations,
 }
 
 impl DatastoreService {
@@ -60,6 +78,26 @@ impl DatastoreService {
             running,
             logs,
             metadata_cache: Arc::new(RwLock::new(None)),
+            operations: Arc::default(),
+        }
+    }
+
+    /// Starts the install or the update of `service`, or refuses while another
+    /// one works on it: both would write the same archive and the same folder.
+    fn begin(&self, service: &ServiceVersion) -> Result<Operation> {
+        match self.operations.lock().entry(service.id.clone()) {
+            Entry::Occupied(_) => Err(ServiceError::InvalidInput(format!(
+                "{} {} is already being installed or updated",
+                service.service_type.display_name(),
+                service.major
+            ))),
+            Entry::Vacant(entry) => {
+                entry.insert(service.clone());
+                Ok(Operation {
+                    operations: Arc::clone(&self.operations),
+                    id: service.id.clone(),
+                })
+            }
         }
     }
 
@@ -110,19 +148,30 @@ impl DatastoreService {
         Ok(())
     }
 
-    /// Lists all installed services with their runtime status and update info.
+    /// Lists all installed services with their runtime status and update info,
+    /// and the ones being installed.
     pub async fn list_services(
         &self,
         metadata: Option<&ServicesMetadata>,
     ) -> Result<Vec<ServiceVersionInfo>> {
-        let services = repository::get_all_services(&self.pool).await?;
+        // Read ahead of the database: an install that ends in between is
+        // then still listed as in progress, rather than nowhere.
+        let mut operations = self.operations.lock().clone();
+        let mut services = repository::get_all_services(&self.pool).await?;
+        let changing: HashSet<_> = operations.keys().cloned().collect();
+        for service in &services {
+            operations.remove(&service.id);
+        }
+        services.extend(operations.into_values());
         let running_ids = manager::get_running_service_ids(self.running.clone()).await;
         let today = today();
 
         let mut result = Vec::with_capacity(services.len());
 
         for service in services {
-            let status = if running_ids.contains(&service.id) {
+            let status = if changing.contains(&service.id) {
+                ServiceStatus::Requested
+            } else if running_ids.contains(&service.id) {
                 ServiceStatus::Running
             } else {
                 ServiceStatus::Stopped
@@ -151,7 +200,8 @@ impl DatastoreService {
         metadata: &ServicesMetadata,
     ) -> Result<Vec<AvailableServiceVersion>> {
         let installed = repository::get_all_services(&self.pool).await?;
-        let installed_ids: HashSet<_> = installed.iter().map(|s| s.id.clone()).collect();
+        let mut installed_ids: HashSet<_> = installed.iter().map(|s| s.id.clone()).collect();
+        installed_ids.extend(self.operations.lock().keys().cloned());
         Ok(available_services(metadata, &installed_ids, today()))
     }
 
@@ -165,21 +215,34 @@ impl DatastoreService {
         auto_start: bool,
     ) -> Result<ServiceVersionInfo> {
         let id = ServiceVersion::make_id(service_type, major);
+        self.install_service_with(
+            emitter,
+            (service_type, major),
+            port,
+            auto_start,
+            self.require_metadata(),
+            async |version_meta| {
+                download::download_and_extract(emitter, service_type, major, version_meta).await?;
+                emit_install_phase(emitter, &id, InstallPhase::Initializing);
+                init::initialize_data_directory(service_type, major).await
+            },
+        )
+        .await
+    }
+
+    async fn install_service_with(
+        &self,
+        emitter: &EventEmitter,
+        (service_type, major): (ServiceType, &str),
+        port: u16,
+        auto_start: bool,
+        metadata: impl Future<Output = Result<ServicesMetadata>>,
+        install: impl AsyncFnOnce(&ServiceVersionMeta) -> Result<()>,
+    ) -> Result<ServiceVersionInfo> {
+        let id = ServiceVersion::make_id(service_type, major);
         info!("[{}] Installing...", id);
 
-        emit_install_phase(emitter, &id, InstallPhase::Requested);
-
-        if repository::is_service_installed(&self.pool, service_type, major).await? {
-            return Err(ServiceError::InvalidInput(format!(
-                "{} {} is already installed",
-                service_type.display_name(),
-                major
-            )));
-        }
-
-        self.require_port_assignable(port, None).await?;
-
-        let metadata = self.require_metadata().await?;
+        let metadata = metadata.await?;
         let version_meta = metadata
             .get(service_type.as_str())
             .and_then(|versions| versions.get(major))
@@ -191,11 +254,6 @@ impl DatastoreService {
                 ))
             })?;
 
-        download::download_and_extract(emitter, service_type, major, version_meta).await?;
-
-        emit_install_phase(emitter, &id, InstallPhase::Initializing);
-        init::initialize_data_directory(service_type, major).await?;
-
         let mut service = ServiceVersion::new(
             service_type,
             major,
@@ -204,6 +262,20 @@ impl DatastoreService {
             port,
         );
         service.auto_start = auto_start;
+
+        let operation = self.begin(&service)?;
+        if repository::is_service_installed(&self.pool, service_type, major).await? {
+            return Err(ServiceError::InvalidInput(format!(
+                "{} {} is already installed",
+                service_type.display_name(),
+                major
+            )));
+        }
+
+        self.require_port_assignable(port, None).await?;
+
+        emit_install_phase(emitter, &id, InstallPhase::Requested);
+        install(version_meta).await?;
         repository::register_service(&self.pool, &service).await?;
 
         info!("[{}] Installed successfully", id);
@@ -232,6 +304,7 @@ impl DatastoreService {
         // running state is settled, so the frontend refetch reads a consistent
         // service. The download pipeline cannot emit this, registration and
         // auto-start happen here, after it returns.
+        drop(operation);
         emit_install_complete(emitter, &id);
 
         Ok(ServiceVersionInfo::from_version(
@@ -300,6 +373,7 @@ impl DatastoreService {
             ));
         }
 
+        let operation = self.begin(&service)?;
         emit_install_phase(emitter, id, InstallPhase::Requested);
 
         if was_running {
@@ -329,6 +403,7 @@ impl DatastoreService {
             .await?;
         }
 
+        drop(operation);
         emit_update_complete(emitter, id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
@@ -575,6 +650,79 @@ mod tests {
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
     }
 
+    /// What the lists and a second install say of an install, from its start
+    /// to its end.
+    #[sqlx::test]
+    async fn an_install_in_progress_is_listed_and_refuses_another_one(pool: SqlitePool) {
+        let (service, neighbour, emitter) = installed_service(pool).await;
+        let major = format!("install-test-{}", uuid::Uuid::new_v4());
+        let wanted = ServiceVersion::new(ServiceType::Redis, &major, "8.0.3", INSTALLED_SHA256, 1);
+        let published = metadata(&wanted, "8.0.3", INSTALLED_SHA256);
+        let install = async |work: Result<()>| {
+            let ran = std::cell::Cell::new(false);
+            let outcome = service
+                .install_service_with(
+                    &emitter,
+                    (ServiceType::Redis, &major),
+                    1,
+                    false,
+                    async { Ok(published.clone()) },
+                    async |_| {
+                        ran.set(true);
+                        work
+                    },
+                )
+                .await;
+            (ran.get(), outcome)
+        };
+        let status = async |id: &str| {
+            let listed = service.list_services(Some(&published)).await.unwrap();
+            let rows: Vec<_> = listed.iter().filter(|row| row.id == id).collect();
+            assert!(rows.len() < 2, "listed twice");
+            rows.first().map(|row| (row.minor.clone(), row.status))
+        };
+
+        let failed = service
+            .install_service_with(
+                &emitter,
+                (ServiceType::Redis, &major),
+                1,
+                false,
+                async { Ok(published.clone()) },
+                async |_| {
+                    assert_eq!(
+                        status(&wanted.id).await,
+                        Some(("8.0.3".into(), ServiceStatus::Requested))
+                    );
+                    assert_eq!(
+                        status(&neighbour.id).await.map(|(_, status)| status),
+                        Some(ServiceStatus::Stopped)
+                    );
+                    let offered = service.get_available_services(&published).await.unwrap();
+                    assert!(offered.iter().all(|offer| offer.is_installed));
+                    let (ran, second) = install(Ok(())).await;
+                    assert!(!ran, "the second install wrote over the first one");
+                    assert!(second.unwrap_err().to_string().contains("already being"));
+                    Err(ServiceError::InvalidInput("no network".into()))
+                },
+            )
+            .await;
+        assert!(failed.unwrap_err().to_string().contains("no network"));
+        assert_eq!(
+            status(&wanted.id).await,
+            None,
+            "a failed install stays listed"
+        );
+
+        let (ran, installed) = install(Ok(())).await;
+        assert!(ran, "a failed install blocks the next one");
+        installed.unwrap();
+        assert_eq!(
+            status(&wanted.id).await,
+            Some(("8.0.3".into(), ServiceStatus::Stopped))
+        );
+    }
+
     fn day(year: i32, month: u32, date: u32) -> Option<NaiveDate> {
         NaiveDate::from_ymd_opt(year, month, date)
     }
@@ -753,6 +901,8 @@ mod tests {
                     assert_eq!(metadata.sha256, REPACKAGED_SHA256);
                     let before = service.get_service(&installed.id).await.unwrap();
                     assert_eq!(before.archive_sha256, INSTALLED_SHA256);
+                    let listed = service.list_services(None).await.unwrap();
+                    assert_eq!(listed[0].status, ServiceStatus::Requested);
                     downloaded = true;
                     Ok(())
                 },
