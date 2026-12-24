@@ -87,7 +87,8 @@ test("recovery keeps the selected file and phrase stable until the full import f
     importFromMnemonic: () => key.promise,
     importUserBlobFromFile: () => backup,
     updateSettings: () => {
-      if (++saves === 1) throw new Error("Cannot finish");
+      if (++saves === 1) return { ...initial, userName: "Camille" };
+      if (saves === 2) throw new Error("Cannot finish");
       return { ...initial, onboardingCompleted: true };
     },
   });
@@ -95,7 +96,8 @@ test("recovery keeps the selected file and phrase stable until the full import f
   fireEvent.click(button("Yes, I have a key"));
   fireEvent.click(button("Back"));
   fireEvent.click(button("Yes, I have a key"));
-  const phrase = screen.getByRole("textbox");
+  const phrase = screen.getByRole("textbox", { name: /Recovery phrase/ });
+  const name = screen.getByRole("textbox", { name: /Your name/ });
   fireEvent.change(phrase, { target: { value: "one two" } });
   expect(phrase.getAttribute("aria-invalid")).toBe("true");
   expect(button("Import").hasAttribute("disabled")).toBe(true);
@@ -105,18 +107,25 @@ test("recovery keeps the selected file and phrase stable until the full import f
   expect(button("Import").hasAttribute("disabled")).toBe(true);
   fireEvent.click(pick);
   await screen.findByText("sample.fadogen");
+  // Without a name, the restored profile could join no team.
+  expect(button("Import").hasAttribute("disabled")).toBe(true);
+  fireEvent.change(name, { target: { value: "  Camille  " } });
   fireEvent.click(button("Import"));
-  await waitFor(() => expect(calls.length).toBe(3));
+  await waitFor(() => expect(calls.length).toBe(4));
   expect(calls[2]).toEqual({
+    command: "updateSettings",
+    args: { updates: { userName: "Camille" } },
+  });
+  expect(calls[3]).toEqual({
     command: "importFromMnemonic",
     args: { mnemonic: identity.mnemonic },
   });
-  for (const control of [phrase, pick, button("Back")])
+  for (const control of [name, phrase, pick, button("Back")])
     expect(control.hasAttribute("disabled")).toBe(true);
   await act(async () => key.resolve("example"));
   await screen.findByRole("alert");
   expect((phrase as HTMLTextAreaElement).value).toBe("");
-  expect(calls[3]).toEqual({
+  expect(calls[4]).toEqual({
     command: "importUserBlobFromFile",
     args: { filePath: "C:\\Backups\\sample.fadogen" },
   });
@@ -125,6 +134,7 @@ test("recovery keeps the selected file and phrase stable until the full import f
   expect(calls.map(({ command }) => command)).toEqual([
     "pickBlobFile",
     "pickBlobFile",
+    "updateSettings",
     "importFromMnemonic",
     "importUserBlobFromFile",
     "updateSettings",

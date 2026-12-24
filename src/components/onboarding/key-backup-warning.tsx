@@ -7,13 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormError } from "@/components/ui/form-error";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useCreateTeam } from "@/hooks/queries/use-teams";
 import { useUpdateSettings } from "@/hooks/queries/use-settings";
 import { createUserBlob } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import type { GeneratedIdentity } from "@/types";
+import { UserNameField } from "./user-name-field";
 
 interface BackupState {
   userName: string;
@@ -92,22 +92,11 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
       </DialogHeader>
 
       <div className="space-y-4">
-        <div className="space-y-2">
-          <Label htmlFor="user-name">
-            {t("Your name")} <span className="text-destructive">*</span>
-          </Label>
-          <Input
-            id="user-name"
-            disabled={locked}
-            value={state.userName}
-            onChange={(e) => setState((s) => ({ ...s, userName: e.target.value }))}
-            placeholder="John Doe"
-            autoFocus
-          />
-          <p className="text-xs text-muted-foreground">
-            {t("This name will be used to identify you in teams.")}
-          </p>
-        </div>
+        <UserNameField
+          disabled={locked}
+          value={state.userName}
+          onChange={(userName) => setState((s) => ({ ...s, userName }))}
+        />
 
         <div className="grid grid-cols-2 gap-2 min-[450px]:grid-cols-3">
           {words.map((word, i) => (
