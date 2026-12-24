@@ -61,6 +61,7 @@ function useStepLabel(step: string): string {
     creatingProject: t("Creating project..."),
     postInstall: t("Post-install configuration..."),
     installingJsDeps: t("Installing JS dependencies..."),
+    runningKitHooks: t("Finishing the starter kit..."),
     configuringEnvironment: t("Configuring environment..."),
     creatingDatabase: t("Creating database..."),
     runningMigrations: t("Running migrations..."),

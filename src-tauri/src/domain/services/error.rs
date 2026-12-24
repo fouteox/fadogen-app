@@ -59,6 +59,13 @@ pub enum ServiceError {
     WslUnavailable { command: String },
     #[error("Podman {version} is too old, {minimum} or later is required")]
     PodmanTooOld { version: String, minimum: String },
+    /// A service Fadogen runs on the default PHP needs a later one.
+    #[error("{service} needs PHP {minimum} or later, and the default version is PHP {version}")]
+    DefaultPhpTooOld {
+        service: String,
+        version: String,
+        minimum: String,
+    },
     #[error(
         "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon"
     )]

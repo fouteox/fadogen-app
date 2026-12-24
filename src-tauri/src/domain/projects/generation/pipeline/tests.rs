@@ -10,12 +10,14 @@ use crate::domain::projects::generation::model::fixtures::{base_request, base_sy
 
 fn test_tooling() -> GenerationTooling {
     GenerationTooling {
+        php_version: "8.4".into(),
         php_cli: "/tools/php84/php-cli".into(),
         php_config_dir: "/conf/php/8.4".into(),
         composer_phar: "/tools/composer.phar".into(),
         vp: Some("/tools/vp/bin/vp".into()),
         server_cert: "/pki/server.crt".into(),
         server_key: "/pki/server.key".into(),
+        path: "/tools/shims:/usr/bin".into(),
     }
 }
 
@@ -145,6 +147,7 @@ fn symfony_pipeline(runner: ScriptedCommands) -> SymfonyPipeline<ScriptedCommand
         native_database: None,
     }
 }
+mod cache_ports;
 mod failures;
 mod laravel_run;
 mod packages;

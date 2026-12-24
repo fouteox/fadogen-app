@@ -112,6 +112,13 @@ pub(in crate::commands::projects) async fn create(
         let mut birth = None;
         if let Some(extra) = extensions {
             let prepared = services::prepare(state, request, extra).await?;
+            if let Some(options) = request.php.as_ref().filter(|_| octane) {
+                crate::commands::services::native_octane::prepare_frankenphp(
+                    state,
+                    &options.version,
+                )
+                .await?;
+            }
             let tooling = request
                 .php
                 .as_ref()
@@ -119,6 +126,7 @@ pub(in crate::commands::projects) async fn create(
                     resolve_generation_tooling(
                         &options.version,
                         crate::domain::services::vp::service::vp_executable(),
+                        octane,
                     )
                 })
                 .transpose()?;

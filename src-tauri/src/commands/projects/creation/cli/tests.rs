@@ -85,12 +85,14 @@ async fn compare_real_laravel_starters() {
     );
     assert_eq!(request.args().unwrap(), flags);
     let tooling = GenerationTooling {
+        php_version: "8.4".into(),
         php_cli: "php".into(),
         php_config_dir: stage.path().to_owned(),
         composer_phar: "composer".into(),
         vp: None,
         server_cert: stage.path().join("cert.pem"),
         server_key: stage.path().join("key.pem"),
+        path: path.clone(),
     };
     let ports = EnvServicePorts {
         db_port: None,

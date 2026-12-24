@@ -23,15 +23,7 @@ pub fn required_datastore_types(request: &CreateLaravelProjectRequest) -> Vec<Se
         Database::Mariadb => types.push(ServiceType::MariaDB),
         Database::Postgresql => types.push(ServiceType::PostgreSQL),
     }
-    if request.queue_service != QueueService::None
-        && request.queue_backend != QueueBackend::Database
-    {
-        match request.queue_backend {
-            QueueBackend::Redis => types.push(ServiceType::Redis),
-            QueueBackend::Valkey => types.push(ServiceType::Valkey),
-            QueueBackend::Database => {}
-        }
-    }
+    types.extend(request.cache_service());
     types
 }
 
@@ -114,6 +106,14 @@ impl CreateLaravelProjectRequest {
             (_, QueueBackend::Redis) => Some(CacheEngine::Redis),
             (_, QueueBackend::Valkey) => Some(CacheEngine::Valkey),
         }
+    }
+
+    /// The native service that engine is, `None` under the same condition.
+    pub fn cache_service(&self) -> Option<ServiceType> {
+        self.born_cache_engine().map(|engine| match engine {
+            CacheEngine::Redis => ServiceType::Redis,
+            CacheEngine::Valkey => ServiceType::Valkey,
+        })
     }
 }
 

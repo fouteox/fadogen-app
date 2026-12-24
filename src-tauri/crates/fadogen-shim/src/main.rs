@@ -11,8 +11,9 @@
 //!    Container mode, run `php`, or `composer` when the run is the
 //!    composer wrapper beside the shim, in its PHP member through
 //!    `podman exec`, once the member is seen running
-//! 2. Otherwise search for a `.tool-versions` file from the CWD upward and
-//!    read its `php <version>` line, else read `php.default` in the storage
+//! 2. Otherwise take the version `FADOGEN_PHP_VERSION` names, else search for
+//!    a `.tool-versions` file from the CWD upward and read its
+//!    `php <version>` line, else read `php.default` in the storage
 //! 3. Give PHP the configuration environment of that version, the one the
 //!    app gives it: `PHP_INI_SCAN_DIR`, and `PHPRC` under Windows
 //! 4. Hand over to `<bin>/php<short>/php-cli`, or to `podman`, with all
@@ -78,7 +79,12 @@ fn main() {
         run_in_pod(&index, &run, &bin_dir, &args);
     }
 
-    let Some(version) = find_tool_version("php").or_else(|| find_default_version(&bin_dir)) else {
+    let Some(version) = env::var(projects::VERSION_OVERRIDE)
+        .ok()
+        .filter(|version| !version.is_empty())
+        .or_else(|| find_tool_version("php"))
+        .or_else(|| find_default_version(&bin_dir))
+    else {
         eprintln!("fadogen-shim: no PHP version specified. Use .tool-versions or set a default.");
         exit(1);
     };

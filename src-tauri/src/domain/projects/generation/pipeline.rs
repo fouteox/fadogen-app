@@ -10,8 +10,8 @@ use super::model::{
 use super::process::{CommandRunner, GenerationTooling, SpawningCommands};
 use super::steps::database::NativeDatabase;
 use super::steps::{
-    database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
-    scaffold, testing, vite,
+    database, env_config, env_sync, git_init, js_deps, kit_hooks, migrations, packages,
+    post_install, proxies, scaffold, testing, vite,
 };
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -50,14 +50,14 @@ pub struct EnvServicePorts {
     pub garage_in_pod: bool,
 }
 
-/// Selects the installed database service the pre-pipeline plan targets:
+/// Selects the installed service of a type the pre-pipeline plan targets:
 /// the user's explicit outdated choice when one names this type (`Start`
 /// keeps a specific installed service, `Install` targets the new major),
 /// otherwise the highest installed major, the same service
 /// [`super::prerequisites::build_pre_pipeline_plan`] starts. A plain
 /// first-match would pick the oldest installed major and point the `.env`
 /// at a service the plan never started.
-pub(crate) fn select_database_service<'a>(
+fn select_service<'a>(
     services: &'a [crate::domain::services::datastore::model::ServiceVersion],
     service_type: crate::domain::services::datastore::model::ServiceType,
     choices: &super::model::OutdatedDatastoreChoices,
@@ -79,32 +79,26 @@ pub(crate) fn select_database_service<'a>(
 /// Resolves the DB and Redis ports from the installed datastore services, and
 /// the shared singletons' ports from their own repositories.
 /// `database` is the service type backing the requested database, `None` for
-/// SQLite; `outdated_choices` carries the user's decisions on outdated
+/// SQLite, and `cache` the Redis-protocol engine of the request, `None`
+/// without one; `outdated_choices` carries the user's decisions on outdated
 /// services so the resolution follows the service the plan actually targets.
 pub async fn resolve_env_service_ports(
     db: &SqlitePool,
     database: Option<crate::domain::services::datastore::model::ServiceType>,
+    cache: Option<crate::domain::services::datastore::model::ServiceType>,
     outdated_choices: &super::model::OutdatedDatastoreChoices,
 ) -> EnvServicePorts {
     use crate::domain::services::core::ports::fetch_service_ports;
-    use crate::domain::services::datastore::model::ServiceType;
     use crate::domain::services::datastore::repository as datastore_repo;
 
     let services = datastore_repo::get_all_services(db).await.ok();
     let singletons = fetch_service_ports(db).await;
-    let db_service = database.and_then(|st| {
-        select_database_service(services.as_ref()?, st, outdated_choices)
-            .map(|s| (s.port, s.minor.clone()))
-    });
-    let redis_port = services.as_ref().and_then(|svcs| {
-        svcs.iter()
-            .find(|s| s.service_type == ServiceType::Redis || s.service_type == ServiceType::Valkey)
-            .map(|s| s.port)
-    });
+    let select = |service_type| select_service(services.as_ref()?, service_type, outdated_choices);
+    let db_service = database.and_then(|st| select(st).map(|s| (s.port, s.minor.clone())));
     EnvServicePorts {
         db_port: db_service.as_ref().map(|(port, _)| *port),
         db_server_version: db_service.map(|(_, minor)| minor),
-        redis_port,
+        redis_port: cache.and_then(select).map(|s| s.port),
         typesense_port: singletons.typesense,
         garage_s3_port: singletons.garage_s3,
         garage_in_pod: false,

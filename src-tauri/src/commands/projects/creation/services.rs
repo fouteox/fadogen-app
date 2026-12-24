@@ -11,12 +11,13 @@ pub(super) async fn prepare_services(
     steps: u32,
     container: bool,
     database: Option<ServiceType>,
+    cache: Option<ServiceType>,
     choices: &OutdatedDatastoreChoices,
 ) -> Result<(EnvServicePorts, Option<NativeDatabase>)> {
     execute_pre_pipeline_plan(plan, state, plan.step_count() + steps).await?;
     // Installations can change the ports. Only a running native database
     // matching the resulting environment may receive creation commands.
-    let ports = resolve_env_service_ports(&state.db, database, choices).await;
+    let ports = resolve_env_service_ports(&state.db, database, cache, choices).await;
     let native = if container {
         None
     } else {
@@ -27,13 +28,27 @@ pub(super) async fn prepare_services(
 
 /// Resolves the tooling a generation drives from the app paths, for the PHP
 /// version of the request: the command resolves, the domain receives.
+///
+/// `octane` puts the FrankenPHP of that version on the search path, where
+/// Octane's installer looks for one before it downloads its own into the
+/// project (ADR 0028). [`prepare_frankenphp`] installs it.
+///
+/// [`prepare_frankenphp`]: crate::commands::services::native_octane::prepare_frankenphp
 pub(super) fn resolve_generation_tooling(
     php_version: &str,
     vp: Option<std::path::PathBuf>,
+    octane: bool,
 ) -> Result<GenerationTooling> {
     use crate::infra::paths;
 
+    let mut dirs = vec![paths::shims_dir()?];
+    if octane {
+        dirs.push(paths::frankenphp_dir(php_version)?);
+    }
+    let path = crate::commands::project_processes::project_path(dirs, vp.as_deref())?;
     Ok(GenerationTooling {
+        php_version: php_version.into(),
+        path,
         php_cli: paths::php_binary_path(php_version, "cli")?,
         php_config_dir: paths::php_config_dir(php_version)?,
         composer_phar: paths::composer_phar_path()?,

@@ -91,3 +91,20 @@ pub async fn published_php_cli(version: &str) -> PathBuf {
     crate::infra::set_executable(&binary).expect("the PHP CLI must be executable");
     binary
 }
+
+/// The directory of the FrankenPHP the app pairs with a PHP version, its
+/// binary at the root. Published as a zip for Windows, like the PHP CLI.
+pub async fn published_frankenphp(version: &str) -> PathBuf {
+    let published = crate::domain::services::php::frankenphp::published_release(version)
+        .await
+        .expect("the FrankenPHP metadata must be reachable");
+    let metadata = ServiceMetadata {
+        latest: published.latest,
+        sha256: published.sha256,
+        filename: published.filename,
+    };
+    let directory = cached_archive("frankenphp", metadata, "frankenphp").await;
+    crate::infra::set_executable(&directory.join("frankenphp"))
+        .expect("FrankenPHP must be executable");
+    directory
+}

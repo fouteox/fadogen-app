@@ -9,7 +9,7 @@ impl LaravelExtensions {
             dependencies.push("laravel/scout");
         }
         match self.search.as_str() {
-            "typesense" => dependencies.extend(["typesense/typesense-php", "php-http/curl-client"]),
+            "typesense" => dependencies.extend(packages::TYPESENSE_CLIENT),
             "algolia" => dependencies.push("algolia/algoliasearch-client-php"),
             "meilisearch" => dependencies.extend([
                 "meilisearch/meilisearch-php",
@@ -39,41 +39,6 @@ impl LaravelExtensions {
         }
         dependencies
     }
-}
-
-// The broadcasting installer writes imports even with --without-node.
-// Keep a deployable package.json when the user skipped local Node entirely.
-pub(super) fn echo_manifest(content: &str) -> Result<String> {
-    let mut manifest: serde_json::Value =
-        serde_json::from_str(content).map_err(|e| invalid(&e.to_string()))?;
-    let has = |package: &str| {
-        ["dependencies", "devDependencies"]
-            .iter()
-            .any(|key| manifest[*key].get(package).is_some())
-    };
-    let mut packages = vec![("laravel-echo", "^2.6.3"), ("pusher-js", "^8.6.0")];
-    if has("vue") {
-        packages.push(("@laravel/echo-vue", "^2.6.3"));
-    } else if has("react") {
-        packages.push(("@laravel/echo-react", "^2.6.3"));
-    }
-    packages.retain(|(name, _)| !has(name));
-    if packages.is_empty() {
-        return Ok(content.into());
-    }
-    let dev = manifest
-        .as_object_mut()
-        .ok_or_else(|| invalid("Invalid package.json"))?
-        .entry("devDependencies")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .ok_or_else(|| invalid("Invalid devDependencies"))?;
-    for (name, version) in packages {
-        dev.insert(name.into(), version.into());
-    }
-    serde_json::to_string_pretty(&manifest)
-        .map(|s| s + "\n")
-        .map_err(|e| invalid(&e.to_string()))
 }
 
 impl Installation<'_> {
@@ -122,33 +87,15 @@ impl Installation<'_> {
         if extra.octane {
             packages::install_octane(runner, tooling, root, self.emitter).await?;
         }
-        if extra.broadcast == "reverb" {
-            let cmd = tooling.artisan_command(
-                root,
-                &[
-                    "install:broadcasting",
-                    "--reverb",
-                    "--without-node",
-                    "--no-interaction",
-                ],
-            );
-            runner
-                .run(cmd, "Laravel Reverb", Some(self.emitter))
-                .await?;
-            let manifest = root.join("package.json");
-            if manifest.is_file() {
-                let content = std::fs::read_to_string(&manifest)?;
-                let updated = echo_manifest(&content)?;
-                if updated != content {
-                    std::fs::write(manifest, updated)?;
-                }
-                values.extend([
-                    ("VITE_REVERB_APP_KEY", r#""${REVERB_APP_KEY}""#.into()),
-                    ("VITE_REVERB_HOST", r#""${REVERB_HOST}""#.into()),
-                    ("VITE_REVERB_PORT", r#""${REVERB_PORT}""#.into()),
-                    ("VITE_REVERB_SCHEME", r#""${REVERB_SCHEME}""#.into()),
-                ]);
-            }
+        if extra.broadcast == "reverb"
+            && packages::install_broadcasting(runner, tooling, root, self.emitter).await?
+        {
+            values.extend([
+                ("VITE_REVERB_APP_KEY", r#""${REVERB_APP_KEY}""#.into()),
+                ("VITE_REVERB_HOST", r#""${REVERB_HOST}""#.into()),
+                ("VITE_REVERB_PORT", r#""${REVERB_PORT}""#.into()),
+                ("VITE_REVERB_SCHEME", r#""${REVERB_SCHEME}""#.into()),
+            ]);
         }
         if extra.search != "default" {
             let cmd = tooling.artisan_command(

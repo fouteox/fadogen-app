@@ -125,6 +125,15 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         version: interp(args.version),
         minimum: interp(args.minimum),
       });
+    case "defaultPhpTooOld":
+      return i18n.t(
+        "{{service}} needs PHP {{minimum}} or later, and the default version is PHP {{version}}",
+        {
+          service: interp(args.service),
+          minimum: interp(args.minimum),
+          version: interp(args.version),
+        },
+      );
     case "containerModeUnsupportedPlatform":
       return i18n.t(
         "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",

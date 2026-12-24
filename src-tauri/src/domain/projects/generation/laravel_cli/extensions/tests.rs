@@ -489,28 +489,6 @@ fn composer_dependencies_cover_selected_adapters_without_unrelated_packages() {
     }
 }
 
-#[test]
-fn echo_handles_react_vue_plain_javascript_and_existing_constraints() {
-    for (framework, adapter) in [
-        ("react", "@laravel/echo-react"),
-        ("vue", "@laravel/echo-vue"),
-        ("svelte", ""),
-    ] {
-        let package = json!({"dependencies":{(framework):"*","pusher-js":"^8.1.0"},"scripts":{"build":"vite build"}});
-        let installed = php::echo_manifest(&package.to_string()).unwrap();
-        let result = serde_json::from_str::<Value>(&installed).unwrap();
-        assert_eq!(result["dependencies"], package["dependencies"]);
-        assert_eq!(result["scripts"], package["scripts"]);
-        assert!(result["devDependencies"]["laravel-echo"].is_string());
-        assert!(result["devDependencies"]["pusher-js"].is_null());
-        for name in ["@laravel/echo-react", "@laravel/echo-vue"] {
-            assert_eq!(result["devDependencies"][name].is_string(), adapter == name);
-        }
-        assert_eq!(php::echo_manifest(&installed).unwrap(), installed);
-    }
-    assert!(php::echo_manifest("[]").is_err());
-}
-
 #[tokio::test]
 async fn deferred_echo_rebuilds_the_lock_and_ignores_local_credentials() {
     let dir = tempfile::tempdir().unwrap();

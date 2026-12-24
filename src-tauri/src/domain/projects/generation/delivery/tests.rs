@@ -437,6 +437,10 @@ async fn laravel_starters_commit_their_manifests_assets_and_workflows() {
         ] {
             assert!(recipe.contains(part), "{part}");
         }
+        // The slim image carries no root certificate, and the application
+        // reaches its mail, storage and queue providers over HTTPS.
+        let runtime = recipe.rsplit_once("\nFROM ").unwrap().1;
+        assert!(runtime.contains("ca-certificates"), "{language:?}");
         let repo = gix::open(root).unwrap();
         let tree = repo.head_tree().unwrap();
         for path in [

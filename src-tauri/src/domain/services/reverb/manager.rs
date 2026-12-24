@@ -11,12 +11,41 @@ use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::paths;
 use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
+use semver::{Version, VersionReq};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 pub const SERVICE: ServiceId = ServiceId::Reverb;
+
+/// Refuses a PHP older than the one the application's `composer.json`
+/// requires, which would stop on its first line, before any log of its own.
+/// A constraint that is no plain range is left to PHP itself.
+fn require_php(manifest: &str, version: &str) -> Result<()> {
+    let manifest: serde_json::Value = serde_json::from_str(manifest)
+        .map_err(|e| ServiceError::InitFailed(format!("Unreadable Reverb composer.json: {e}")))?;
+    let minimum = manifest["require"]["php"]
+        .as_str()
+        .and_then(|constraint| VersionReq::parse(constraint).ok())
+        .and_then(|constraint| {
+            let floor = constraint.comparators.first()?;
+            Some((floor.major, floor.minor?))
+        });
+    let default = Version::parse(&format!("{version}.0"))
+        .map(|version| (version.major, version.minor))
+        .ok();
+    if let (Some(minimum), Some(default)) = (minimum, default)
+        && default < minimum
+    {
+        return Err(ServiceError::DefaultPhpTooOld {
+            service: SERVICE.display_name().to_string(),
+            version: version.to_string(),
+            minimum: format!("{}.{}", minimum.0, minimum.1),
+        });
+    }
+    Ok(())
+}
 
 /// Starts the Reverb WebSocket server.
 pub async fn start_reverb_internal(
@@ -55,6 +84,9 @@ pub async fn start_reverb_internal(
         ));
     }
 
+    let manifest = std::fs::read_to_string(reverb_dir.join("composer.json"))?;
+    require_php(&manifest, &default_php)?;
+
     debug!("[Reverb] Spawning process...");
     let mut cmd = paths::php_command(&default_php)?;
     cmd.current_dir(&reverb_dir).args([
@@ -81,4 +113,38 @@ pub async fn start_reverb_internal(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_php_older_than_the_application_requires_is_refused_by_name() {
+        let manifest = r#"{"require":{"php":"^8.4"}}"#;
+        let refused = require_php(manifest, "8.3").unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                ServiceError::DefaultPhpTooOld { version, minimum, .. }
+                    if version == "8.3" && minimum == "8.4"
+            ),
+            "{refused}"
+        );
+        for version in ["8.4", "8.5", "8.10"] {
+            require_php(manifest, version).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_constraint_it_cannot_read_is_left_to_php() {
+        for manifest in [
+            r#"{"require":{"php":"^8.3|^9.0"}}"#,
+            r#"{"require":{}}"#,
+            "{}",
+        ] {
+            require_php(manifest, "8.1").unwrap();
+        }
+        assert!(require_php("[", "8.4").is_err());
+    }
 }
