@@ -95,6 +95,10 @@ methods sshd still offers and fails unless `publickey` is the only one.
 - Removing one site revokes new CI authentication, rejects the already
   authenticated CI session, and prevents a stale app from recreating that UUID.
   The other site continues serving. A deliberately wrong SSH pin is rejected.
+- The proxy is replaced under the remaining site by the script preparation runs.
+  An image that validates but never starts gives way to the previous proxy, then
+  the same build under another tag takes over, and a repeat changes nothing. The
+  site answers over HTTPS as soon as each run ends.
 - The server is re-provisioned twice through the app's real admin runner. The
   first pass converges the hand-prepared VM. The second may change no task of
   the `podman`, `rootless_network`, `firewall` and `sshd` roles, nor the task that
