@@ -28,6 +28,7 @@ ARTIFACTS = {
     'caddy.container': ('.config/containers/systemd/caddy.container', 0o644),
 }
 UNITS = ('caddy.socket', 'caddy.service')
+SITE_SERVERS = ('https', 'tunnel')
 TUNNEL_PORT = 10080
 SERVING_SECONDS = 120
 
@@ -218,6 +219,23 @@ class Proxy:
                       for host in match['host'] if self.answers(host, site)]
         return found
 
+    def require_settled(self):
+        """A deployment or a removal cut before its reload leaves the proxy
+        serving other routes than those deposited. Replacing the proxy would
+        take them without the checks that operation makes, and putting the
+        previous one back would take them too."""
+        try:
+            servers = json.loads(self.admin('GET', '/config/'))['apps']['http']['servers']
+        except OSError:
+            return  # No proxy runs, so none serves anything else.
+        served = [route for name in SITE_SERVERS for route in servers.get(name, {}).get('routes', [])]
+        deposited = [json.loads(path.read_text()) for path in (self.root / 'caddy/sites').glob('*.json')]
+        unsettled = {host for route in served + deposited if route not in served or route not in deposited
+                     for match in route['match'] for host in match['host']}
+        if unsettled:
+            raise RuntimeError(f'A deployment or a removal was cut for {", ".join(sorted(unsettled))}: '
+                               'run it again first. The proxy was not changed')
+
     def activate(self, changed):
         self.systemctl('daemon-reload')
         if 'caddy.socket' in changed:
@@ -266,6 +284,7 @@ class Proxy:
 
     def apply(self):
         """Whether the proxy changed."""
+        self.require_settled()
         interrupted = self.previous.exists()
         current = self.installed()
         changed = set(ARTIFACTS) if interrupted else {

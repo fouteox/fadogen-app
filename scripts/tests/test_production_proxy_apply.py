@@ -192,6 +192,24 @@ class ApplyTest(unittest.TestCase):
                     proxy.apply()
                 self.assert_serves('a')
 
+    def test_a_route_the_proxy_never_took_is_not_taken_by_replacing_it(self):
+        # What a deployment or a removal cut before its reload leaves.
+        def redirect(fragment):
+            fragment.write_text(json.dumps(dict(json.loads(fragment.read_text()), handle=[{'handler': 'other'}])))
+        self.live()
+        for cut in (redirect, Path.unlink):
+            with self.subTest(cut.__name__):
+                self.publish('shop')
+                serving = self.state['configuration']
+                cut(self.root / 'caddy/sites/shop.json')
+                proxy = self.stage('b')
+                proxy.fetch()
+                with self.assertRaisesRegex(RuntimeError, 'shop.example.com'):
+                    proxy.apply()
+                self.assertEqual(self.state['configuration'], serving)
+                self.assertEqual(self.state['image'], IMAGE + 'a' * 40)
+                self.assertEqual(self.in_place()['caddy.container'].decode(), unit('a'))
+
     def test_a_site_already_down_never_blocks_the_change(self):
         self.live()
         self.publish('broken')

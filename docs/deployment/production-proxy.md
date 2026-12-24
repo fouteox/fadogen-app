@@ -72,7 +72,9 @@ the CI runs on the bot's pull request. The workflow never approves or merges it.
   then `fadogen-caddy-apply` compares them with those in place and changes
   nothing when they match. Otherwise it fetches the image before taking any
   lock. Under the deployment lock, the new image must then accept the
-  configuration this server renders, before anything is replaced.
+  configuration this server renders, before anything is replaced. A deployment
+  or a removal cut before its reload leaves the proxy serving other routes than
+  those deposited, and must be run again first.
 - The artifacts change as one set, the previous one kept aside in
   `.config/fadogen/caddy-previous` until the new proxy runs the rendered
   configuration and every site that answered before answers again, within 120
