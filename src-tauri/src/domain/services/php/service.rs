@@ -124,14 +124,6 @@ impl PhpService {
         version: &str,
         caddy_running: &CaddyRunning,
     ) -> Result<PhpRemoveResult> {
-        // Stop this version's PHP-FPM before its binaries are deleted: dropping a
-        // running `php-fpm` child does not kill it on Unix, so a removed version
-        // whose FPM is up would otherwise leak the process, its port and PID file.
-        let short = paths::version_short(version);
-        if self.running_fpm.read().await.contains_key(&short) {
-            manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
-        }
-
         let result = versioned_runtime::remove_version(self, version).await?;
 
         if let Some(ref new_ver) = result.new_default {
@@ -356,8 +348,24 @@ impl Installable for PhpService {
 }
 
 impl RuntimeBinaryOps for PhpService {
+    /// Stops the version's PHP-FPM first: dropping a running `php-fpm` child
+    /// does not kill it on Unix, so it would keep its port and its PID file.
+    /// Files that cannot be removed leave the version installed, and its
+    /// PHP-FPM serving.
     async fn remove_binaries(&self, version: &str) -> Result<()> {
-        download::remove_php_binaries(version).await
+        let short = paths::version_short(version);
+        let served = self.running_fpm.read().await.contains_key(&short);
+        if served {
+            manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
+        }
+        let removed = download::remove_php_binaries(version).await;
+        if removed.is_err()
+            && served
+            && let Err(e) = manager::start_fpm_internal(version, self.running_fpm.clone()).await
+        {
+            log::warn!("[PHP] PHP-FPM {version} did not start again after a failed removal: {e}");
+        }
+        removed
     }
 
     async fn get_installed_patch(&self, version: &str) -> Option<String> {

@@ -165,24 +165,18 @@ pub struct OctaneLaunch {
 impl OctaneLaunch {
     /// The environment the server and the reloads of its workers run with:
     /// the native PHP's ini environment, the version's `frankenphp` first
-    /// on the `PATH`, and the Caddy inside the server kept apart from the
+    /// on the `PATH`, the `php` its requests start, which FrankenPHP does not
+    /// name by itself, and the Caddy inside the server kept apart from the
     /// user's own, its autosaved configuration and its data under
     /// `state_dir`.
     pub fn environment(
         &self,
         inherited_path: Option<&OsStr>,
     ) -> Result<Vec<(&'static str, OsString)>> {
-        let mut path = vec![self.frankenphp_dir.clone()];
-        if let Some(inherited) = inherited_path {
-            path.extend(std::env::split_paths(inherited));
-        }
-        let path = std::env::join_paths(path).map_err(|e| {
-            ServiceError::InvalidInput(format!(
-                "the FrankenPHP directory cannot join the PATH: {e}"
-            ))
-        })?;
+        let path = super::serving_env::path_from(self.frankenphp_dir.clone(), inherited_path)?;
         let mut environment = crate::infra::paths::php_ini_env(&self.php_config_dir);
         environment.push(("PATH", path));
+        environment.push(("PHP_BINARY", self.php_binary.clone().into_os_string()));
         environment.push((
             "XDG_CONFIG_HOME",
             self.state_dir.join("config").into_os_string(),

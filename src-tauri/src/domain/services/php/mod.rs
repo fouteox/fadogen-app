@@ -15,8 +15,11 @@ pub mod frankenphp;
 pub mod manager;
 pub mod model;
 pub mod native_octane;
+#[cfg(test)]
+mod native_serving_tests;
 pub mod repository;
 pub mod service;
+mod serving_env;
 
 // Re-export public items
 pub use download::BundledPhp;

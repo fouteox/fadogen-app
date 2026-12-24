@@ -12,7 +12,7 @@ import { ShellWarningsCard } from "@/components/shell-warnings-card";
 import { ToolVersionRow } from "@/components/tool-version-row";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { usePhpRuntime } from "@/hooks/queries/use-php";
-import { getVersionUpdateInfo } from "@/lib/service-status";
+import { canRemoveVersion, getVersionUpdateInfo } from "@/lib/service-status";
 import { getErrorMessage, cn } from "@/lib/utils";
 import type { PhpConfig } from "@/types";
 
@@ -133,7 +133,11 @@ function PhpPage() {
                 isOperating={isOperating}
                 onDownload={() => download(version.version)}
                 onUpdate={() => update(version.version)}
-                onRemove={() => setVersionToRemove(version.version)}
+                onRemove={
+                  canRemoveVersion(versions, version.version)
+                    ? () => setVersionToRemove(version.version)
+                    : undefined
+                }
                 onSetDefault={() => setDefault(version.version)}
                 extraActions={
                   version.is_installed ? (

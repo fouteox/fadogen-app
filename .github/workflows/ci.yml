@@ -404,6 +404,16 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
 
+      # The PHP that answers the native projects, PHP-FPM or, on Windows,
+      # php-cgi: the published build, started as the app starts it, answers
+      # requests in parallel and past the count each worker ends at, and what a
+      # request starts under the name `php` is that same version.
+      - name: Qualify the PHP that serves the native projects
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo test --locked --lib native_serving_tests -- --ignored --nocapture
+
       # The orchestration tests replay scripted answers, so nothing above says
       # whether Composer accepts the scaffold arguments or whether Laravel
       # migrates on the .env the generation wrote. This bench runs the app's

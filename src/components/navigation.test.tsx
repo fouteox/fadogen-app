@@ -1105,6 +1105,16 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
     latest_patch: "8.4.17",
     update_available: false,
   };
+  const other: PhpVersion = {
+    ...php,
+    version: "8.3",
+    short: "83",
+    is_default: false,
+    installed_patch: "8.3.29",
+    latest_patch: "8.3.29",
+  };
+  let versions = [php];
+  const ofFirstVersion = (name: string) => screen.getAllByRole("button", { name })[0]!;
   const warning: ShellWarning = {
     path: null,
     line: "/demo/bin",
@@ -1123,7 +1133,7 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
         dismissed = true;
         return null;
       },
-      listPhpVersions: () => [php],
+      listPhpVersions: () => versions,
       openPhpConfigDir: () => null,
       getPhpConfig: () => {
         if (++reads === 1) throw new Error("config unavailable");
@@ -1143,18 +1153,23 @@ test("PHP refresh, shell notice, removal cancellation and configuration keep the
   fireEvent.click(await screen.findByRole("button", { name: "Update" }));
   await waitFor(() => expect(sent(calls, "updateComposer")).toHaveLength(1));
   fireEvent.click(button("Refresh"));
-  fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+  await screen.findByText("8.4");
+  expect(screen.queryByRole("button", { name: "Remove" }) === null).toBe(true);
+  versions = [php, other];
+  fireEvent.click(button("Refresh"));
+  await screen.findByText("8.3");
+  fireEvent.click(ofFirstVersion("Remove"));
   await screen.findByText("Remove PHP version");
   await closeDialog();
   expect(sent(calls, "removePhpVersion")).toHaveLength(0);
-  fireEvent.click(button("Settings"));
+  fireEvent.click(ofFirstVersion("Settings"));
   await screen.findByText("config unavailable");
-  fireEvent.click(button("Settings"));
+  fireEvent.click(ofFirstVersion("Settings"));
   await screen.findByText("PHP 8.4 Configuration");
   fireEvent.click(button("Open Config Folder"));
   await waitFor(() => expect(sent(calls, "openPhpConfigDir")).toHaveLength(1));
   await closeDialog();
-  fireEvent.click(button("Settings"));
+  fireEvent.click(ofFirstVersion("Settings"));
   const upload = await screen.findByLabelText("Max Upload Size (MB)");
   const memory = screen.getByLabelText("Memory Limit (MB)");
   for (const value of ["0", "8193", "1.5", "1e3"]) {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import { SERVICE_STATUS } from "@/types";
 import {
+  canRemoveVersion,
   getSupportBadge,
   getSupportNotice,
   getUpdateLabel,
@@ -142,5 +143,23 @@ describe("the badge of a listed service while Homebrew retires its major", () =>
   test("wears none while the major is supported", async () => {
     const { t } = await testI18n();
     expect(getSupportBadge(t, { state: "supported" })).toBeNull();
+  });
+});
+
+describe("the removal of a version", () => {
+  const version = (name: string, is_installed: boolean) => ({ version: name, is_installed });
+
+  test("is offered for each installed version while another one stays", () => {
+    const versions = [version("8.3", true), version("8.4", true), version("8.5", false)];
+    expect(["8.3", "8.4", "8.5"].map((name) => canRemoveVersion(versions, name))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  test("is not offered for the only installed version", () => {
+    const versions = [version("8.3", false), version("8.4", true)];
+    expect(canRemoveVersion(versions, "8.4")).toBe(false);
   });
 });
