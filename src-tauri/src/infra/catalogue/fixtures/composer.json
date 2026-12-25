@@ -1,0 +1,4 @@
+{
+  "signed": "{\"catalogue\":{\"latest\":\"2.10.3\"},\"issued\":1798111895,\"name\":\"metadata-composer.json\"}",
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUZPS1aeteE7V2V1xDL+LOpCOhO\nlF+9fDUBxCQ7hWmxcAAAAVY2F0YWxvZ3VlQGZhZG9nZW4uYXBwAAAAAAAAAAZzaGE1MTIA\nAABTAAAAC3NzaC1lZDI1NTE5AAAAQOUlCxkLQ1JjH+zMMHy9zW7+c+/2FT+gSycGzFNlQu\na0jTsrHiTkeE0w/8bG4UjgkzrlLo8RvjF4MKT1nEEh1Qk=\n-----END SSH SIGNATURE-----\n"
+}

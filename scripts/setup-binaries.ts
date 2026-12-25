@@ -26,6 +26,7 @@ import type {
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 import { bundledLicensePath, copyArchiveLicense, writeLicenseText } from "./bundled-licenses.js";
+import { openCatalogue } from "./catalogue.js";
 import { selectSteps, type SetupStep } from "./setup-selection.js";
 import BUNDLED_VERSIONS from "../bundled-versions.json" with { type: "json" };
 
@@ -233,6 +234,12 @@ async function fetchJson<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** Reads a catalogue of the server, from the sealed document it publishes. */
+async function fetchCatalogue(name: string): Promise<unknown> {
+  const file = `metadata-${name}.json`;
+  return openCatalogue(file, await fetchJson<unknown>(`${BINARIES_URL}/signed/${file}`));
+}
+
 async function downloadFile(
   url: string,
   dest: string,
@@ -300,9 +307,7 @@ async function setupPhp(): Promise<void> {
   const platform =
     process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
-  const metadata = await fetchJson<PhpMetadata>(
-    `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`,
-  );
+  const metadata = (await fetchCatalogue(`php-${platform}-${arch}`)) as PhpMetadata;
 
   const phpVersion = PHP_VERSION;
   const versionMeta = metadata[phpVersion];
@@ -370,9 +375,7 @@ function parseComposerMetadata(raw: unknown): ComposerMetadata {
  */
 async function setupComposer(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
-  const metadata = parseComposerMetadata(
-    await fetchJson<unknown>(`${BINARIES_URL}/metadata-composer.json`),
-  );
+  const metadata = parseComposerMetadata(await fetchCatalogue("composer"));
 
   if (!shouldSetup(resourcePath, `Composer ${metadata.latest}`, metadata.latest)) return;
 

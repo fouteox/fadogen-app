@@ -457,6 +457,11 @@ pub fn caddyfile_path() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("Caddyfile"))
 }
 
+/// Where the date of the last catalogue read is kept, a file for each.
+pub fn accepted_catalogues_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("catalogues"))
+}
+
 pub fn pids_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("pids"))
 }

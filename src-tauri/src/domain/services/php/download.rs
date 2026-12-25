@@ -24,21 +24,11 @@ use crate::domain::services::error::Result;
 use crate::infra::error::InfraError;
 #[cfg(unix)]
 use crate::infra::set_executable;
-use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, paths};
+use crate::infra::{fetch_platform_catalogue, paths};
 
 /// Directory of a Unix PHP package, kept in the installed version, that holds
 /// the notices of PHP and of every library linked into it.
 pub(super) const LICENSE_DIR: &str = "license";
-
-/// Returns the PHP metadata URL for the current platform and architecture.
-fn metadata_url() -> String {
-    format!(
-        "{}/metadata-php-{}-{}.json",
-        BINARIES_BASE_URL,
-        paths::platform_name(),
-        paths::arch_name()
-    )
-}
 
 /// [`BundledRuntime`] implementation for first-launch PHP extraction.
 pub struct BundledPhp {
@@ -448,9 +438,7 @@ fn in_use_tree(tree: &Path) -> bool {
 
 /// Fetches available PHP versions from the metadata server.
 pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
-    let url = metadata_url();
-    debug!("[PHP Download] Fetching metadata from: {}", url);
-    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
+    Ok(fetch_platform_catalogue("php").await?)
 }
 
 /// Returns the installed patch version for a PHP version (e.g., "8.4.17").

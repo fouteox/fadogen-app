@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use log::debug;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
@@ -13,17 +12,14 @@ use crate::domain::services::core::companion::{CompanionState, CompanionTool};
 use crate::domain::services::core::installable::{ExtractFn, Installable};
 use crate::domain::services::error::Result;
 use crate::infra::{
-    BINARIES_BASE_URL, binary_download_url, extract_single_file_tar_gz, fetch_json, paths,
-    temp_archive_path,
+    binary_download_url, extract_single_file_tar_gz, fetch_catalogue, paths, temp_archive_path,
 };
 
 const DOWNLOAD_TIMEOUT: u64 = 120;
 
 /// Fetches Composer metadata from server.
 pub async fn fetch_metadata() -> Result<ComposerMetadata> {
-    let url = format!("{}/metadata-composer.json", BINARIES_BASE_URL);
-    debug!("[Composer Download] Fetching metadata from: {}", url);
-    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
+    Ok(fetch_catalogue("composer").await?)
 }
 
 // =============================================================================

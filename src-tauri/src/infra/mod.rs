@@ -11,6 +11,7 @@
 pub mod archive;
 pub mod bundled;
 pub mod cache;
+pub mod catalogue;
 pub mod command;
 pub mod db;
 pub mod dns;
@@ -32,6 +33,7 @@ pub mod windows_services;
 pub use archive::{
     archive_extension_from_filename, extract_archive, extract_single_file_tar_gz, set_executable,
 };
+pub use catalogue::{fetch_catalogue, fetch_platform_catalogue};
 pub use db::now_rfc3339;
 pub use download::{
     BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, DownloadProgress, EmittingInstallParams,

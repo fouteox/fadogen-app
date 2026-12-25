@@ -137,7 +137,7 @@ jobs:
             metadata="metadata-php-windows-$arch.json metadata-reverb.json"
           fi
           if command -v sha256sum >/dev/null; then digest=sha256sum; else digest="shasum -a 256"; fi
-          key=$(for file in $metadata; do curl -fsSL "https://binaries.fadogen.app/$file"; done | $digest | cut -d' ' -f1)
+          key=$(for file in $metadata; do curl -fsSL "https://binaries.fadogen.app/signed/$file"; done | $digest | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Keep service builds between runs

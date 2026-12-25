@@ -159,9 +159,9 @@ if (Test-Path -LiteralPath $ResourcesDir) {
 }
 
 foreach ($name in $MetadataNames) {
-    $metadataUrl = "$BinariesBaseUrl/metadata-$name-windows-$Arch.json"
+    $metadataUrl = "$BinariesBaseUrl/signed/metadata-$name-windows-$Arch.json"
     Write-Host "Reading $metadataUrl"
-    $metadata = Invoke-RestMethod -Uri $metadataUrl
+    $metadata = ((Invoke-RestMethod -Uri $metadataUrl).signed | ConvertFrom-Json).catalogue
     foreach ($archive in Get-Archives $metadata) {
         $scratch = Join-Path $WorkDir ([System.IO.Path]::GetRandomFileName())
         $scratch = (New-Item -ItemType Directory -Path $scratch).FullName

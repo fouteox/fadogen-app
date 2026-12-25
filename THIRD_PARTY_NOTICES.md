@@ -135,9 +135,9 @@ entry below says what is missing:
   FrankenPHP's own source included. The Go modules linked into it are under no GNU license, which its build refuses.
 
 Each entry of the package catalogues, such as
-[metadata-services-linux-x86_64.json](https://binaries.fadogen.app/metadata-services-linux-x86_64.json),
-[metadata-garage-linux-x86_64.json](https://binaries.fadogen.app/metadata-garage-linux-x86_64.json)
-or [metadata-php-linux-x86_64.json](https://binaries.fadogen.app/metadata-php-linux-x86_64.json),
+[metadata-services-linux-x86_64.json](https://binaries.fadogen.app/signed/metadata-services-linux-x86_64.json),
+[metadata-garage-linux-x86_64.json](https://binaries.fadogen.app/signed/metadata-garage-linux-x86_64.json)
+or [metadata-php-linux-x86_64.json](https://binaries.fadogen.app/signed/metadata-php-linux-x86_64.json),
 lists them under `sources`, each with its name, its URL under `https://binaries.fadogen.app/sources/`
 and its SHA-256, and for PHP its version when the build locked one. A source stays published for
 as long as a catalogue lists it.

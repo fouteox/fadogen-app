@@ -44,7 +44,7 @@ mailpit_asset=mailpit-linux-$go_arch.tar.gz
 }
 # Typesense comes from the metadata the app itself reads to install it, so the
 # bench follows whatever version binaries.fadogen.app serves, checksum included.
-bin=https://binaries.fadogen.app; ts_meta=$(curl -fsSL $bin/metadata-typesense-linux-$arch.json) || { echo 'typesense metadata unreachable'; exit 1; }
+bin=https://binaries.fadogen.app; ts_meta=$(curl -fsSL $bin/signed/metadata-typesense-linux-$arch.json | jq -e '.signed | fromjson | .catalogue') || { echo 'typesense metadata unreachable'; exit 1; }
 ts_ver=$(jq -r .latest <<<"$ts_meta"); ts_file=$(jq -r .filename <<<"$ts_meta"); ts_sum=$(jq -r .sha256 <<<"$ts_meta")
 [ -d typesense-$ts_ver ] || {
   curl -fsSL -o "$ts_file" "$bin/$ts_file" && echo "$ts_sum  $ts_file" | sha256sum -c --quiet - \

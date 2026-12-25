@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::catalogue::{Catalogues, platform_catalogue};
 use crate::infra::paths;
 use crate::shared::event_emitter::EventEmitter;
 
@@ -72,7 +73,7 @@ pub fn extension_dir(frankenphp_dir: &Path) -> PathBuf {
 /// extracted beside the version.
 pub async fn ensure(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
     ensure_in(
-        &Source::published(),
+        &Source::published()?,
         emitter,
         version,
         &paths::php_version_dir(version)?,
@@ -86,7 +87,7 @@ pub async fn ensure(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
 /// keeps the installed one.
 pub async fn refresh(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
     refresh_in(
-        &Source::published(),
+        &Source::published()?,
         emitter,
         version,
         &paths::php_version_dir(version)?,
@@ -97,23 +98,17 @@ pub async fn refresh(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
 /// Where the catalogue and the archives are read from.
 struct Source<'a> {
     base_url: &'a str,
-    platform: &'a str,
-    arch: &'a str,
+    catalogues: Catalogues,
+    catalogue: String,
 }
 
 impl Source<'_> {
-    fn catalogue_url(&self) -> String {
-        format!(
-            "{}/metadata-frankenphp-{}-{}.json",
-            self.base_url, self.platform, self.arch
-        )
-    }
-
     async fn release(&self, version: &str) -> Result<FrankenphpRelease> {
-        let catalogue: std::collections::HashMap<String, FrankenphpRelease> =
-            crate::infra::fetch_json(&self.catalogue_url(), crate::infra::DOWNLOAD_TIMEOUT)
-                .await
-                .map_err(|e| download_failed(version, e))?;
+        let catalogue: std::collections::HashMap<String, FrankenphpRelease> = self
+            .catalogues
+            .fetch(&self.catalogue)
+            .await
+            .map_err(|e| download_failed(version, e))?;
         catalogue
             .get(version)
             .cloned()
@@ -123,12 +118,12 @@ impl Source<'_> {
 
 impl Source<'static> {
     /// binaries.fadogen.app, for the platform the app runs on.
-    fn published() -> Self {
-        Source {
+    fn published() -> Result<Self> {
+        Ok(Source {
             base_url: crate::infra::BINARIES_BASE_URL,
-            platform: paths::platform_name(),
-            arch: paths::arch_name(),
-        }
+            catalogues: Catalogues::published()?,
+            catalogue: platform_catalogue("frankenphp"),
+        })
     }
 }
 
@@ -136,7 +131,7 @@ impl Source<'static> {
 /// bench that fetches it without installing the version.
 #[cfg(test)]
 pub(crate) async fn published_release(version: &str) -> Result<FrankenphpRelease> {
-    Source::published().release(version).await
+    Source::published()?.release(version).await
 }
 
 fn download_failed(version: &str, detail: impl std::fmt::Display) -> ServiceError {

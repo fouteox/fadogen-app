@@ -356,10 +356,10 @@ jobs:
           esac
           key=$({
             for service in typesense garage php frankenphp; do
-              curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-$arch.json"
+              curl -fsSL "https://binaries.fadogen.app/signed/metadata-$service-linux-$arch.json"
             done
-            curl -fsSL "https://binaries.fadogen.app/metadata-reverb.json"
-            curl -fsSL "https://binaries.fadogen.app/metadata-composer.json"
+            curl -fsSL "https://binaries.fadogen.app/signed/metadata-reverb.json"
+            curl -fsSL "https://binaries.fadogen.app/signed/metadata-composer.json"
           } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
