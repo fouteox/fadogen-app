@@ -165,23 +165,13 @@ macro_rules! singleton_ops_impl {
 ///   `remove_installation`.
 #[macro_export]
 macro_rules! singleton_download {
-    // Platform-specific metadata URL (Garage, Typesense)
+    // Platform-specific catalogue (Garage, Typesense)
     (platform_specific {
         service: $service_id:expr,
         remove_dirs: [$($dir:expr),+ $(,)?] $(,)?
     }) => {
         pub async fn fetch_metadata() -> $crate::domain::services::error::Result<$crate::domain::services::singleton::ServiceMetadata> {
-            let platform = $crate::infra::paths::platform_name();
-            let arch = $crate::infra::paths::arch_name();
-            let url = format!(
-                "{}/metadata-{}-{}-{}.json",
-                $crate::infra::BINARIES_BASE_URL,
-                $service_id.as_str(),
-                platform,
-                arch
-            );
-            log::debug!("[{}] Fetching metadata from {}", $service_id.display_name(), url);
-            Ok($crate::infra::fetch_json(&url, 300).await?)
+            Ok($crate::infra::fetch_platform_catalogue($service_id.as_str()).await?)
         }
 
         $crate::singleton_download!(@shared remove_dirs: [$($dir),+]);

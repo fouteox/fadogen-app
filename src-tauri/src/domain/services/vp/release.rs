@@ -19,7 +19,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::archive::{archive_extension_from_filename, extract_archive};
 use crate::infra::command::silent_cmd;
 use crate::infra::{
-    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, EmittingInstallParams, binary_download_url, fetch_json,
+    DOWNLOAD_TIMEOUT, EmittingInstallParams, binary_download_url, fetch_platform_catalogue,
     install_with_events, paths,
 };
 use crate::shared::event_emitter::EventEmitter;
@@ -52,12 +52,7 @@ pub struct VpRelease {
 
 /// Reads the vp release binaries.fadogen.app publishes for this platform.
 pub async fn fetch_release() -> Result<VpRelease> {
-    let url = format!(
-        "{BINARIES_BASE_URL}/metadata-vp-{}-{}.json",
-        paths::platform_name(),
-        paths::arch_name()
-    );
-    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
+    Ok(fetch_platform_catalogue("vp").await?)
 }
 
 /// Downloads `release`, checks its SHA-256, and hands over to its binary,

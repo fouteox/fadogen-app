@@ -9,8 +9,7 @@ use crate::domain::services::garage::{buckets, config, initializer};
 use crate::domain::services::singleton::ServiceMetadata;
 use crate::domain::services::typesense::model::TYPESENSE_API_KEY;
 use crate::infra::http::reqwest;
-use crate::infra::paths;
-use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, set_executable};
+use crate::infra::{fetch_platform_catalogue, set_executable};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -21,16 +20,10 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// The binary of a service published per platform, ready to run.
 async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
-    let metadata_url = format!(
-        "{BINARIES_BASE_URL}/metadata-{service}-{}-{}.json",
-        paths::platform_name(),
-        paths::arch_name()
-    );
-    let metadata: ServiceMetadata = fetch_json(&metadata_url, DOWNLOAD_TIMEOUT)
+    crate::infra::paths::init_fixture_app_data_dir();
+    let metadata: ServiceMetadata = fetch_platform_catalogue(service)
         .await
-        .unwrap_or_else(|e| {
-            panic!("the {service} metadata must be reachable at {metadata_url}: {e}")
-        });
+        .unwrap_or_else(|e| panic!("the {service} catalogue must be readable: {e}"));
 
     let binary = cached_archive(service, metadata, binary_name)
         .await

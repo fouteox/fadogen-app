@@ -2,32 +2,20 @@
 
 use std::path::PathBuf;
 
-use log::{debug, info};
+use log::info;
 
 use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
 use crate::domain::services::core::installable::{ExtractFn, Installable};
 use crate::domain::services::error::Result;
 use crate::infra::{
-    BINARIES_BASE_URL, binary_download_url, extract_archive, fetch_json, paths, temp_archive_path,
+    binary_download_url, extract_archive, fetch_platform_catalogue, paths, temp_archive_path,
 };
 
 const DOWNLOAD_TIMEOUT: u64 = 600; // 10 minutes for large database binaries
 
-/// Returns the services metadata URL for the current platform and architecture.
-fn metadata_url() -> String {
-    format!(
-        "{}/metadata-services-{}-{}.json",
-        BINARIES_BASE_URL,
-        paths::platform_name(),
-        paths::arch_name()
-    )
-}
-
 /// Fetches services metadata from the server.
 pub async fn fetch_metadata() -> Result<ServicesMetadata> {
-    let url = metadata_url();
-    debug!("[Services] Fetching metadata from: {}", url);
-    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
+    Ok(fetch_platform_catalogue("services").await?)
 }
 
 /// Wrapper that adapts a datastore service type + major version to [`Installable`].

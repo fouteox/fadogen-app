@@ -38,6 +38,7 @@ mod native_binaries;
 /// binary, so its archive is one build for every platform and its metadata
 /// comes from the service's own fetch, `v` prefix stripped like the app does.
 async fn published_reverb_application() -> PathBuf {
+    crate::infra::paths::init_fixture_app_data_dir();
     let metadata = crate::domain::services::reverb::download::fetch_metadata()
         .await
         .expect("the Reverb metadata must be reachable");

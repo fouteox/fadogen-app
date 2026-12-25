@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::infra::catalogue::test_support::Publisher;
 
 /// A fake of binaries.fadogen.app: the files it serves, and the paths every
 /// request asked for, in order.
@@ -18,6 +19,7 @@ use super::*;
 struct FakeBinaries {
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     requests: Arc<Mutex<Vec<String>>>,
+    publisher: Publisher,
 }
 
 impl FakeBinaries {
@@ -83,8 +85,21 @@ impl FakeBinaries {
                 "modules": ["core", "standard"],
             }
         });
-        self.serve(CATALOGUE, serde_json::to_vec(&catalogue).unwrap());
+        self.serve(
+            CATALOGUE,
+            self.publisher
+                .seal("frankenphp-linux-x86_64", 1, &catalogue),
+        );
         format!("/{filename}")
+    }
+
+    /// This server as the app reads it, `root` holding what the app keeps.
+    fn source<'a>(&self, base_url: &'a str, root: &Path) -> Source<'a> {
+        Source {
+            base_url,
+            catalogues: self.publisher.catalogues(base_url, root),
+            catalogue: "frankenphp-linux-x86_64".into(),
+        }
     }
 
     fn requests(&self) -> Vec<String> {
@@ -92,15 +107,7 @@ impl FakeBinaries {
     }
 }
 
-const CATALOGUE: &str = "/metadata-frankenphp-linux-x86_64.json";
-
-fn source(base_url: &str) -> Source<'_> {
-    Source {
-        base_url,
-        platform: "linux",
-        arch: "x86_64",
-    }
-}
+const CATALOGUE: &str = "/signed/metadata-frankenphp-linux-x86_64.json";
 
 fn emitter() -> EventEmitter {
     Arc::new(|_: &str, _: serde_json::Value| {})
@@ -207,9 +214,10 @@ async fn the_first_call_installs_the_frankenphp_of_the_catalogue() {
     let path = fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
 
-    let binary = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let binary = ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -256,13 +264,14 @@ async fn an_installed_frankenphp_is_used_without_the_catalogue() {
     let path = fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
     fake.serve(CATALOGUE, b"unreachable".to_vec());
 
-    let binary = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let binary = ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -277,14 +286,15 @@ async fn a_refresh_that_matches_the_catalogue_leaves_the_install_as_is() {
     let path = fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
     let marker = extension_dir(&version_dir.join("frankenphp")).join("marker");
     std::fs::write(&marker, b"untouched").unwrap();
 
-    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    refresh_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -305,9 +315,10 @@ async fn a_refresh_installs_a_frankenphp_that_is_missing() {
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
 
-    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    refresh_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -321,9 +332,10 @@ async fn a_digest_mismatch_is_refused_and_leaves_nothing_behind() {
     fake.publish(&archive, &"0".repeat(64));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
 
-    let error = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let error = ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap_err();
 
@@ -346,14 +358,15 @@ async fn a_failed_refresh_keeps_the_installed_frankenphp() {
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
     let newer = package(b"frankenphp 1.15.0");
     fake.publish(&newer, &sha256(b"another archive"));
-    let error = refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let error = refresh_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap_err();
 
@@ -375,8 +388,9 @@ async fn a_refresh_puts_a_new_catalogue_record_in_place_of_the_installed_franken
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
     let stale = extension_dir(&version_dir.join("frankenphp")).join("stale");
@@ -384,7 +398,7 @@ async fn a_refresh_puts_a_new_catalogue_record_in_place_of_the_installed_franken
 
     let newer = package(b"frankenphp 1.15.0");
     let path = fake.publish(&newer, &sha256(&newer));
-    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    refresh_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -410,8 +424,9 @@ async fn a_refresh_puts_aside_a_frankenphp_that_runs() {
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
     let program = version_dir.join("frankenphp/server.exe");
@@ -424,7 +439,7 @@ async fn a_refresh_puts_aside_a_frankenphp_that_runs() {
 
     let newer = package(b"frankenphp 1.15.0");
     fake.publish(&newer, &sha256(&newer));
-    let refreshed = refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir).await;
+    let refreshed = refresh_in(&source, &emitter(), "8.5", &version_dir).await;
     let while_running = leftovers(&version_dir);
     let kept = while_running
         .get(1)
@@ -454,9 +469,10 @@ async fn a_branch_the_catalogue_lacks_or_an_unreachable_archive_fails_the_downlo
     let path = fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
 
-    let error = ensure_in(&source(&base_url), &emitter(), "8.4", &version_dir)
+    let error = ensure_in(&source, &emitter(), "8.4", &version_dir)
         .await
         .unwrap_err();
     assert!(
@@ -465,7 +481,7 @@ async fn a_branch_the_catalogue_lacks_or_an_unreachable_archive_fails_the_downlo
     );
 
     fake.files.lock().unwrap().remove(&path);
-    let error = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let error = ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap_err();
     assert!(
@@ -486,15 +502,11 @@ async fn a_php_version_that_is_not_installed_downloads_nothing() {
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
 
-    let error = ensure_in(
-        &source(&base_url),
-        &emitter(),
-        "8.5",
-        &root.path().join("php85"),
-    )
-    .await
-    .unwrap_err();
+    let error = ensure_in(&source, &emitter(), "8.5", &root.path().join("php85"))
+        .await
+        .unwrap_err();
 
     assert!(
         matches!(error, ServiceError::VersionNotFound { .. }),
@@ -512,8 +524,9 @@ async fn removing_the_php_version_removes_its_frankenphp_and_keeps_its_configura
     fake.publish(&archive, &sha256(&archive));
     let base_url = fake.start().await;
     let root = tempfile::tempdir().unwrap();
+    let source = fake.source(&base_url, root.path());
     let version_dir = installed_php(root.path());
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    ensure_in(&source, &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
