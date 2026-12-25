@@ -408,7 +408,15 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         assert!(listening_ports().expect("query sockets").contains(&port));
         drop(listener);
-        assert!(!listening_ports().expect("query sockets").contains(&port));
+        // Awaited for the same reason as in `is_listening_as_follows_our_own_listener`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while listening_ports().expect("query sockets").contains(&port) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "port {port} still listens"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[tokio::test]
