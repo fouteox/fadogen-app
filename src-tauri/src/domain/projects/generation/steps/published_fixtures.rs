@@ -74,6 +74,7 @@ pub async fn cached_archive(
 /// reads. The PHP published for Windows is a zip, which [`cached_archive`]
 /// does not read, so only the macOS and Linux benches run it.
 pub async fn published_php_cli(version: &str) -> PathBuf {
+    crate::infra::paths::init_fixture_app_data_dir();
     let versions = crate::domain::services::php::download::fetch_metadata()
         .await
         .expect("the PHP metadata must be reachable");
@@ -95,6 +96,7 @@ pub async fn published_php_cli(version: &str) -> PathBuf {
 /// The directory of the FrankenPHP the app pairs with a PHP version, its
 /// binary at the root. Published as a zip for Windows, like the PHP CLI.
 pub async fn published_frankenphp(version: &str) -> PathBuf {
+    crate::infra::paths::init_fixture_app_data_dir();
     let published = crate::domain::services::php::frankenphp::published_release(version)
         .await
         .expect("the FrankenPHP metadata must be reachable");

@@ -182,6 +182,7 @@ impl CommandRunner for ConfinedCommands {
 
 /// The published Composer. Its archive carries a single file named `composer`.
 async fn published_composer() -> PathBuf {
+    crate::infra::paths::init_fixture_app_data_dir();
     let published = crate::domain::services::composer::download::fetch_metadata()
         .await
         .expect("the Composer metadata must be reachable");

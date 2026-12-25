@@ -333,6 +333,7 @@ async fn each_published_datastore_starts_answers_and_stops_when_asked() {
         Ok("1")
     );
 
+    crate::infra::paths::init_fixture_app_data_dir();
     let metadata = fetch_metadata().await.expect("the services metadata");
     let number = |major: &str| major.parse::<u32>().unwrap_or(0);
     let mut builds = Vec::new();

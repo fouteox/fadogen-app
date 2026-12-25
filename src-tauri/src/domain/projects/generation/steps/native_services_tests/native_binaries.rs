@@ -20,6 +20,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// The binary of a service published per platform, ready to run.
 async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
+    crate::infra::paths::init_fixture_app_data_dir();
     let metadata: ServiceMetadata = fetch_platform_catalogue(service)
         .await
         .unwrap_or_else(|e| panic!("the {service} catalogue must be readable: {e}"));

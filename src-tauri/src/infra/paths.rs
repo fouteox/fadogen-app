@@ -47,6 +47,14 @@ pub(crate) fn init_test_app_data_dir(path: PathBuf) {
     let _ = APP_DATA_DIR.set(path);
 }
 
+/// Gives a bench that reads what Fadogen publishes an app data directory among
+/// the fixtures, where the app keeps the date of each catalogue it reads. A
+/// bench that set its own keeps it.
+#[cfg(test)]
+pub(crate) fn init_fixture_app_data_dir() {
+    init_test_app_data_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".fixtures/app-data"));
+}
+
 /// Points the bundled resources at `path`, the directory that holds
 /// `resources/`, for a test without a Tauri handle. Set once per process.
 #[cfg(all(test, unix))]
