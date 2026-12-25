@@ -328,7 +328,7 @@ Les tests vivent dans `src-tauri/src/commands/services/mode/linux_bench_tests.rs
 
 Ce que cette voie n'atteint pas est rendu non joué plus bas : l'interface, les événements rendus à l'écran, le tray, et l'assemblage de `get_mode_status` par la commande Tauri, dont le banc lit les trois sources, `get_status` du domaine et les deux emplacements d'avertissement de l'état.
 
-Natifs réels : `https://binaries.fadogen.app/metadata-services-linux-arm64.json` sert MariaDB 10 à 12, MySQL 8 et 9, PostgreSQL 14 à 18, Redis 8 et Valkey 9, et `metadata-php-linux-arm64.json`, `metadata-typesense-linux-arm64.json` et `metadata-garage-linux-arm64.json` répondent 200, lu par `curl`.
+Natifs réels : `https://binaries.fadogen.app/signed/metadata-services-linux-arm64.json` sert MariaDB 10 à 12, MySQL 8 et 9, PostgreSQL 14 à 18, Redis 8 et Valkey 9, et `metadata-php-linux-arm64.json`, `metadata-typesense-linux-arm64.json` et `metadata-garage-linux-arm64.json` répondent 200, lu par `curl`.
 
 ## Le portail
 
