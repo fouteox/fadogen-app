@@ -72,7 +72,7 @@ tauri-plugin-http = { version = "2", features = ["json", "stream"] }
 # `webdriver` feature above. The 2.0 line is the one that builds against
 # Tauri 2.13: 1.5.1 links webkit2gtk 2 and gtk 0.18, which collide with the
 # webkit2gtk 3 of Tauri 2.13, and cargo resolves that by moving Tauri back.
-tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
+tauri-plugin-wdio-webdriver = { version = "=2.0.0", optional = true }
 
 # Secure credential storage (OS keychain)
 keyring-core = "1"
